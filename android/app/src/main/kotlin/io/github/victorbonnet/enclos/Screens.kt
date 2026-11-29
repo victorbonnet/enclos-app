@@ -340,9 +340,12 @@ fun InboxScreen(
     // (changed or cleared and typed again on the agents) leaves them out, as
     // it does not show another search's rows or messages, until its own pass.
     // While the page shows, a pass under way keeps the last pass's matches,
-    // as typing does.
-    val stale = remember { matches.value?.takeIf { it.query != query } }
-    val searched = matches.value?.takeIf { it !== stale }?.found
+    // as typing does. Once a pass of this page is done its matches show,
+    // whatever was held before: told by a flag, not by comparing the held
+    // matches with the new ones, which are equal when a search changed back
+    // to the held one finds the same rows again.
+    var mine by remember { mutableStateOf(matches.value?.query == query) }
+    val searched = matches.value?.takeIf { mine }?.found
     LaunchedEffect(sorted, said, unread, names, query, filter, archivedOnly) {
         matches.value = if (query.isBlank()) {
             null
@@ -354,6 +357,7 @@ fun InboxScreen(
                 },
             )
         }
+        mine = true
     }
     val found = inboxSearchResults(query, listed, searched)
     // A search reads every message, off the main thread. Until its first pass

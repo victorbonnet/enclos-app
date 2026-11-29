@@ -453,6 +453,48 @@ class ScreensReturnTest {
         }
     }
 
+    /**
+     * The search replaced on the agents, then, back on the Inbox while that
+     * replacement's pass is still held, changed back to the first one: once
+     * the passes are done, the first search's own matches show. Its new pass
+     * finds what the last one found, over the same messages, and that must
+     * not read as the last search's results left out.
+     */
+    @Test
+    fun a_search_changed_back_on_the_inbox_while_the_replacement_is_pending_shows_its_matches() {
+        val model = fixture(said = ::deployOrLunch)
+        val held = HeldSearch()
+        try {
+            show(model)
+            searchThenEditOnAgents(model, held) {
+                compose.onNodeWithContentDescription("Search sandboxes and agents").performTextReplacement(other)
+            }
+            assertQuery("Search conversations", other)
+            assertEquals("rows show before the new search's pass", emptySet<String>(), rows().keys)
+
+            compose.onNodeWithContentDescription("Search conversations").performTextReplacement(word)
+            compose.waitForIdle()
+            assertQuery("Search conversations", word)
+
+            // The held pass for [other], cancelled, and the one for [word].
+            held.release()
+            compose.waitUntil(10_000L) { held.ran >= 2 }
+            compose.waitForIdle()
+            runCatching { waitForMatches() }
+            compose.waitForIdle()
+            val shown = rows()
+            assertTrue("the search's pass is done and the Inbox shows no row", shown.isNotEmpty())
+            assertFiltered(shown, "the search's results once changed back")
+            val numbers = shown.keys.map { it.removePrefix("Agent ").toInt() }
+            // The place was laid out empty under [other]: the results start at their first, Agent 1.
+            assertTrue("the search's results do not start at the top: $numbers", 1 in numbers)
+            assertEquals("the other search's messages show", emptyList<String>(), shownOnPage(other))
+        } finally {
+            held.release()
+            model.endFixture()
+        }
+    }
+
     /** The search cleared on the agents, then another typed there: the same. */
     @Test
     fun a_search_cleared_then_typed_again_on_the_agents_does_not_bring_back_the_last_matches() {
