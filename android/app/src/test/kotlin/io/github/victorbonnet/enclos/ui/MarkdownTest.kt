@@ -95,6 +95,19 @@ class MarkdownTest {
     }
 
     @Test
+    fun published_artefact_links_only_activate_with_an_opener_and_keep_the_raw_name() {
+        val paragraph = first<Paragraph>(Markdown.parse("[A file](enclos-artefact:%72eport.html)"))
+        val plain = inlines(paragraph, LightPalette)
+        assertTrue(plain.getLinkAnnotations(0, plain.length).isEmpty())
+        var name: String? = null
+        val linked = inlines(paragraph, LightPalette, openArtefact = { name = it })
+        val action = linked.getLinkAnnotations(0, linked.length).single().item
+        assertTrue(action is androidx.compose.ui.text.LinkAnnotation.Clickable)
+        action.linkInteractionListener?.onClick(action)
+        assertEquals("%72eport.html", name)
+    }
+
+    @Test
     fun a_wide_table_is_drawn_in_part() {
         val cell = "x".repeat(35)
         val columns = 500

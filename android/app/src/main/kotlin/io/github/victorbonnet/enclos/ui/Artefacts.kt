@@ -67,7 +67,7 @@ import java.nio.charset.CharacterCodingException
 
 /** A page has its own surface: the message itself is still native markdown. */
 @Composable
-fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
+fun ArtefactViewer(a: Attachment, file: File, download: (@Composable () -> Unit)? = null, close: () -> Unit) {
     val context = LocalContext.current
     val p = palette
     var shareMissing by remember(file) { mutableStateOf(false) }
@@ -102,18 +102,30 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
                     contentAlignment = Alignment.Center,
                 ) { Text("Share", style = Type.label, color = p.accent) }
             }
-            val result = loaded
-            when {
-                shareMissing -> PageNotice("The cached file was cleared. Close the page and open it again to fetch it.")
-                result == null -> PageNotice("Opening the page…")
-                result.isFailure -> PageNotice(
-                    when (val error = result.exceptionOrNull()) {
-                        is CharacterCodingException -> "This page is not UTF-8. Ask the agent to send it as UTF-8."
-                        is IllegalArgumentException -> error.message ?: "This page cannot be opened."
-                        else -> "This page cannot be read. Close it and try fetching it again."
-                    },
-                )
-                else -> StaticPage(result.getOrThrow()) { leaving = it }
+            Box(Modifier.weight(1f)) {
+                val result = loaded
+                when {
+                    shareMissing -> PageNotice("The cached file was cleared. Close the page and open it again to fetch it.")
+                    result == null -> PageNotice("Opening the page…")
+                    result.isFailure -> PageNotice(
+                        when (val error = result.exceptionOrNull()) {
+                            is CharacterCodingException -> "This page is not UTF-8. Ask the agent to send it as UTF-8."
+                            is IllegalArgumentException -> error.message ?: "This page cannot be opened."
+                            else -> "This page cannot be read. Close it and try fetching it again."
+                        },
+                    )
+                    else -> StaticPage(result.getOrThrow()) { leaving = it }
+                }
+            }
+            if (download != null) {
+                Hairline()
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(size(a.size), style = Type.meta, color = p.textFaint, modifier = Modifier.weight(1f))
+                    download()
+                }
             }
         }
         leaving?.let { destination ->

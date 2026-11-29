@@ -416,6 +416,7 @@ fun Bubble(
     files: (@Composable () -> Unit)? = null,
     speaker: String? = null,
     speakerPhoto: PhotoKey? = null,
+    openArtefact: ((String) -> Unit)? = null,
     content: (@Composable () -> Unit)? = null,
 ) {
     val p = palette
@@ -458,7 +459,7 @@ fun Bubble(
             } else if (outgoing) {
                 Text(text, style = Type.message, color = p.buttonText)
             } else if (text.isNotBlank()) {
-                SelectionContainer { MarkdownText(text, p.text) }
+                SelectionContainer { MarkdownText(text, p.text, openArtefact = openArtefact) }
             }
             Text(
                 time,

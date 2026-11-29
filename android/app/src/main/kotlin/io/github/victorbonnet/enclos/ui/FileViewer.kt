@@ -37,7 +37,7 @@ import java.nio.charset.CharacterCodingException
  * be asked to open ([viewIntentType]); any other file is offered to Share.
  */
 @Composable
-fun FileViewer(attachment: Attachment, file: File, close: () -> Unit) {
+fun FileViewer(attachment: Attachment, file: File, download: (@Composable () -> Unit)? = null, close: () -> Unit) {
     val context = LocalContext.current
     val p = palette
     val exists by produceState<Boolean?>(null, file) { value = withContext(Dispatchers.IO) { file.isFile } }
@@ -76,7 +76,16 @@ fun FileViewer(attachment: Attachment, file: File, close: () -> Unit) {
             Hairline()
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(size(attachment.size), style = Type.meta, color = p.textFaint, modifier = Modifier.weight(1f))
-                if (viewable) {
+                if (download != null) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        download()
+                        if (viewable) {
+                            ActionButton("Open in another app", Modifier.heightIn(min = 48.dp), enabled = exists == true) {
+                                openAttachment(context, attachment, file)
+                            }
+                        }
+                    }
+                } else if (viewable) {
                     // At least 48dp tall: the shared button's 44dp gives way to this minimum.
                     ActionButton("Open in another app", Modifier.heightIn(min = 48.dp), enabled = exists == true) { openAttachment(context, attachment, file) }
                 }

@@ -89,7 +89,7 @@ fun Files(attachments: List<Attachment>, states: Map<String, FileState>, fetch: 
     opened?.let { (a, file, asImage) ->
         when {
             a.artefact -> ArtefactViewer(a, file) { opened = null }
-            asImage -> Viewer(a, file) { opened = null }
+            asImage -> ImageViewer(a, file) { opened = null }
             else -> FileViewer(a, file) { opened = null }
         }
     }
@@ -250,10 +250,13 @@ private val ViewerText = Color(0xFFF2F2EF)
  * zoomed, double-tap to zoom on a point or back to the whole image.
  */
 @Composable
-private fun Viewer(a: Attachment, file: File, close: () -> Unit) {
+internal fun ImageViewer(a: Attachment, file: File, unavailable: (() -> Unit)? = null, close: () -> Unit) {
     val context = LocalContext.current
     // Decoded larger than in the bubble, to stay sharp when zoomed.
-    val bitmap by produceState<Bitmap?>(null, file) { value = decode(file, 4096) }
+    val bitmap by produceState<Bitmap?>(null, file) {
+        value = decode(file, 4096)
+        if (value == null) unavailable?.invoke()
+    }
     var chrome by remember { mutableStateOf(true) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // The dialog's own window: light status bar icons over the dark ground.

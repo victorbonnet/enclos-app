@@ -84,6 +84,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -1630,6 +1631,11 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     // Where each held task's card is drawn: the newest message that introduced it.
     val introductions = remember(lines) { heldTaskIntroductions(lines) }
     val scope = "${conversation.host}/${conversation.agent}"
+    val artefactKey = SandboxArtefactScope(conversation.host, conversation.agent.substringBefore('/'))
+    val artefactScope = rememberCoroutineScope()
+    val artefactLinks = remember(id, artefactKey) { ConversationArtefactLinks(model.artefacts, artefactKey, artefactScope) }
+    val offersArtefacts = model.artefacts.offered(artefactKey)
+    LaunchedEffect(offersArtefacts) { if (!offersArtefacts) artefactLinks.close() }
     val agent = if (conversation.group) conversation.members.joinToString(", ") { model.agentLabel("${conversation.host}/$it") } else model.agentLabel(scope)
     val live = model.connected(conversation.host)
     // A group's members by handle, and where its discussion is.
@@ -1830,6 +1836,9 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             speaker = line.agent?.let(model::agentLabel),
                             // `host/sandbox/agent`, its host known here: the rest is the member.
                             speakerPhoto = line.agent?.let { PhotoKey(conversation.host, it.removePrefix("${conversation.host}/")) },
+                            openArtefact = if (offersArtefacts && line.from == "agent") {
+                                { name -> artefactLinks.open(line.seq, name) }
+                            } else null,
                             files = line.attachments.takeIf { it.isNotEmpty() }?.let { attached ->
                                 { Files(attached, model.files) { model.fetch(conversation.host, it) } }
                             },
@@ -1837,6 +1846,9 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
                             } } ?: held?.let { card -> { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) } },
                         )
+                        artefactLinks.notice?.takeIf { it.first == line.seq }?.let { (_, notice) ->
+                            Text(notice, style = Type.small, color = p.textMuted, modifier = Modifier.padding(horizontal = 12.dp))
+                        }
                         SuggestedReplyButtons(model, conversation, line, lines)
                         }
                     }
@@ -1892,6 +1904,9 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             if (unsent == null) atNewest = true
         }
         }
+    }
+    if (offersArtefacts) artefactLinks.viewing?.let { (entry, file) ->
+        PublishedArtefactViewer(entry.attachment, file, model.artefacts.canAsk(artefactKey), artefactLinks::close)
     }
 }
 
