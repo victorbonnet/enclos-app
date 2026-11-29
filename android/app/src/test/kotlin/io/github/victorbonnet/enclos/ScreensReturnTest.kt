@@ -7,10 +7,16 @@ import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import io.github.victorbonnet.enclos.ui.EnclosTheme
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -318,6 +324,171 @@ class ScreensReturnTest {
             assertFiltered(backed, "the search's results after Back from the agents")
             assertSamePlace(before, backed, "the search's results after Back from the agents")
         } finally {
+            model.endFixture()
+        }
+    }
+
+    /**
+     * Holds every Inbox search pass sent to it until [release], so a test sees
+     * what the Inbox shows while that pass is still to come.
+     */
+    private class HeldSearch : CoroutineDispatcher() {
+        private val waiting = ArrayList<Runnable>()
+        private var open = false
+        private val done = AtomicInteger()
+
+        /** How many passes have run to their end. */
+        val ran get() = done.get()
+
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            val counted = Runnable { block.run(); done.incrementAndGet() }
+            val now = synchronized(this) { if (!open) waiting += counted; open }
+            if (now) Dispatchers.Default.dispatch(context, counted)
+        }
+
+        fun release() {
+            val held = synchronized(this) { open = true; waiting.toList().also { waiting.clear() } }
+            held.forEach { Dispatchers.Default.dispatch(EmptyCoroutineContext, it) }
+        }
+    }
+
+    /** What the settled page shows that holds [text], the search field aside. */
+    private fun shownOnPage(text: String): List<String> {
+        val page = page()
+        return compose.onAllNodesWithText(text, substring = true, ignoreCase = true).fetchSemanticsNodes()
+            .filter { it.boundsInRoot.left >= page.left && it.boundsInRoot.left < page.right }
+            .filter { it.config.getOrNull(SemanticsProperties.EditableText) == null }
+            .map { it.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString() }
+    }
+
+    /**
+     * The search typed on the Inbox and its results scrolled, then the agents
+     * shown, the search changed there by [edit], and the Inbox shown again,
+     * every search pass from the switch on held by [held]. The results' rows.
+     */
+    private fun searchThenEditOnAgents(model: AppModel, held: HeldSearch, edit: () -> Unit): Map<String, Rect> {
+        search("Search conversations", word)
+        val before = scrollTwoViewports()
+        assertFalse("the search results never left their first row", before.containsKey("Agent 1"))
+        assertFiltered(before, "the search's results")
+        model.searchContext = held
+        compose.onNodeWithContentDescription("Agents").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Agents").assertIsSelected()
+        edit()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Conversations", substring = true).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Conversations", substring = true).assertIsSelected()
+        return before
+    }
+
+    private val other = "lunch"
+
+    /**
+     * Back on the Inbox under [other], its pass held: nothing of the last
+     * search shows, neither its rows nor its messages; once the pass is done,
+     * [other]'s own results do.
+     */
+    private fun assertOnlyTheNewSearch(held: HeldSearch) {
+        assertQuery("Search conversations", other)
+        assertEquals("the last search's messages show under another", emptyList<String>(), shownOnPage(word))
+        assertEquals("rows show before the new search's pass", emptySet<String>(), rows().keys)
+
+        held.release()
+        compose.waitUntil(10_000L) { held.ran > 0 }
+        waitForMatches()
+        compose.waitForIdle()
+        val numbers = rows().keys.map { it.removePrefix("Agent ").toInt() }
+        assertTrue("the new search found nothing: $numbers", numbers.isNotEmpty())
+        assertTrue("a row of the last search shows under the new one: $numbers", numbers.none(::matches))
+        // The kept place was the last search's: the new results start at their first, Agent 3.
+        assertTrue("the new search's results do not start at the top: $numbers", 3 in numbers)
+        assertEquals("the last search's messages show under the new one's results", emptyList<String>(), shownOnPage(word))
+    }
+
+    /**
+     * The control for the cases below: the search left as it was on the
+     * agents, its new pass held. Its last matches show at once, at their
+     * place, before the pass is done, and stay there once it is.
+     */
+    @Test
+    fun an_unchanged_search_shows_its_last_matches_at_their_place_while_its_pass_is_pending() {
+        val model = fixture(said = ::deployOrLunch)
+        val held = HeldSearch()
+        try {
+            show(model)
+            val before = searchThenEditOnAgents(model, held) {}
+            assertQuery("Search conversations", word)
+            val pending = rows()
+            assertFiltered(pending, "the last matches while the pass is held")
+            assertSamePlace(before, pending, "the last matches while the pass is held")
+
+            held.release()
+            compose.waitUntil(10_000L) { held.ran > 0 }
+            compose.waitForIdle()
+            val after = rows()
+            assertFiltered(after, "the search's results once its pass is done")
+            assertSamePlace(before, after, "the search's results once its pass is done")
+        } finally {
+            held.release()
+            model.endFixture()
+        }
+    }
+
+    /** The search replaced on the agents: the Inbox does not show the last one's results. */
+    @Test
+    fun a_search_replaced_on_the_agents_does_not_bring_back_the_last_matches() {
+        val model = fixture(said = ::deployOrLunch)
+        val held = HeldSearch()
+        try {
+            show(model)
+            searchThenEditOnAgents(model, held) {
+                compose.onNodeWithContentDescription("Search sandboxes and agents").performTextReplacement(other)
+            }
+            assertOnlyTheNewSearch(held)
+        } finally {
+            held.release()
+            model.endFixture()
+        }
+    }
+
+    /** The search cleared on the agents, then another typed there: the same. */
+    @Test
+    fun a_search_cleared_then_typed_again_on_the_agents_does_not_bring_back_the_last_matches() {
+        val model = fixture(said = ::deployOrLunch)
+        val held = HeldSearch()
+        try {
+            show(model)
+            searchThenEditOnAgents(model, held) {
+                val field = compose.onNodeWithContentDescription("Search sandboxes and agents")
+                field.performTextClearance()
+                compose.waitForIdle()
+                field.performTextInput(other)
+            }
+            assertOnlyTheNewSearch(held)
+        } finally {
+            held.release()
+            model.endFixture()
+        }
+    }
+
+    /** The search cleared on the agents: back on the Inbox, the whole Inbox, not the last results. */
+    @Test
+    fun a_search_cleared_on_the_agents_shows_the_whole_inbox() {
+        val model = fixture(said = ::deployOrLunch)
+        val held = HeldSearch()
+        try {
+            show(model)
+            searchThenEditOnAgents(model, held) {
+                compose.onNodeWithContentDescription("Search sandboxes and agents").performTextClearance()
+            }
+            assertQuery("Search conversations", "")
+            val numbers = rows().keys.map { it.removePrefix("Agent ").toInt() }
+            assertTrue("the Inbox shows no row: $numbers", numbers.isNotEmpty())
+            assertTrue("the Inbox shows only the last search's results: $numbers", numbers.any { !matches(it) })
+        } finally {
+            held.release()
             model.endFixture()
         }
     }

@@ -124,11 +124,13 @@ fun HomeShell(
     // the two positions outlive the pages and never share a value.
     val inboxPlace = rememberLazyListState()
     val agentsPlace = rememberLazyListState()
-    // The Inbox search's last matches, with its place: back on the Inbox, its
-    // rows are there from the first frame, at that place, and the search runs
-    // again over them. Not saved: under a full screen this shell goes, and the
-    // place, restored but not laid out, waits for the first pass instead.
-    val inboxMatches = remember { mutableStateOf<List<Found>?>(null) }
+    // The Inbox search's last matches and the search they are for, with its
+    // place: back on the Inbox under that search, its rows are there from the
+    // first frame, at that place, and the search runs again over them; under
+    // another, changed on the agents, they are not shown. Not saved: under a
+    // full screen this shell goes, and the place, restored but not laid out,
+    // waits for the first pass instead.
+    val inboxMatches = remember { mutableStateOf<Matched?>(null) }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
