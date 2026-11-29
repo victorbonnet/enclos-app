@@ -75,6 +75,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
@@ -308,6 +309,7 @@ fun InboxScreen(
     pair: () -> Unit,
     openApproval: (String) -> Unit,
     state: LazyListState = rememberLazyListState(),
+    matches: MutableState<List<Found>?> = remember { mutableStateOf(null) },
 ) {
     // "5 min ago" stays true while the screen shows.
     val now by produceState(System.currentTimeMillis() / 1000) {
@@ -333,7 +335,9 @@ fun InboxScreen(
     // A query reads every message: searched off the main thread, each
     // message folded once (model.folds). Keep previous matches while it runs,
     // filtering them against the conversations still eligible for this view.
-    var searched by remember { mutableStateOf<List<Found>?>(null) }
+    // Held with [state] when the caller holds both: a page dropped and shown
+    // again then starts from the matches its place belongs to (#66).
+    var searched by matches
     LaunchedEffect(sorted, said, unread, names, query, filter, archivedOnly) {
         searched = if (query.isBlank()) {
             null
@@ -348,7 +352,11 @@ fun InboxScreen(
     // after the tabs come back is done there is no row at all: a row here
     // would move a place restored on Back (#66), because a list that has rows
     // lays them out and takes the clamped result as the new place. An empty
-    // list keeps the place it was handed until the rows it belongs to arrive.
+    // list keeps the place it was handed until the rows it belongs to arrive,
+    // but only a restored list, one not laid out yet: a list already laid out
+    // takes an empty layout as its new place, the top. So a view switch, which
+    // drops this page and keeps [state] laid out, must not come back empty:
+    // [matches], held beside [state], still has the last pass's rows then.
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All

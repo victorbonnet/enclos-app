@@ -8,6 +8,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.junit.Assert.*
@@ -19,7 +20,8 @@ import org.robolectric.annotation.Config
 
 /**
  * #66: the first screen keeps its place under a full screen. What the person
- * scrolled and chose — each list's first row and pixel offset, the settled
+ * scrolled and chose — each list's position (the index of its first row
+ * showing and that row's pixel offset, not which row it was), the settled
  * view, the search, the inbox's filters — is where Back returns, and opening
  * conversation after conversation leaves nothing per conversation behind.
  *
@@ -36,18 +38,64 @@ class ScreensReturnTest {
     /** Enough agents that the lists are several viewports long. */
     private val count = 40
 
-    private fun fixture(archived: Int = 0): AppModel {
+    /**
+     * [said], when given, is each conversation's one message. Newest first by
+     * agent number, so the unfiltered Inbox lists Agent 1, 2, 3, … in turn.
+     */
+    private fun fixture(archived: Int = 0, said: ((Int) -> String)? = null): AppModel {
         val model = fixtureModel()
         FakeBridge().attach(model, host)
         model.paired.add(fixtureHost(host))
+        val now = System.currentTimeMillis() / 1000
         (1..count).forEach { i ->
             val agent = Agent(host, "box/agent-$i", "hermes", emptyList(), displayName = "Agent $i")
             model.agents.add(agent)
-            model.conversations.add(
-                Conversation(host, agent.name, "home.box.$i", home = true, archived = i <= archived),
-            )
+            val conversation = Conversation(host, agent.name, "home.box.$i", home = true, archived = i <= archived)
+            model.conversations.add(conversation)
+            if (said != null) model.lines[conversation.id] = listOf(Line(1L, "agent", said(i), "reply", now - 3600 - i * 60L))
         }
         return model
+    }
+
+    /**
+     * A broad search that leaves out every third conversation: two of three
+     * say the word, and the ones that don't sit between them in the Inbox.
+     * The word is in no agent's name or address, so only the messages match.
+     */
+    private val word = "deploy"
+    private fun matches(i: Int) = i % 3 != 0
+    private fun deployOrLunch(i: Int) = if (matches(i)) "The deploy finished." else "Lunch is at noon."
+
+    /**
+     * [shown] are the search's results, not the whole Inbox: every row on
+     * screen says the word, and a conversation that does not, listed between
+     * two of them when nothing is searched, is not there.
+     */
+    private fun assertFiltered(shown: Map<String, Rect>, what: String) {
+        val numbers = shown.keys.map { it.removePrefix("Agent ").toInt() }
+        assertTrue("$what: a row that does not match is showing: $numbers", numbers.all(::matches))
+        val skipped = (numbers.min()..numbers.max()).filterNot(::matches)
+        assertTrue("$what: no conversation was left out between the rows: $numbers", skipped.isNotEmpty())
+    }
+
+    /**
+     * The search runs off the main thread, which `waitForIdle` does not wait
+     * for: until its pass is done the Inbox has no row. Wait for its rows.
+     */
+    private fun waitForMatches() = compose.waitUntil(10_000L) {
+        runCatching { rows().isNotEmpty() }.getOrDefault(false)
+    }
+
+    private fun search(field: String, text: String) {
+        compose.onNodeWithContentDescription(field).performTextInput(text)
+        compose.waitForIdle()
+        waitForMatches()
+        compose.waitForIdle()
+    }
+
+    private fun assertQuery(field: String, expected: String) {
+        val node = compose.onNodeWithContentDescription(field).fetchSemanticsNode()
+        assertEquals("the search is not what was typed", expected, node.config[SemanticsProperties.EditableText].text)
     }
 
     private fun show(model: AppModel, dispatcher: Array<OnBackPressedDispatcher?>? = null) {
@@ -208,18 +256,109 @@ class ScreensReturnTest {
 
     @Test
     fun back_under_an_active_search_returns_to_the_same_rows() {
-        val model = fixture()
+        val model = fixture(said = ::deployOrLunch)
         try {
             show(model)
-            compose.onNodeWithContentDescription("Search conversations").performTextInput("agent")
-            compose.waitForIdle()
+            search("Search conversations", word)
             val before = scrollTwoViewports()
             assertFalse("the search results never left their first row", before.containsKey("Agent 1"))
+            assertFiltered(before, "the search's results")
 
             open(anchor(before))
             back()
+            waitForMatches()
+            compose.waitForIdle()
 
-            assertSamePlace(before, rows(), "the search's results")
+            assertQuery("Search conversations", word)
+            val after = rows()
+            assertFiltered(after, "the search's results after Back")
+            assertSamePlace(before, after, "the search's results")
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    /**
+     * The same search, left for the agents view and back, by the switch and
+     * then by Back: the Inbox's page is dropped while the agents show, and
+     * its results come back at the place they were scrolled to. No wait for
+     * the search here: the last matches are meant to be there at once.
+     */
+    @Test
+    fun a_view_round_trip_under_an_active_search_keeps_the_results_place() {
+        val model = fixture(said = ::deployOrLunch)
+        val dispatcher = arrayOfNulls<OnBackPressedDispatcher>(1)
+        try {
+            show(model, dispatcher)
+            search("Search conversations", word)
+            val before = scrollTwoViewports()
+            assertFalse("the search results never left their first row", before.containsKey("Agent 1"))
+            assertFiltered(before, "the search's results")
+
+            compose.onNodeWithContentDescription("Agents").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Agents").assertIsSelected()
+            assertQuery("Search sandboxes and agents", word)
+            compose.onNodeWithContentDescription("Conversations", substring = true).performClick()
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Conversations", substring = true).assertIsSelected()
+            assertQuery("Search conversations", word)
+            val switched = rows()
+            assertFiltered(switched, "the search's results after the switch")
+            assertSamePlace(before, switched, "the search's results after the switch")
+
+            compose.onNodeWithContentDescription("Agents").performClick()
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Agents").assertIsSelected()
+            dispatcher[0]!!.onBackPressed()
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("Conversations", substring = true).assertIsSelected()
+            assertQuery("Search conversations", word)
+            val backed = rows()
+            assertFiltered(backed, "the search's results after Back from the agents")
+            assertSamePlace(before, backed, "the search's results after Back from the agents")
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    /**
+     * A configuration change while a conversation covers the first screen
+     * (the app holds portrait, so a text size, a language, a resized window,
+     * or a large screen turning): the saved state is taken and given back to
+     * a new composition with the same model (the ViewModel outlives it). The
+     * conversation is still the screen showing, and Back returns to the
+     * search's results at their place. This is Compose's own state
+     * restoration on the JVM, not a recreated Activity: the saved values do
+     * not go through a parcel, and a process death, whose model reads the
+     * phone's store again, is not what this runs.
+     */
+    @Test
+    fun a_configuration_change_under_a_conversation_keeps_the_place_back_returns_to() {
+        val model = fixture(said = ::deployOrLunch)
+        val restoration = StateRestorationTester(compose)
+        try {
+            restoration.setContent { EnclosTheme(dark = false) { Screens(model) { _, _ -> } } }
+            compose.waitForIdle()
+            search("Search conversations", word)
+            val before = scrollTwoViewports()
+            assertFalse("the search results never left their first row", before.containsKey("Agent 1"))
+            assertFiltered(before, "the search's results")
+            open(anchor(before))
+
+            restoration.emulateSavedInstanceStateRestore()
+            compose.waitForIdle()
+
+            compose.onNodeWithContentDescription("Back").assertExists()
+            assertTrue("the tabs show after the restore", compose.onAllNodesWithContentDescription("Agents").fetchSemanticsNodes().isEmpty())
+            back()
+            waitForMatches()
+            compose.waitForIdle()
+
+            assertQuery("Search conversations", word)
+            val after = rows()
+            assertFiltered(after, "the search's results after the restore")
+            assertSamePlace(before, after, "the search's results after the restore")
         } finally {
             model.endFixture()
         }
