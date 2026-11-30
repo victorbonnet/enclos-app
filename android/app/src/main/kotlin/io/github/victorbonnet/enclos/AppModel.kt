@@ -475,6 +475,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         closeSupported = { host -> hostSupports(host, "question.close") },
         sendClose = { question, id -> connections[question.host]?.send(message("question.close", "question" to question.id, "revision" to question.revision).put("id", id)) == true },
     )
+    /** Quiet held decisions of hosts that project them (enclos ADR 0080): each agent's status, and each card's gate. */
+    val quietDecisions = QuietDecisions(
+        send = { host, command -> connections[host]?.send(command) == true },
+        connected = ::connected,
+        supported = { host -> hostSupports(host, HELD_TASK_DECISIONS) },
+    )
+    /** Feature progress a runtime reports for an agent (enclos ADR 0080), asked for while its page shows. */
+    val featureProgress = FeatureProgressClient(
+        send = { host, command -> connections[host]?.send(command) == true },
+        connected = ::connected,
+        supported = { host -> hostSupports(host, FEATURE_PROGRESS_GET) },
+    )
     val heldTasks = HeldTaskClient(
         send = { request -> connections[request.card.host]?.send(request.command()) == true },
         connected = ::connected,
@@ -483,7 +495,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         changed = { card -> save { heldTask(card) } },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) == true },
-        dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },    )
+        dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },
+        quiet = { card -> quietDecisions.gate(card, needsYou.items[heldItemKey(card)]) },
+    )
+
+    /**
+     * The person asked to check a held decision again: a fresh index and that agent's status,
+     * over the open connection only. Nothing is resent or decided by it.
+     */
+    fun refreshDecision(item: OpenItem) {
+        if (!connected(item.host)) return
+        connections[item.host]?.send(message("sync", "since" to since(item.host), "open_items" to true))
+        item.agent?.let { quietDecisions.refresh(item.host, it) }
+    }
     internal val taskBoard = TaskBoardClient(
         send = { host, command -> connections[host]?.send(command) == true },
         current = ::currentTaskBoard,
@@ -716,6 +740,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * starts. The person going anywhere else first drops it.
      */
     val openedConversation = mutableStateOf<ConversationKey?>(null)
+
+    /** A decision reminder from a host was tapped: Needs you shows, refreshed by the connection. */
+    val openedNeedsYou = mutableStateOf<String?>(null)
+
+    fun openNeedsYou(host: String) {
+        if (paired.none { it.name == host }) return
+        openedNeedsYou.value = host
+    }
 
     /** A notification of [conversation], from [host], was tapped. */
     fun openFromNotification(host: String, conversation: String) {
@@ -1209,6 +1241,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         needsYou.ended(host.name)
         reminderDismissals.ended(host.name)
         heldTasks.ended(host.name)
+        quietDecisions.ended(host.name)
+        featureProgress.ended(host.name)
         taskBoard.ended(host.name)
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
         activities.ended(host.name)
@@ -1274,6 +1308,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         needsYou.ended(host.name)
         reminderDismissals.ended(host.name)
         heldTasks.ended(host.name)
+        quietDecisions.ended(host.name)
+        featureProgress.ended(host.name)
         taskBoard.ended(host.name)
         agentNames.ended(host.name)
         agentImages.ended(host.name)
@@ -1366,6 +1402,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             if (needsYou.received(host.name, m)) reminderDismissals.refreshed(host.name)
             return
         }
+        if (m.optString("type") in setOf("held_tasks.status", "error") && quietDecisions.received(host.name, m)) return
+        if (m.optString("type") in setOf("feature_progress", "error") && featureProgress.received(host.name, m)) return
         if (m.optString("type") in setOf("question", "question.result", "question.closed", "error") && questions.received(host.name, m)) return
         if (m.optString("type") in setOf("held_task", "held_task.result", "error") && heldTasks.received(host.name, m)) return
         if (m.optString("type") in setOf("agent.name", "error") && agentNames.received(host.name, m)) return
@@ -1412,6 +1450,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 // A connection that replaced another without ending it: what the old one said is not fresh.
                 policyConnectionEnded(host.name)
                 hostCapabilities[host.name] = hostCapabilitiesIn(m)
+                quietDecisions.authenticated(host.name)
+                featureProgress.authenticated(host.name)
                 needsYou.authenticated(host.name, hostSupports(host.name, "open_items"))
                 if (!hostSupports(host.name, "audit")) audit.remove(host.name)
                 if (!hostSupports(host.name, "usage")) {
@@ -1535,6 +1575,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 dropTasks(tasks.synced(host.name))
                 questions.synced(host.name)
                 heldTasks.synced(host.name)
+                // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.
+                if (quietDecisions.quiet(host.name)) {
+                    (heldTasks.cards.values.filter { it.host == host.name && it.state == HeldTaskState.Held }.map { it.agent } +
+                        needsYou.items.values.filter { it.host == host.name && it.kind == "held_task" }.mapNotNull { it.agent })
+                        .distinct().forEach { quietDecisions.refresh(host.name, it) }
+                }
                 conversations.filter { it.host == host.name && it.id in unsettledRead }.forEach { c ->
                     val newest = lines[c.id]?.lastOrNull()?.seq ?: 0L
                     val seq = settledRead(lastRead[c.id] ?: 0L, unsettledRead.remove(c.id) ?: 0L, newest)
@@ -2531,7 +2577,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         unreadable.clear()
         paired.forEach { deletion.ended(it.name) }
         paired.forEach { questions.forget(it.name); needsYou.forget(it.name); reminderDismissals.forget(it.name) }
-        paired.forEach { heldTasks.forget(it.name) }
+        paired.forEach { heldTasks.forget(it.name); quietDecisions.forget(it.name); featureProgress.forget(it.name) }
         paired.forEach { agentNames.forget(it.name) }
         paired.forEach { routines.forget(it.name); models.forget(it.name) }
         archiveRequests.clear(); archivePending.clear(); archiveProblems.clear(); clashes.clear(); clashAgents.clear(); clashHolds.clear()
@@ -2607,6 +2653,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         needsYou.forget(host)
         reminderDismissals.forget(host)
         heldTasks.forget(host)
+        quietDecisions.forget(host)
+        featureProgress.forget(host)
         deletion.forget(host)
         forgetting.clear(host)
         clearArchiveRequests(host)

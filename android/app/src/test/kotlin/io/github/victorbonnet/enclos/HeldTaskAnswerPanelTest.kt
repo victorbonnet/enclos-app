@@ -247,7 +247,12 @@ class HeldTaskAnswerPanelTest {
         assertEquals(HeldTaskAnswer.Choice(1), sent.single().answer)
         compose.onNodeWithText("Keep #346 paused").performScrollTo().assertIsNotEnabled().performClick()
         assertEquals(1, sent.size)
-        compose.onNodeWithText("Sending your answer…").assertExists()
+        // In flight (approved design #392, image 08): a framed notice says the answer is on its way
+        // and actions wait for the host; the blocker reads as the last known one before the send.
+        compose.onNodeWithText("Waiting for mac").assertExists()
+        compose.onNodeWithText("Your answer is in flight to mac. Actions are paused until mac responds.").assertExists()
+        compose.onNodeWithText("Last known blocker before send: The two approved coding runs are used up.").assertExists()
+        compose.onNodeWithText("Answer in your own words").performScrollTo().assertIsNotEnabled()
     }
 
     @Test

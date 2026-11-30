@@ -11,11 +11,34 @@ data class OpenItem(
     val version: String = "",
     /** A held task its runtime says waits on the team. */
     val waitsOnTeam: Boolean = false,
+    /**
+     * A held decision from a snapshot source (enclos ADR 0080): how current the host's last
+     * observation is (`current`, `stale`, `unsupported`, `unknown`). Null from an older bridge and
+     * on a legacy card, which keep their existing paths.
+     */
+    val availability: String? = null,
+    /** When the source last observed it, in seconds since the Unix epoch, when the host says. */
+    val observedAt: Long? = null,
+    /** The source's episode; null leaves it unverified, and no conditional answer is offered. */
+    val episode: HoldEpisode? = null,
+    /** A held task whose source has not established who can act: stays listed, uncertain. */
+    val ownershipUnknown: Boolean = false,
 ) {
     val key get() = "$host/$kind/${agent.orEmpty()}/$id"
+    /** Who a held task waits on, as the host's index says; the person for every other kind. */
+    val waitsOn: WaitsOn get() = when {
+        waitsOnTeam -> WaitsOn.Team
+        ownershipUnknown -> WaitsOn.Unknown
+        else -> WaitsOn.Person
+    }
     fun json() = JSONObject().put("id", id).put("kind", kind).put("agent", agent)
         .put("conversation", conversation).put("summary", summary).put("since", since).put("expired", expired).put("version", version)
-        .apply { if (kind == "held_task") put("waits_on", if (waitsOnTeam) "team" else "person") }
+        .apply {
+            if (kind == "held_task") put("waits_on", waitsOn.wire)
+            availability?.let { put("availability", it) }
+            observedAt?.let { put("observed_at", it) }
+            episode?.let { put("episode", it.json()) }
+        }
     companion object {
         fun from(host: String, value: JSONObject): OpenItem {
             val id = value.getString("id")
@@ -32,12 +55,21 @@ data class OpenItem(
             require(summary.toByteArray().size <= 1200 && !Visible.hasHidden(summary))
             val version = if (value.has("version")) value.getString("version") else ""
             require(version.toByteArray().size <= 512 && !Visible.hasHidden(version))
-            val waitsOnTeam = value.optString("waits_on") == "team"
+            // Snapshot fields ride on held decisions only; a garbled one is unknown, never a refused row.
+            val availability = if (kind == "held_task") availabilityOf(value) else null
+            val waitsOn = if (kind == "held_task") WaitsOn.of(value.opt("waits_on"), snapshot = availability != null) else WaitsOn.Person
             val rawSince = value.get("since")
             require(rawSince is Long || rawSince is Int)
             require(value.get("expired") is Boolean)
             require(kind == "policy_request" || (agent != null && conversation != null))
-            return OpenItem(host, id, kind, agent, conversation, summary, (rawSince as Number).toLong().also { require(it >= 0) }, value.getBoolean("expired"), version, waitsOnTeam)
+            return OpenItem(
+                host, id, kind, agent, conversation, summary, (rawSince as Number).toLong().also { require(it >= 0) }, value.getBoolean("expired"), version,
+                waitsOnTeam = waitsOn == WaitsOn.Team,
+                availability = availability,
+                observedAt = if (availability != null) epochOf(value, "observed_at") else null,
+                episode = if (availability != null) HoldEpisode.from(value.opt("episode")) else null,
+                ownershipUnknown = waitsOn == WaitsOn.Unknown,
+            )
         }
     }
 }

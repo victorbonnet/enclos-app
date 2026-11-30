@@ -50,7 +50,14 @@ internal const val ASK_FOR_CHOICES_HINT = "The agent looks into it and writes it
  * says what the person answered.
  */
 @Composable
-fun HeldTaskAnswerPanel(client: HeldTaskClient, card: HeldTask, details: @Composable ColumnScope.() -> Unit) {
+fun HeldTaskAnswerPanel(
+    client: HeldTaskClient,
+    card: HeldTask,
+    /** When the host's source last observed this hold, if it says (a quiet snapshot item's `observed_at`). */
+    lastChecked: Long? = null,
+    now: Long = System.currentTimeMillis() / 1000,
+    details: @Composable ColumnScope.() -> Unit,
+) {
     val p = palette
     var open by rememberSaveable(card.host, card.agent, card.task) { mutableStateOf(false) }
     // The typed text lives in the client, in memory only: never in saved state.
@@ -62,7 +69,17 @@ fun HeldTaskAnswerPanel(client: HeldTaskClient, card: HeldTask, details: @Compos
     val enabled = answering && unavailable == null
     // Text typed before this request or connection changed: reviewed before it is reused.
     val kept = if (answering) client.earlier(card) else null
+    // Offline: what shows is the last known state, and nothing is queued (approved design, #392).
+    val offline = card.state == HeldTaskState.Held && !client.live(card.host)
+    val sending = client.sendingAnswer(card)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (offline) {
+            RequestNotice(
+                lastChecked?.let { "Last known state · checked ${Times.ago(it, now)}" } ?: "Last known state",
+                "Live answers are disabled until ${card.host} reconnects; nothing is queued.",
+                emphasized = true,
+            )
+        }
         // The agent wrote the decision and what is blocked; a card no agent wrote shows the runtime's title and reason.
         SelectionContainer { Text(ask?.decision ?: card.title, style = Type.heading, color = p.text) }
         if (card.state == HeldTaskState.Answered) {
@@ -70,22 +87,37 @@ fun HeldTaskAnswerPanel(client: HeldTaskClient, card: HeldTask, details: @Compos
         } else {
             // Everything the person needs to decide, never cut: what is blocked is at most 400
             // characters, the runtime's reason at most 1,000.
-            SelectionContainer { Text(heldTaskBlocked(card), style = Type.body, color = p.text) }
+            val blocked = heldTaskBlocked(card)
+            SelectionContainer {
+                Text(
+                    when {
+                        sending -> "Last known blocker before send: $blocked"
+                        offline -> "Last known blocker: $blocked Current host state may have changed while offline."
+                        else -> blocked
+                    },
+                    style = Type.body, color = p.text,
+                )
+            }
+            if (sending) {
+                RequestNotice("Waiting for ${card.host}", "Your answer is in flight to ${card.host}. Actions are paused until ${card.host} responds.")
+            }
             if (answering) {
                 if (ask != null) {
                     ask.shown().forEach { (index, label) ->
-                        HeldChoiceButton(label, recommended = index == ask.recommended, enabled = enabled) {
+                        HeldChoiceButton(label, recommended = index == ask.recommended, enabled = enabled && client.allows(card, "choice")) {
                             client.answer(card, HeldTaskAnswer.Choice(index))
                         }
                     }
-                } else {
+                } else if (client.allows(card, "agent")) {
                     PrimaryButton(ASK_FOR_CHOICES, enabled = enabled) { client.answer(card, HeldTaskAnswer.Agent) }
                     Text(ASK_FOR_CHOICES_HINT, style = Type.small, color = p.textMuted)
-                    if (client.offersResume(card)) {
-                        RequestSecondaryButton("Resume task", enabled = client.canResume(card)) { client.resume(card) }
-                    }
                 }
-                if (writing || draft.isNotEmpty() || kept != null || ask?.choices?.isEmpty() == true) {
+                if (ask == null && client.offersResume(card)) {
+                    RequestSecondaryButton("Resume task", enabled = client.canResume(card)) { client.resume(card) }
+                }
+                if (!client.allows(card, "text")) {
+                    // A quiet source that takes no typed answer: no field to type into.
+                } else if (writing || draft.isNotEmpty() || kept != null || ask?.choices?.isEmpty() == true) {
                     kept?.let {
                         Text(
                             when (it.why) {
@@ -139,11 +171,14 @@ fun HeldTaskAnswerPanel(client: HeldTaskClient, card: HeldTask, details: @Compos
                     }
                 } else {
                     // The only way to type an answer: a full 48dp target that wraps at large text.
-                    ActionButton("Answer in your own words", Modifier.fillMaxWidth(), wrap = true) { writing = true }
+                    ActionButton("Answer in your own words", Modifier.fillMaxWidth(), enabled = !sending, wrap = true) { writing = true }
                 }
-                unavailable?.let { Text(it, style = Type.small, color = p.textMuted) }
+                // The notice above says it while an answer is in flight.
+                if (!sending) unavailable?.let { Text(it, style = Type.small, color = p.textMuted) }
             } else {
                 Text(client.status(card), style = Type.small, color = p.textMuted)
+                // A quiet snapshot hold: why nothing can be sent from here (ownership, freshness, source).
+                if (card.state == HeldTaskState.Held) client.quietReason(card)?.let { Text(it, style = Type.small, color = p.textMuted) }
             }
         }
         client.notes[card.key]?.let { Text(it, style = Type.small, color = p.textMuted) }
@@ -181,7 +216,8 @@ private fun HeldChoiceButton(label: String, recommended: Boolean, enabled: Boole
         Modifier.fillMaxWidth().defaultMinSize(minHeight = 48.dp).clip(Shapes.control)
             .then(
                 if (recommended) Modifier.background(if (enabled) p.buttonBg else p.surface)
-                else Modifier.border(1.dp, if (enabled) p.lineStrong else p.line, Shapes.control),
+                // Approved design (#392): an enabled outline in `textFaint` clears 3:1 on both themes.
+                else Modifier.border(1.dp, if (enabled) p.textFaint else p.line, Shapes.control),
             )
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
