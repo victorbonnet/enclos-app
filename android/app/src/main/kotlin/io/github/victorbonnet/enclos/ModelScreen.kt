@@ -276,7 +276,12 @@ fun ModelScreen(client: ModelClient, address: String, hostConnected: Boolean, ba
                             if (hasQuery) Text("Search matches the listed ones.", style = Type.small, color = p.textMuted)
                         }
                         if (options.customModels) {
-                            FormField(typed, { typed = it }, enabled = live, label = "Another model ID", singleLine = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp))
+                            Box(Modifier.padding(horizontal = 16.dp)) {
+                                FormField(
+                                    typed, { typed = it }, enabled = live, label = "Another model ID",
+                                    modifier = Modifier.padding(vertical = 8.dp),
+                                )
+                            }
                         }
                     }
                 }

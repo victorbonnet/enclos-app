@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -187,6 +188,20 @@ class ModelScreenTest {
         compose.onNodeWithText("Hermes could not read its model inventory. Tap to try again.").performScrollTo().performClick()
         host.answer()
         assertEquals(2, host.actions("models").size)
+    }
+
+    @Test
+    fun custom_model_id_label_aligns_with_the_input() {
+        show(Host())
+
+        val field = compose.onNodeWithContentDescription("Another model ID").performScrollTo().assertIsDisplayed()
+        val label = compose.onNodeWithText("Another model ID").performScrollTo().assertIsDisplayed()
+
+        assertEquals(
+            "The custom model ID label starts at the input's leading edge",
+            field.getUnclippedBoundsInRoot().left,
+            label.getUnclippedBoundsInRoot().left,
+        )
     }
 
     @Test
