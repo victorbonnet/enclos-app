@@ -720,7 +720,7 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
                 )
             }
             Info("Host", "$host · ${if (live) "connected" else model.links[host].shown()}")
-            val runsOnState = if (model.pause.isPaused(host, sandbox)) "paused" else listed?.state
+            val runsOnState = sandboxStateWord(model.pause.states[host], listed?.state, sandbox, live)
             runsOnState?.let { Info("State", it) }
             Text(
                 "Its sessions show on the host: enclos sandbox show $sandbox.",

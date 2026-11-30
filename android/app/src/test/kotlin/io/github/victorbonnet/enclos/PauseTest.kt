@@ -452,6 +452,7 @@ class PauseTest {
             }
             addAll(pauseConfirmParagraphs("mac", "coder-lab", 2, "1.2M tokens", 1, 2))
             addAll(pauseConfirmParagraphs("mac", "coder-lab", 1, null, 0, 0))
+            addAll(pauseConfirmParagraphs("mac", "coder-lab", 2, null, 1, 0, answeringNow = listOf("Adrian")))
             add(agentPausedNotice("coder-lab"))
         }
         for (text in allStrings) {

@@ -1368,7 +1368,7 @@ internal fun RecentUsageRefresh(model: AppModel, hosts: List<String>) {
 @Composable
 internal fun AgentListRow(model: AppModel, agent: Agent, now: Long, onClick: () -> Unit) {
     val listedState = model.sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
-    val sandboxOverride = sandboxAgentRowStatus(model.pause.states[agent.host], listedState, agent.sandbox)
+    val sandboxOverride = sandboxAgentRowStatus(model.pause.states[agent.host], listedState, agent.sandbox, model.connected(agent.host))
     if (sandboxOverride != null) {
         AgentListRow(
             agent = agent,

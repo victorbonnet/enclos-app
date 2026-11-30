@@ -405,6 +405,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         send = { host, command -> connections[host]?.send(command) == true },
         refreshSandboxes = { host -> provisioningClient.refreshProvisioning(host) },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
+        // The bridge sends `pause.state` at a sync: the way to read it again.
+        resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) },
     )
     private val sandboxes get() = provisioningClient.sandboxes
     val runtimes get() = provisioningClient.runtimes
@@ -895,6 +897,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** What the agent at [address] (`host/sandbox/agent`) is doing, as its runtime reports it; none while it is idle. */
     fun activityOf(address: String): AgentActivity? = activities.of(address)
+
+    /**
+     * The labels of [sandbox]'s agents on [host] answering now: working on a
+     * conversation (the person's message not answered yet, or the runtime
+     * writing), or answering by their runtime's own activity. A routine or a
+     * task is not an answer.
+     */
+    fun answeringNow(host: String, sandbox: String): List<String> =
+        agents.filter { it.host == host && it.sandbox == sandbox }
+            .filter { a -> workingOn(a).isNotEmpty() || activityOf(a.address)?.doing?.any { it is Doing.Answering } == true }
+            .map { it.label }
 
     /** Whether [agent] shows at work, in its row and for Working only alike ([showsWorking]). */
     fun showsWorking(agent: Agent): Boolean = io.github.victorbonnet.enclos.showsWorking(workingOn(agent), activityOf(agent.address))
@@ -1525,6 +1538,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 dropTasks(tasks.synced(host.name))
                 questions.synced(host.name)
                 heldTasks.synced(host.name)
+                pause.synced(host.name)
                 conversations.filter { it.host == host.name && it.id in unsettledRead }.forEach { c ->
                     val newest = lines[c.id]?.lastOrNull()?.seq ?: 0L
                     val seq = settledRead(lastRead[c.id] ?: 0L, unsettledRead.remove(c.id) ?: 0L, newest)

@@ -71,12 +71,17 @@ internal data class PauseResult(
     val unreadable: Boolean = false,
 )
 
-/** The single live pause/resume request currently in flight for a host. */
+/**
+ * The single live pause/resume request currently in flight for a host. It stays
+ * in flight until the bridge answers it or the connection ends; [slow] once it
+ * has outlasted the bridge's documented waits ([PauseClient.PAUSE_SLOW_MS]).
+ */
 internal data class PauseInFlight(
     val requestId: String,
     val host: String,
     val sandbox: String,
     val action: PauseAction,
+    val slow: Boolean = false,
 )
 
 /** Request-correlated notice or failure for a sandbox's pause block. */
@@ -84,10 +89,17 @@ internal sealed interface PauseNotice {
     data object ResumedByThisDevice : PauseNotice
     data object WouldNotStop : PauseNotice
     data object WouldNotStart : PauseNotice
+    /** A `conflict`: the device's revision was stale; held until the host's state is read again. */
     data object Conflict : PauseNotice
     data object NotFound : PauseNotice
-    data object InternalError : PauseNotice
-    data object UnreadableResult : PauseNotice
+    /**
+     * The request may have acted, and its answer does not say how: a result
+     * the phone cannot read or that has no row for the sandbox, or an
+     * `internal` error (which the bridge also sends when the work ran but the
+     * state lock could not be taken after it). Ends with a state the phone
+     * can read.
+     */
+    data class Uncertain(val action: PauseAction) : PauseNotice
     data class Disconnected(val action: PauseAction) : PauseNotice
 }
 
@@ -186,12 +198,28 @@ internal class PauseClient(
     private val send: (String, JSONObject) -> Boolean,
     private val refreshSandboxes: (String) -> Unit = {},
     private val later: (Long, () -> Unit) -> Unit = { _, _ -> },
+    /**
+     * Asks [host]'s bridge for a `sync`. A connected bridge sends `pause.state`
+     * only at a sync and after an operation that succeeded, never after an
+     * `error` (enclos `src/bridge/server.rs`, begin_pause and `Sync`).
+     */
+    private val resync: (String) -> Unit = {},
 ) {
     val states = mutableStateMapOf<String, HostPauseState>()
     private val hostCapabilities = mutableStateMapOf<String, Set<String>>()
     val inFlight = mutableStateMapOf<String, PauseInFlight>()
     val notices = mutableStateMapOf<String, PauseNotice>()
     val notAllowed = mutableStateMapOf<String, Boolean>()
+
+    /** Hosts whose state this client asked for again and has not received yet (observed by the block). */
+    private val refreshing = mutableStateMapOf<String, Unit>()
+
+    /**
+     * Requests whose connection ended before their answer, by request id. The
+     * bridge answers the device rather than the connection, so their
+     * `pause.result` or `error` can arrive on the next connection.
+     */
+    private val unanswered = mutableMapOf<String, PauseInFlight>()
 
     fun hasBothCapabilities(host: String): Boolean {
         val caps = hostCapabilities[host].orEmpty()
@@ -213,13 +241,20 @@ internal class PauseClient(
         return state.unreadable || state.row(sandbox)?.unreadable == true
     }
 
+    /** Whether this client asked [host] for its state again and is still waiting for it. */
+    fun isRefreshing(host: String): Boolean = refreshing.containsKey(host)
+
     fun authenticated(host: String, capabilities: Set<String>) {
-        inFlight.remove(host)
+        // A connection that replaced another without ending it: its request
+        // may still be answered here, like one whose connection ended.
+        inFlight.remove(host)?.let { unanswered[it.requestId] = it }
         states.remove(host)
         notAllowed.remove(host)
+        refreshing.remove(host)
         hostCapabilities[host] = capabilities
         if (PAUSE_CAPABILITY !in capabilities) {
             clearNotices(host)
+            dropUnanswered(host)
         }
     }
 
@@ -227,9 +262,11 @@ internal class PauseClient(
         hostCapabilities.remove(host)
         states.remove(host)
         notAllowed.remove(host)
+        refreshing.remove(host)
         val pending = inFlight.remove(host)
         clearNotices(host)
         if (pending != null) {
+            unanswered[pending.requestId] = pending
             notices["${pending.host}/${pending.sandbox}"] = PauseNotice.Disconnected(pending.action)
         }
     }
@@ -239,6 +276,8 @@ internal class PauseClient(
         states.remove(host)
         inFlight.remove(host)
         notAllowed.remove(host)
+        refreshing.remove(host)
+        dropUnanswered(host)
         clearNotices(host)
     }
 
@@ -246,9 +285,16 @@ internal class PauseClient(
 
     fun resume(host: String, sandbox: String): Boolean = submit(host, sandbox, PauseAction.Resume)
 
+    /**
+     * Sends one request. None goes out while another is in flight on the host
+     * (the bridge runs one at a time and would answer `conflict`), nor while
+     * the host's state is being read again: the revision held is not the
+     * host's.
+     */
     private fun submit(host: String, sandbox: String, action: PauseAction): Boolean {
         if (!canControl(host)) return false
         if (inFlight[host] != null) return false
+        if (isRefreshing(host)) return false
         val current = states[host]
         if (current != null && (current.unreadable || current.row(sandbox)?.unreadable == true)) return false
         val revision = current?.revision
@@ -263,10 +309,14 @@ internal class PauseClient(
             notices[key] = PauseNotice.Disconnected(action)
             return false
         }
-        later(PAUSE_TIMEOUT_MS) {
-            if (inFlight[host]?.requestId == id) {
-                inFlight.remove(host)
-                notices[key] = PauseNotice.Disconnected(action)
+        // Never given up while connected: past the bridge's documented waits it
+        // may have acted, so the host's state is read again and the request
+        // stays this host's one operation until its answer or the connection's end.
+        later(PAUSE_SLOW_MS) {
+            val still = inFlight[host]
+            if (still?.requestId == id && !still.slow) {
+                inFlight[host] = still.copy(slow = true)
+                refresh(host)
             }
         }
         return true
@@ -277,75 +327,131 @@ internal class PauseClient(
         "pause.state" -> {
             val parsed = parsePauseState(m)
             states[host] = parsed
+            refreshing.remove(host)
             val prefix = "$host/"
             notices.entries.filter { it.key.startsWith(prefix) }.toList().forEach { (key, notice) ->
                 val sandbox = key.removePrefix(prefix)
-                val row = parsed.row(sandbox)
+                val row = parsed.row(sandbox)?.takeUnless { parsed.unreadable || it.unreadable }
+                val readable = !parsed.unreadable && parsed.row(sandbox)?.unreadable != true
                 val clear = when (notice) {
-                    is PauseNotice.Conflict,
+                    // The revision is the host's again: a retry may go.
+                    is PauseNotice.Conflict -> true
+                    // Settled by a state the phone can read; an unreadable one settles nothing.
                     is PauseNotice.Disconnected,
-                    is PauseNotice.InternalError,
-                    -> true
+                    is PauseNotice.Uncertain,
+                    -> readable
                     is PauseNotice.ResumedByThisDevice -> row?.paused == true
-                    is PauseNotice.WouldNotStop -> row?.paused == true
-                    is PauseNotice.WouldNotStart -> row != null && !row.unreadable && !row.paused && row.state == "running"
-                    is PauseNotice.NotFound,
-                    is PauseNotice.UnreadableResult,
-                    -> false
+                    is PauseNotice.WouldNotStop -> row != null && (row.paused || row.state != "running")
+                    // `why: would_not_start` sits on a row that is not paused,
+                    // often in the `running` lifecycle state (enclos
+                    // `derive_sandbox`): only another reason ends it.
+                    is PauseNotice.WouldNotStart -> row != null && !row.paused && row.why != "would_not_start"
+                    is PauseNotice.NotFound -> false
                 }
                 if (clear) notices.remove(key)
             }
             true
         }
         "pause.result" -> {
-            val of = m.optString("of")
-            val pending = inFlight[host]
-            if (pending == null || pending.requestId != of) return true
-            inFlight.remove(host)
-            val parsed = parsePauseResult(m)
-            val key = "$host/${pending.sandbox}"
-            val row = parsed.sandboxes.firstOrNull { it.sandbox == pending.sandbox }
-            if (parsed.unreadable || row == null) {
-                notices[key] = PauseNotice.UnreadableResult
-            } else {
-                when (row.outcome) {
+            val pending = answered(host, m.optString("of"))
+            if (pending != null) {
+                val parsed = parsePauseResult(m)
+                val key = "$host/${pending.sandbox}"
+                val row = parsed.sandboxes.firstOrNull { it.sandbox == pending.sandbox }
+                when (if (parsed.unreadable) null else row?.outcome) {
                     "would_not_stop" -> notices[key] = PauseNotice.WouldNotStop
                     "would_not_start" -> notices[key] = PauseNotice.WouldNotStart
                     "resumed" -> notices[key] = PauseNotice.ResumedByThisDevice
                     "paused", "nothing_to_pause", "nothing_to_resume", "left_as_it_was" -> notices.remove(key)
-                    else -> notices[key] = PauseNotice.UnreadableResult
+                    // It ran, and its answer does not say what it did.
+                    else -> uncertain(host, key, pending.action)
                 }
             }
+            // A result for no request of this device's is still a pause frame.
             true
         }
         "error" -> {
-            val of = m.optString("of")
-            val pending = inFlight[host]
-            if (pending == null || pending.requestId != of) return false
-            inFlight.remove(host)
-            val key = "$host/${pending.sandbox}"
-            when (m.optString("code")) {
-                "conflict" -> notices[key] = PauseNotice.Conflict
-                "not_found" -> {
-                    notices[key] = PauseNotice.NotFound
-                    refreshSandboxes(host)
-                }
-                "not_allowed" -> {
-                    notAllowed[host] = true
-                    notices.remove(key)
-                }
-                "operation_failed" -> {
-                    notices[key] = if (pending.action == PauseAction.Pause) {
-                        PauseNotice.WouldNotStop
-                    } else {
-                        PauseNotice.WouldNotStart
+            val pending = answered(host, m.optString("of"))
+            if (pending == null) {
+                false
+            } else {
+                val key = "$host/${pending.sandbox}"
+                when (m.optString("code")) {
+                    "conflict" -> {
+                        notices[key] = PauseNotice.Conflict
+                        refresh(host)
                     }
+                    "not_found" -> {
+                        notices[key] = PauseNotice.NotFound
+                        refreshSandboxes(host)
+                    }
+                    "not_allowed" -> {
+                        notAllowed[host] = true
+                        notices.remove(key)
+                    }
+                    "operation_failed" -> {
+                        notices[key] = if (pending.action == PauseAction.Pause) {
+                            PauseNotice.WouldNotStop
+                        } else {
+                            PauseNotice.WouldNotStart
+                        }
+                        // Also sent when the work ran and the lock could not be
+                        // taken after it: the host's state says which.
+                        refresh(host)
+                    }
+                    else -> uncertain(host, key, pending.action)
                 }
-                else -> notices[key] = PauseNotice.InternalError
+                true
             }
-            true
         }
         else -> false
+    }
+
+    /**
+     * [host]'s sync ended. When it brought no `pause.state` (the host could not
+     * read its state, or it did not fit one message), nothing is refreshing
+     * any more: a retry may go, and the notices stop saying so.
+     */
+    fun synced(host: String) {
+        refreshing.remove(host)
+        val prefix = "$host/"
+        notices.entries.filter { it.key.startsWith(prefix) }.toList().forEach { (key, notice) ->
+            when (notice) {
+                is PauseNotice.Conflict -> notices.remove(key)
+                // Reconnected, and the sync brought no state to settle it.
+                is PauseNotice.Disconnected -> if (connected(host)) notices[key] = PauseNotice.Uncertain(notice.action)
+                else -> Unit
+            }
+        }
+    }
+
+    /** The request [of] answers on [host], no longer waiting for its answer; null for none of this device's. */
+    private fun answered(host: String, of: String): PauseInFlight? {
+        if (of.isBlank()) return null
+        val pending = inFlight[host]
+        if (pending != null && pending.requestId == of) {
+            inFlight.remove(host)
+            return pending
+        }
+        val late = unanswered[of]?.takeIf { it.host == host } ?: return null
+        unanswered.remove(of)
+        return late
+    }
+
+    private fun uncertain(host: String, key: String, action: PauseAction) {
+        notices[key] = PauseNotice.Uncertain(action)
+        refresh(host)
+    }
+
+    /** Asks for the host's state again, once at a time. */
+    private fun refresh(host: String) {
+        if (isRefreshing(host)) return
+        refreshing[host] = Unit
+        resync(host)
+    }
+
+    private fun dropUnanswered(host: String) {
+        unanswered.entries.removeAll { it.value.host == host }
     }
 
     private fun clearNotices(host: String) {
@@ -354,7 +460,14 @@ internal class PauseClient(
     }
 
     companion object {
-        internal const val PAUSE_TIMEOUT_MS = 30_000L
+        /**
+         * When a request has outlasted the bridge's documented waits: up to
+         * 10 s for the state lock, then about a minute to take it again after
+         * the work, about two in all on a resume (enclos `docs/protocol.md`,
+         * "Partial failures"; `src/state/mod.rs` `Wait::Command`), plus the
+         * work itself.
+         */
+        internal const val PAUSE_SLOW_MS = 180_000L
     }
 }
 
@@ -388,6 +501,7 @@ internal fun sandboxPauseBlock(
     hasRuntime: Boolean,
     inFlight: PauseInFlight?,
     notice: PauseNotice?,
+    refreshing: Boolean = false,
 ): SandboxPauseBlockState? {
     val heading = "PAUSE ${sandbox.uppercase(Locale.ROOT)}"
     val headingDescription = "Pause $sandbox"
@@ -395,30 +509,53 @@ internal fun sandboxPauseBlock(
     val row = hostState?.row(sandbox)
     val thisInFlight = inFlight?.takeIf { it.sandbox == sandbox }
     val otherInFlight = inFlight != null && inFlight.sandbox != sandbox
+    // No request goes while another runs on the host or its state is read again.
+    val canSend = !otherInFlight && !refreshing
+
+    fun mayHaveReached(action: PauseAction, refreshingNow: Boolean): String =
+        "The ${if (action == PauseAction.Pause) "pause" else "resume"} may have reached $host." +
+            if (refreshingNow) " Refreshing…" else ""
+
+    // A request of this device's that may have acted without saying how.
+    val unsettled: PauseAction? = when (notice) {
+        is PauseNotice.Uncertain -> notice.action
+        is PauseNotice.Disconnected -> notice.action
+        else -> null
+    }
 
     if (!connected) {
-        val disconnectNotice = (notice as? PauseNotice.Disconnected)?.let {
-            "The ${if (it.action == PauseAction.Pause) "pause" else "resume"} may have reached $host. Refreshing…"
-        }
         return SandboxPauseBlockState(
             heading = heading,
             headingDescription = headingDescription,
             stateLine = "Connect to $host to see whether $sandbox is paused.",
             button = null,
-            notice = disconnectNotice,
+            notice = (notice as? PauseNotice.Disconnected)?.let { mayHaveReached(it.action, refreshingNow = true) },
         )
     }
 
-    if (hostState?.unreadable == true || row?.unreadable == true ||
-        notice is PauseNotice.InternalError || notice is PauseNotice.UnreadableResult
-    ) {
+    if (hostState?.unreadable == true || row?.unreadable == true) {
+        // After a request that may have acted, never claim nothing changed.
         return SandboxPauseBlockState(
             heading = heading,
             headingDescription = headingDescription,
-            stateLine = "$host could not tell whether $sandbox is paused. Nothing was changed.",
+            stateLine = if (unsettled != null) {
+                "$host could not tell whether $sandbox is paused."
+            } else {
+                "$host could not tell whether $sandbox is paused. Nothing was changed."
+            },
             button = null,
-            notice = null,
+            notice = unsettled?.let { mayHaveReached(it, refreshing) },
         )
+    }
+
+    /** A notice about this device's last request, over the block's own. */
+    val requestNotice: String? = when {
+        thisInFlight?.slow == true -> mayHaveReached(thisInFlight.action, refreshing)
+        thisInFlight != null -> null
+        notice is PauseNotice.Conflict -> "$host's state changed since you looked. Refreshing…"
+        notice is PauseNotice.NotFound -> "$sandbox is no longer listed on $host."
+        unsettled != null -> mayHaveReached(unsettled, refreshing || notice is PauseNotice.Disconnected)
+        else -> null
     }
 
     val isPaused = row?.paused ?: (listedState == "paused")
@@ -445,18 +582,21 @@ internal fun sandboxPauseBlock(
             heading = heading,
             headingDescription = headingDescription,
             stateLine = "Still running · $sandbox could not be paused.",
-            button = if (canControl) PauseBlockButton("Pause every agent in $sandbox", enabled = !otherInFlight, action = PauseAction.Pause) else null,
-            notice = "$host could not stop $sandbox. Pausing again tries it. The rest of $host is unaffected.",
+            button = if (canControl) PauseBlockButton("Pause every agent in $sandbox", enabled = canSend, action = PauseAction.Pause) else null,
+            notice = requestNotice ?: "$host could not stop $sandbox. Pausing again tries it. The rest of $host is unaffected.",
         )
     }
 
-    if (thisInFlight == null && (notice is PauseNotice.WouldNotStart || (isPaused && row?.why == "would_not_start"))) {
+    // `why: would_not_start` is only ever on a row that is not paused, whatever
+    // its lifecycle word (enclos `derive_sandbox`, protocol.md): the host's
+    // own durable reason, after a reconnect or on another device too.
+    if (thisInFlight == null && (notice is PauseNotice.WouldNotStart || (!isPaused && row?.why == "would_not_start"))) {
         return SandboxPauseBlockState(
             heading = heading,
             headingDescription = headingDescription,
             stateLine = "Still stopped · $sandbox did not start.",
-            button = if (canControl) PauseBlockButton("Resume every agent in $sandbox", enabled = !otherInFlight, action = PauseAction.Resume) else null,
-            notice = "Resuming again tries it. The rest of $host stays paused.",
+            button = if (canControl) PauseBlockButton("Resume every agent in $sandbox", enabled = canSend, action = PauseAction.Resume) else null,
+            notice = requestNotice ?: "Resuming again tries it. The rest of $host stays paused.",
         )
     }
 
@@ -467,22 +607,15 @@ internal fun sandboxPauseBlock(
             when (thisInFlight?.action) {
                 PauseAction.Resume -> PauseBlockButton("Resuming…", enabled = false, action = PauseAction.Resume)
                 PauseAction.Pause -> PauseBlockButton("Pausing…", enabled = false, action = PauseAction.Pause)
-                null -> PauseBlockButton("Resume every agent in $sandbox", enabled = !otherInFlight, action = PauseAction.Resume)
+                null -> PauseBlockButton("Resume every agent in $sandbox", enabled = canSend, action = PauseAction.Resume)
             }
         }
-        val noticeText = if (thisInFlight != null) {
-            null
-        } else {
-            when (notice) {
-                is PauseNotice.Conflict -> "$host's state changed since you looked. Refreshing…"
-                is PauseNotice.NotFound -> "$sandbox is no longer listed on $host."
-                is PauseNotice.Disconnected -> "The ${if (notice.action == PauseAction.Pause) "pause" else "resume"} may have reached $host. Refreshing…"
-                else -> when {
-                    hostState?.paused == true -> "The rest of $host stays paused; the host's page resumes all of it."
-                    hostState?.partly == true -> "The rest of $host keeps running either way."
-                    else -> null
-                }
-            }
+        val noticeText = when {
+            requestNotice != null -> requestNotice
+            thisInFlight != null -> null
+            hostState?.paused == true -> "The rest of $host stays paused; the host's page resumes all of it."
+            hostState?.partly == true -> "The rest of $host keeps running either way."
+            else -> null
         }
         return SandboxPauseBlockState(
             heading = heading,
@@ -499,7 +632,7 @@ internal fun sandboxPauseBlock(
             headingDescription = headingDescription,
             stateLine = "$sandbox is stopped. There is nothing running to pause.",
             button = null,
-            notice = "The rest of $host is unaffected.",
+            notice = requestNotice ?: "The rest of $host is unaffected.",
         )
     }
 
@@ -509,16 +642,13 @@ internal fun sandboxPauseBlock(
         when (thisInFlight?.action) {
             PauseAction.Pause -> PauseBlockButton("Pausing…", enabled = false, action = PauseAction.Pause)
             PauseAction.Resume -> PauseBlockButton("Resuming…", enabled = false, action = PauseAction.Resume)
-            null -> PauseBlockButton("Pause every agent in $sandbox", enabled = !otherInFlight, action = PauseAction.Pause)
+            null -> PauseBlockButton("Pause every agent in $sandbox", enabled = canSend, action = PauseAction.Pause)
         }
     }
-    val noticeText = if (thisInFlight != null) {
-        null
+    val noticeText = if (requestNotice != null || thisInFlight != null) {
+        requestNotice
     } else {
         when (notice) {
-            is PauseNotice.Conflict -> "$host's state changed since you looked. Refreshing…"
-            is PauseNotice.NotFound -> "$sandbox is no longer listed on $host."
-            is PauseNotice.Disconnected -> "The ${if (notice.action == PauseAction.Pause) "pause" else "resume"} may have reached $host. Refreshing…"
             is PauseNotice.ResumedByThisDevice -> {
                 val others = hostState?.otherPausedCount(sandbox) ?: 0
                 if (others > 0) {
@@ -554,7 +684,14 @@ internal fun sandboxLastDayUsageText(recent: RecentUsage?, sandbox: String): Str
     }
 }
 
-/** Builds the paragraphs of the pause confirmation dialog in the approved order. */
+/**
+ * Builds the paragraphs of the pause confirmation dialog in the approved order.
+ * [answeringNow] are the labels of the sandbox's agents answering now: the
+ * approved paragraph (board B frame 14) names exactly one, so with none or
+ * several it is left out and the first paragraph's "including any answer being
+ * written" stands alone. The waiting line's singular form (frame 14) is drawn
+ * for one question only; every other mix keeps the plural line.
+ */
 internal fun pauseConfirmParagraphs(
     host: String,
     sandbox: String,
@@ -562,6 +699,7 @@ internal fun pauseConfirmParagraphs(
     lastDayUsage: String?,
     waitingQuestions: Int,
     waitingHeldTasks: Int,
+    answeringNow: List<String> = emptyList(),
 ): List<String> {
     val agentsClause = if (agentCount == 1) "1 agent runs" else "$agentCount agents run"
     val usageClause = if (lastDayUsage != null) ", and they used $lastDayUsage in the last 24 hours" else ""
@@ -570,28 +708,45 @@ internal fun pauseConfirmParagraphs(
         "Its files stay on $host: a pause does not write into any sandbox home. A question an agent is waiting on stops with it.",
         "Until the next update, $host can still start $sandbox again.",
     )
+    answeringNow.singleOrNull()?.let { agent ->
+        paragraphs += "$agent is answering now. Pausing stops that answer."
+    }
     val waitingParts = listOfNotNull(
         waitingQuestions.takeIf { it > 0 }?.let { if (it == 1) "1 question" else "$it questions" },
         waitingHeldTasks.takeIf { it > 0 }?.let { if (it == 1) "1 held task" else "$it held tasks" },
     )
     if (waitingParts.isNotEmpty()) {
-        paragraphs += "Waiting for you in $sandbox: ${waitingParts.joinToString(" and ")}. Pausing does not answer them."
+        val consequence = if (waitingQuestions == 1 && waitingHeldTasks == 0) {
+            "Pausing does not answer it, and it stops with $sandbox."
+        } else {
+            "Pausing does not answer them."
+        }
+        paragraphs += "Waiting for you in $sandbox: ${waitingParts.joinToString(" and ")}. $consequence"
     }
     return paragraphs
 }
 
-/** Sandbox-level status override for an agent row in the Agents list and sandbox page. */
+/**
+ * Sandbox-level status override for an agent row in the Agents list and
+ * sandbox page. `not known` where the host cannot tell: the phone is away from
+ * it, or its state is unreadable (board D panels 9 and 10); never a stale word
+ * or a current activity the phone cannot hear.
+ */
 internal fun sandboxAgentRowStatus(
     hostState: HostPauseState?,
     listedState: String?,
     sandbox: String,
+    connected: Boolean = true,
 ): String? {
+    if (!connected) return "not known"
     if (hostState?.unreadable == true) return "not known"
     val row = hostState?.row(sandbox)
     if (row != null) {
         return when {
             row.unreadable -> "not known"
             row.paused -> "paused"
+            // Its runtime's services are not installed again: never reads running.
+            row.why == "would_not_start" -> "stopped"
             row.state != "running" -> "stopped"
             else -> null
         }
@@ -600,6 +755,24 @@ internal fun sandboxAgentRowStatus(
         listedState == "paused" -> "paused"
         listedState != null && listedState != "running" -> "stopped"
         else -> null
+    }
+}
+
+/**
+ * The State row of a sandbox's page: `paused` when the host's `pause.state`
+ * says so, `stopped` for a resume that did not start (the lifecycle word may
+ * still be `running`), `not known` when the phone is away from the host or
+ * the host cannot read its state (board D panels 9 and 10), otherwise the
+ * host's listed word.
+ */
+internal fun sandboxStateWord(hostState: HostPauseState?, listedState: String?, sandbox: String, connected: Boolean = true): String? {
+    if (!connected) return "not known"
+    if (hostState?.unreadable == true || hostState?.row(sandbox)?.unreadable == true) return "not known"
+    val row = hostState?.row(sandbox)
+    return when {
+        row?.paused == true -> "paused"
+        row?.why == "would_not_start" -> "stopped"
+        else -> listedState
     }
 }
 

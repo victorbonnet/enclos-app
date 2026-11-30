@@ -113,6 +113,7 @@ internal fun SandboxPauseSection(
     val connected = model.connected(host)
     val inFlight = model.pause.inFlight[host]
     val thisPauseInFlight = inFlight?.sandbox == sandbox && inFlight.action == PauseAction.Pause
+    val slow = inFlight?.takeIf { thisPauseInFlight }?.slow == true
     val block = sandboxPauseBlock(
         host = host,
         sandbox = sandbox,
@@ -124,13 +125,16 @@ internal fun SandboxPauseSection(
         hasRuntime = listed?.runtime != null || agentCount > 0,
         inFlight = inFlight,
         notice = model.pause.notices["$host/$sandbox"],
+        refreshing = model.pause.isRefreshing(host),
     ) ?: return
 
     var confirmingPause by remember(host, sandbox) { mutableStateOf(false) }
     var submittedPause by remember(host, sandbox) { mutableStateOf(false) }
 
-    LaunchedEffect(thisPauseInFlight) {
-        if (submittedPause && !thisPauseInFlight) {
+    // Closes on the answer, or once the request has outlasted the host's
+    // documented waits: the block keeps `Pausing…` and says it may have acted.
+    LaunchedEffect(thisPauseInFlight, slow) {
+        if (submittedPause && (!thisPauseInFlight || slow)) {
             submittedPause = false
             confirmingPause = false
         }
@@ -162,6 +166,7 @@ internal fun SandboxPauseSection(
             lastDayUsage = usageText,
             waitingQuestions = waitingQuestions,
             waitingHeldTasks = waitingHeldTasks,
+            answeringNow = model.answeringNow(host, sandbox),
         ).joinToString("\n\n")
         ConfirmDialog(
             title = "Pause every agent in $sandbox?",
