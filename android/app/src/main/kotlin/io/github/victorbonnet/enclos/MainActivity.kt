@@ -80,6 +80,7 @@ internal sealed interface Route {
 
     /** A sandbox's page: `host/sandbox`. */
     data class SandboxPage(val address: String) : Route
+    data class ArtefactsPage(val address: String) : Route
     data class PolicyPage(val address: String) : Route
     data class HostPage(val name: String, val fromSettings: Boolean = false) : Route
 
@@ -89,6 +90,7 @@ internal sealed interface Route {
     val up: Route get() = when {
         this is HostPage && fromSettings -> Settings
         this is PolicyPage -> SandboxPage(address)
+        this is ArtefactsPage -> SandboxPage(address)
         this is AskWhy -> ApprovalPage(key)
         this is Chat && about != null -> ApprovalPage(about)
         this is RoutinesPage && fromAgent -> AgentPage(address, inSandbox)
@@ -116,6 +118,7 @@ internal sealed interface Route {
         is RoutinesPage -> (if (inSandbox) "sandbox-agent-routines:" else if (fromAgent) "agent-routines:" else "routines:") + address
         is ModelPage -> (if (inSandbox) "sandbox-agent-model:" else "agent-model:") + address
         is SandboxPage -> "sandbox:$address"
+        is ArtefactsPage -> "sandbox-artefacts:$address"
         is HostPage -> if (fromSettings) "settings-host:$name" else "host:$name"
         is PolicyPage -> "policy:$address"
         is CreateSandbox -> "create-sandbox:$host"
@@ -146,6 +149,7 @@ internal sealed interface Route {
             saved.startsWith("agent-model:") -> ModelPage(saved.removePrefix("agent-model:"))
             saved.startsWith("policy:") -> PolicyPage(saved.removePrefix("policy:"))
             saved.startsWith("sandbox:") -> SandboxPage(saved.removePrefix("sandbox:"))
+            saved.startsWith("sandbox-artefacts:") -> ArtefactsPage(saved.removePrefix("sandbox-artefacts:"))
             saved.startsWith("create-sandbox:") -> CreateSandbox(saved.removePrefix("create-sandbox:"))
             else -> Tabs
         }
@@ -423,12 +427,18 @@ internal fun Screens(model: AppModel, ask: Ask) {
                     is Route.HostPage -> HostScreen(model, route.name, back = { go(route.up) }, openSandbox = { go(Route.SandboxPage(it)) })
                     is Route.ModelPage -> ModelScreen(model.models, route.address, model.connected(route.address.substringBefore('/')), back = { go(route.up) })
                     is Route.PolicyPage -> SandboxPolicyScreen(model, route.address, back = { go(route.up) })
+                    is Route.ArtefactsPage -> SandboxArtefactScreen(
+                        model.artefacts,
+                        SandboxArtefactScope(route.address.substringBefore('/'), route.address.substringAfter('/')),
+                        back = { go(route.up) },
+                    )
                     is Route.SandboxPage -> SandboxScreen(
                         model,
                         route.address,
                         back = { go(Route.Tabs) },
                         openAgent = { go(Route.AgentPage(it.address, inSandbox = true)) },
                         openPolicy = { go(Route.PolicyPage(route.address)) },
+                        openArtefacts = { go(Route.ArtefactsPage(route.address)) },
                         openChat = { go(Route.Chat(it)) },
                     )
                     is Route.CreateSandbox -> CreateSandboxScreen(

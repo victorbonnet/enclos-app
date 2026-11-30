@@ -626,7 +626,15 @@ private fun AgentTasks(model: AppModel, agent: Agent) {
  * for the host person; and where its sessions show on the host.
  */
 @Composable
-fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent: (Agent) -> Unit, openChat: (String) -> Unit, openPolicy: () -> Unit) {
+fun SandboxScreen(
+    model: AppModel,
+    address: String,
+    back: () -> Unit,
+    openAgent: (Agent) -> Unit,
+    openChat: (String) -> Unit,
+    openPolicy: () -> Unit,
+    openArtefacts: () -> Unit,
+) {
     val p = palette
     val host = address.substringBefore('/')
     val sandbox = address.substringAfter('/')
@@ -640,7 +648,8 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
             Text(sandbox, style = Type.heading.copy(fontSize = 18.sp, lineHeight = 22.sp), color = p.text, maxLines = 1)
         }
         Hairline()
-        if (listed == null && operation == null) {
+        val artefactScope = SandboxArtefactScope(host, sandbox)
+        if (listed == null && operation == null && !model.artefacts.offered(artefactScope)) {
             Text("This sandbox is no longer listed by its host.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(16.dp))
             return@Column
         }
@@ -692,6 +701,7 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
                     }
                 }
             }
+            SandboxArtefactSummary(model.artefacts, artefactScope, openArtefacts)
             // Only the host's person manages a sandbox policy: a person it was shared with sees no row.
             if (address !in model.notPolicyOwner) {
                 ListHeading("Policy")

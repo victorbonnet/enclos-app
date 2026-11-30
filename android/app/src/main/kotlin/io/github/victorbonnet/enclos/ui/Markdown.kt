@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +44,7 @@ import io.github.victorbonnet.enclos.Visible
 import io.github.victorbonnet.enclos.LinkDestination
 import io.github.victorbonnet.enclos.MessageLink
 import io.github.victorbonnet.enclos.WebLinks
+import io.github.victorbonnet.enclos.artefactLinkName
 import io.github.victorbonnet.enclos.openMailLink
 import io.github.victorbonnet.enclos.openWebLink
 import org.commonmark.ext.autolink.AutolinkExtension
@@ -243,7 +245,13 @@ object Markdown {
  * person is asked to confirm it.
  */
 @Composable
-fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, place: String = "this conversation") {
+fun MarkdownText(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier,
+    place: String = "this conversation",
+    openArtefact: ((String) -> Unit)? = null,
+) {
     val document = remember(text) { Markdown.parse(text) }
     val context = LocalContext.current
     // A web link waiting for the person to confirm it, as a page's link does.
@@ -258,7 +266,7 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, plac
             }
         }
     }
-    CompositionLocalProvider(LocalLinkOpener provides open) {
+    CompositionLocalProvider(LocalLinkOpener provides open, LocalArtefactOpener provides openArtefact) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Blocks(document, color, depth = 0)
         }
@@ -273,6 +281,7 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, plac
 
 /** Opens a link in [MarkdownText]'s text, from its text and address: [MarkdownText] provides it. */
 private val LocalLinkOpener = staticCompositionLocalOf<(String, String) -> Unit> { { _, _ -> } }
+private val LocalArtefactOpener = compositionLocalOf<((String) -> Unit)?> { null }
 
 /** The block children of [parent], in order, [depth] quotes and lists deep. */
 @Composable
@@ -288,15 +297,16 @@ private fun Blocks(parent: Node, color: Color, depth: Int) {
 private fun Block(node: Node, color: Color, depth: Int) {
     val p = palette
     val open = LocalLinkOpener.current
+    val openArtefact = LocalArtefactOpener.current
     if (depth >= Markdown.MOST_DEPTH && (node is ListBlock || node is BlockQuote)) {
         // Deeper than drawing goes: its words, plain.
         Text(Markdown.flatWords(node), style = Type.message, color = color)
         return
     }
     when (node) {
-        is Paragraph -> Text(inlines(node, p, open), style = Type.message, color = color)
+        is Paragraph -> Text(inlines(node, p, open, openArtefact), style = Type.message, color = color)
         is Heading -> Text(
-            inlines(node, p, open),
+            inlines(node, p, open, openArtefact),
             style = Type.message.copy(
                 fontSize = when (node.level) {
                     1 -> 19.sp
@@ -367,6 +377,7 @@ private fun Table(table: TableBlock, color: Color) {
     val p = palette
     Markdown.cutNote(allColumns, all.size)?.let { Text(it, style = Type.small, color = p.textMuted) }
     val open = LocalLinkOpener.current
+    val openArtefact = LocalArtefactOpener.current
     Box(Modifier.horizontalScroll(rememberScrollState())) {
         Layout(
             content = {
@@ -374,7 +385,7 @@ private fun Table(table: TableBlock, color: Color) {
                     repeat(columns) { c ->
                         val cell = cells.getOrNull(c)
                         Text(
-                            cell?.let { inlines(it, p, open) } ?: AnnotatedString(""),
+                            cell?.let { inlines(it, p, open, openArtefact) } ?: AnnotatedString(""),
                             style = Type.small.copy(fontWeight = if (head) FontWeight.SemiBold else FontWeight.Normal),
                             color = color,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
@@ -412,7 +423,12 @@ private fun Table(table: TableBlock, color: Color) {
  * and line breaks. A link's text drops hidden characters, so it cannot read
  * as another address. A tap on a link goes through [open].
  */
-internal fun inlines(parent: Node, p: Palette, open: (String, String) -> Unit = { _, _ -> }): AnnotatedString = buildAnnotatedString {
+internal fun inlines(
+    parent: Node,
+    p: Palette,
+    open: (String, String) -> Unit = { _, _ -> },
+    openArtefact: ((String) -> Unit)? = null,
+): AnnotatedString = buildAnnotatedString {
     var inLink = false
     fun walk(node: Node) {
         var child = node.firstChild
@@ -425,7 +441,7 @@ internal fun inlines(parent: Node, p: Palette, open: (String, String) -> Unit = 
                 is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { walk(child) }
                 // A single newline stays one: chat is written line by line.
                 is SoftLineBreak, is HardLineBreak -> append("\n")
-                is Link -> link(child.destination, Markdown.label(child), p, open) {
+                is Link -> link(child.destination, Markdown.label(child), p, open, openArtefact) {
                     inLink = true
                     walk(child)
                     inLink = false
@@ -449,8 +465,20 @@ internal fun inlines(parent: Node, p: Palette, open: (String, String) -> Unit = 
  * [content] as a link to [url] in `accent`, or as plain text when the link is not one the app opens.
  * A tap goes through [open] with the link's [label], which decides whether to ask first.
  */
-private fun AnnotatedString.Builder.link(url: String, label: String, p: Palette, open: (String, String) -> Unit, content: AnnotatedString.Builder.() -> Unit) {
-    if (!Markdown.opens(url)) return content()
+private fun AnnotatedString.Builder.link(
+    url: String,
+    label: String,
+    p: Palette,
+    open: (String, String) -> Unit,
+    openArtefact: ((String) -> Unit)? = null,
+    content: AnnotatedString.Builder.() -> Unit,
+) {
     val style = TextLinkStyles(SpanStyle(color = p.accent, textDecoration = TextDecoration.Underline))
-    withLink(LinkAnnotation.Url(url, style) { open(label, url) }) { content() }
+    val name = if (openArtefact == null) null else artefactLinkName(url)
+    val link = when {
+        name != null && openArtefact != null -> LinkAnnotation.Clickable("artefact", style) { openArtefact(name) }
+        Markdown.opens(url) -> LinkAnnotation.Url(url, style) { open(label, url) }
+        else -> return content()
+    }
+    withLink(link) { content() }
 }

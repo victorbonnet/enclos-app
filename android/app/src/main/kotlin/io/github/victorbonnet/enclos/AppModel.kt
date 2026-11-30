@@ -351,6 +351,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val work = Executors.newSingleThreadExecutor()
     /** By host: its connection while it is open or opening, none once it ended. */
     private val connections = mutableMapOf<String, BridgeConnection>()
+    internal val artefacts = SandboxArtefacts(
+        viewModelScope,
+        connected = ::connected,
+        send = { host, frame -> connections[host]?.send(frame) == true },
+        cache = { application.cacheDir },
+    )
     /** By host: failed attempts since it was last authenticated, for the backoff. */
     private val failures = mutableMapOf<String, Int>()
     /** By host: why the last message it sent that the app could not read was skipped, while the app runs. */
@@ -1199,6 +1205,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * message after the newest kept. [foreground] opens it, and [ended] again.
      */
     fun connect(host: Host) {
+        artefacts.ended(host.name)
         provisioningEnded(host.name)
         auditEnded(host.name)
         usageEnded(host.name)
@@ -1261,6 +1268,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * The phone ends connections on its own, such as when it locks.
      */
     private fun ended(host: Host, why: String) {
+        artefacts.ended(host.name)
         auditEnded(host.name)
         usageEnded(host.name)
         connections.remove(host.name)
@@ -1345,6 +1353,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun received(host: Host, m: JSONObject) {
+        if (m.optString("type") in setOf("artefacts.list", "artefact.data", "error") && artefacts.receive(host.name, m)) return
         if (taskBoard.received(host.name, m)) return
         if (provisioningClient.received(host.name, m)) return
         if (deletion.received(host.name, m)) return
@@ -1412,6 +1421,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 // A connection that replaced another without ending it: what the old one said is not fresh.
                 policyConnectionEnded(host.name)
                 hostCapabilities[host.name] = hostCapabilitiesIn(m)
+                artefacts.authenticated(host.name, m.optString("person"), hostCapabilities[host.name].orEmpty())
                 needsYou.authenticated(host.name, hostSupports(host.name, "open_items"))
                 if (!hostSupports(host.name, "audit")) audit.remove(host.name)
                 if (!hostSupports(host.name, "usage")) {
@@ -1470,6 +1480,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             "agent.avatar" -> agentImages.received(host.name, m)
             "agents.list" -> {
                 val list = agentsIn(host.name, m)
+                artefacts.listed(host.name, list.mapTo(HashSet()) { it.sandbox })
                 agents.removeAll { it.host == host.name }
                 agents.addAll(list.map { agentNames.listed(it) })
                 val listed = agents.filter { it.host == host.name }
@@ -2504,6 +2515,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // second pass of the read may not have ended, or failed), before the
         // store forgets them ([forget] queues that next).
         saving.execute {
+            artefactCache(getApplication<Application>().cacheDir, name).deleteRecursively()
             val kept = try {
                 store.attachmentIds(name)
             } catch (e: android.database.SQLException) {
@@ -2521,6 +2533,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * Pairings stay, and so does how far each conversation was read.
      */
     fun clearCache() {
+        artefacts.clear()
         // The connections [connect] opens again below: their work ends now,
         // while their conversations are known (once cleared, [connect] finds none).
         val reopened = foreground && ready
@@ -2589,6 +2602,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Forgets what [host] sent, on screen and on the phone. */
     private fun forget(host: String) {
+        artefacts.forget(host)
         provisioningEnded(host)
         taskBoard.ended(host)
         taskBoardLinks.forget(host)
