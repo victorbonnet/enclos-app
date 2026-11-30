@@ -68,15 +68,23 @@ class PauseAppModelTest {
     }
 
     @Test
-    fun a_sync_that_brings_no_pause_state_ends_the_refresh() {
+    fun a_sync_that_brings_no_pause_state_ends_the_refresh_without_a_retry_at_the_stale_revision() {
         fixture(pauseRow(s, paused = false))
         assertTrue(model.pause.pause(host, s))
         model.receive(host, pauseErrorFrame(bridge.ofType("pause").last().getString("id"), "conflict"))
         // The host could not read its pause state: it sends `synced` alone.
         model.receive(host, org.json.JSONObject().put("v", 1).put("id", "sy-1").put("type", "synced").put("seq", 0))
         val block = model.pause.block()
-        assertTrue("retry offered again", block.button?.enabled == true)
+        assertEquals("mac could not tell whether coder-lab is paused. Nothing was changed.", block.stateLine)
         assertNull("nothing is refreshing any more", block.notice)
+        assertNull("no retry at revision 5", block.button)
+        assertTrue(!model.pause.pause(host, s))
+        assertEquals(1, bridge.ofType("pause").size)
+
+        // The next pause.state the host sends offers the retry at its revision.
+        model.receive(host, pauseStateFrame(9L, pauseRow(s, paused = false)))
+        assertTrue(model.pause.pause(host, s))
+        assertEquals(9L, bridge.ofType("pause").last().getLong("revision"))
     }
 
     @Test

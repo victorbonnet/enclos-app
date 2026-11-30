@@ -287,4 +287,132 @@ class PauseReconcileTest {
         assertEquals("Running · nothing of coder-lab is paused.", settled.stateLine)
         assertNull(settled.notice)
     }
+
+    // Second review on enclos-app#114 --------------------------------------
+
+    /** A `pause.state` the phone cannot read: no `revision`. */
+    private val unreadableState = JSONObject().put("v", 1).put("id", "ps-x").put("type", "pause.state")
+        .put("paused", false).put("partly", false).put("sandboxes", JSONArray())
+
+    @Test
+    fun a_conflict_then_a_sync_without_usable_state_never_retries_at_the_stale_revision() {
+        // The sync ends with no pause.state at all, or with one the phone cannot read.
+        for (between in listOf<JSONObject?>(null, unreadableState)) {
+            val h = harness(pauseRow(s, paused = false))
+            assertTrue(h.client.pause("mac", s))
+            assertEquals(5L, h.sent.last().getLong("revision"))
+            h.client.received("mac", pauseErrorFrame(h.sent.last().getString("id"), "conflict"))
+            between?.let { h.client.received("mac", it) }
+            h.client.synced("mac")
+
+            val after = h.client.block()
+            assertFalse("$between: no retry offered at the stale revision", after.button?.enabled ?: false)
+            assertEquals("$between", "mac could not tell whether coder-lab is paused. Nothing was changed.", after.stateLine)
+            val before = h.sent.size
+            assertFalse(h.client.pause("mac", s))
+            assertFalse(h.client.resume("mac", s))
+            assertEquals("$between: nothing sent with revision 5", before, h.sent.size)
+
+            // A fresh state, whenever it comes, offers the retry at its revision.
+            h.client.received("mac", pauseStateFrame(9L, pauseRow(s, paused = false)))
+            val fresh = h.client.block()
+            assertEquals(PauseBlockButton("Pause every agent in coder-lab", true, PauseAction.Pause), fresh.button)
+            assertTrue(h.client.pause("mac", s))
+            assertEquals(9L, h.sent.last().getLong("revision"))
+        }
+    }
+
+    @Test
+    fun a_new_paused_row_ends_an_old_did_not_start() {
+        val h = harness(pauseRow(s, paused = true), pauseRow("other", paused = true), partly = true)
+        assertTrue(h.client.resume("mac", s))
+        h.client.received("mac", pauseResultFrame(h.sent.last().getString("id"), 6L, s to "would_not_start"))
+        h.client.received(
+            "mac",
+            pauseStateFrame(6L, pauseRow(s, paused = false, why = "would_not_start"), pauseRow("other", paused = true), partly = true),
+        )
+        assertEquals("Still stopped · coder-lab did not start.", h.client.block().stateLine)
+
+        // Paused again (from the CLI or another device): the host's new row wins.
+        h.client.received("mac", pauseStateFrame(7L, pauseRow(s, paused = true), pauseRow("other", paused = true), partly = true))
+        val block = h.client.block()
+        assertEquals("coder-lab is paused. Its runtime is stopped.", block.stateLine)
+        assertEquals(PauseBlockButton("Resume every agent in coder-lab", true, PauseAction.Resume), block.button)
+        assertEquals("The rest of mac keeps running either way.", block.notice)
+        assertEquals("paused", sandboxAgentRowStatus(h.client.states["mac"], "running", s))
+        assertEquals("paused", sandboxStateWord(h.client.states["mac"], "running", s))
+    }
+
+    @Test
+    fun a_failed_resume_keeps_its_failure_over_the_unchanged_state_and_yields_to_a_new_one() {
+        val h = harness(pauseRow(s, paused = true), partly = true)
+        assertTrue(h.client.resume("mac", s))
+        h.client.received("mac", pauseErrorFrame(h.sent.last().getString("id"), "operation_failed"))
+        // The refresh: nothing changed on the host, same revision.
+        h.client.received("mac", pauseStateFrame(5L, pauseRow(s, paused = true), partly = true))
+        assertEquals("Still stopped · coder-lab did not start.", h.client.block().stateLine)
+
+        // Re-paused at a new revision: the old failure no longer describes it.
+        h.client.received("mac", pauseStateFrame(7L, pauseRow(s, paused = true), partly = true))
+        assertEquals("coder-lab is paused. Its runtime is stopped.", h.client.block().stateLine)
+    }
+
+    @Test
+    fun a_result_that_says_it_acted_never_shows_the_state_before_it() {
+        data class Case(val start: Boolean, val outcome: String, val line: String, val action: PauseAction, val word: String?)
+        for (c in listOf(
+            Case(start = false, outcome = "paused", line = "coder-lab is paused. Its runtime is stopped.", action = PauseAction.Resume, word = "paused"),
+            Case(start = true, outcome = "resumed", line = "Running · nothing of coder-lab is paused.", action = PauseAction.Pause, word = null),
+        )) {
+            // The broadcast that follows the result is missing, or arrives.
+            for (broadcast in listOf(false, true)) {
+                val h = harness(pauseRow(s, paused = c.start), pauseRow("other", paused = false))
+                assertTrue(if (c.start) h.client.resume("mac", s) else h.client.pause("mac", s))
+                h.client.received("mac", pauseResultFrame(h.sent.last().getString("id"), 6L, s to c.outcome))
+
+                val confirmed = h.client.block()
+                assertEquals(c.outcome, c.line, confirmed.stateLine)
+                assertEquals(c.outcome, c.action, confirmed.button?.action)
+                assertFalse("${c.outcome}: no request at the stale revision", confirmed.button?.enabled ?: false)
+                assertEquals(c.outcome, c.word, sandboxAgentRowStatus(h.client.states["mac"], "running", s))
+                val before = h.sent.size
+                assertFalse(h.client.pause("mac", s))
+                assertFalse(h.client.resume("mac", s))
+                assertEquals(before, h.sent.size)
+                if (!broadcast) continue
+
+                h.client.received("mac", pauseStateFrame(6L, pauseRow(s, paused = !c.start), pauseRow("other", paused = false), partly = !c.start))
+                val settled = h.client.block()
+                assertEquals(c.outcome, c.line, settled.stateLine)
+                assertEquals(c.outcome, PauseBlockButton(settled.button!!.label, true, c.action), settled.button)
+                assertTrue(if (c.start) h.client.pause("mac", s) else h.client.resume("mac", s))
+                assertEquals(6L, h.sent.last().getLong("revision"))
+            }
+        }
+    }
+
+    @Test
+    fun an_unreadable_or_stopped_state_while_a_request_is_in_flight_keeps_it_pending() {
+        for (frame in listOf(
+            unreadableState,
+            pauseStateFrame(6L, pauseRow(s, paused = false, why = "a_later_word")),
+            pauseStateFrame(6L, pauseRow(s, paused = false, state = "stopped")),
+        )) {
+            val h = harness(pauseRow(s, paused = false))
+            assertTrue(h.client.pause("mac", s))
+            h.client.received("mac", frame)
+
+            val pending = h.client.block()
+            val words = listOfNotNull(pending.stateLine, pending.notice)
+            assertTrue(words.toString(), words.none { "Nothing was changed" in it || "unaffected" in it })
+            assertEquals(words.toString(), PauseBlockButton("Pausing…", false, PauseAction.Pause), pending.button)
+
+            // Past the host's waits it says the pause may have acted.
+            h.elapse(Long.MAX_VALUE)
+            val slow = h.client.block()
+            assertEquals(PauseBlockButton("Pausing…", false, PauseAction.Pause), slow.button)
+            assertEquals("The pause may have reached mac. Refreshing…", slow.notice)
+            assertFalse(slow.stateLine, "Nothing was changed" in slow.stateLine)
+        }
+    }
 }
