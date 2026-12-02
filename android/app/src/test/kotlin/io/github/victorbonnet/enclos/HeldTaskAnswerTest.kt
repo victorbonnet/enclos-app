@@ -293,7 +293,9 @@ class HeldTaskAnswerTest {
             val f = Fixture(home); f.ready(card)
             val id = f.client.answer(card, HeldTaskAnswer.Agent)!!
             f.client.failure("mac", id, code)
-            assertTrue(code, f.client.notes[card.key]!!.contains("Your answer may have reached the agent."))
+            val outcome = if (code == "unconfirmed") "mac could not confirm the answer outcome."
+                else "Your answer may have reached the agent."
+            assertTrue(code, f.client.notes[card.key]!!.contains(outcome))
             assertEquals(code, listOf("mac"), f.resyncs)
             assertFalse(code, f.client.canAnswer(card))
         }

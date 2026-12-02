@@ -84,7 +84,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
             val label = current.agent?.let { model.agentLabel("${current.host}/$it") } ?: "Policy request"
             Text(if (answerLayout && heldCard != null) heldTaskHeader(label, heldCard) else label, style = Type.name, color = palette.text)
             if (current.kind == "held_task" && current.waitsOn == WaitsOn.Unknown && heldCard?.state != HeldTaskState.Answered) {
-                // Uncertain, never guessed: it stays here, with no reminder or conditional action, until the host says.
+                // Uncertain, never guessed: it stays here, with no reminder or card action, until the host says.
                 RequestNotice("Ownership not reported", "${current.host} did not report who this hold is waiting on. Refresh to check the current state.")
                 val asking = current.agent?.let { model.quietDecisions.asking[AgentKey(current.host, it)] } == true
                 RequestSecondaryButton(if (asking) "Refreshing…" else "Refresh", enabled = model.connected(current.host) && !asking) {
@@ -98,7 +98,11 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                     if (card == null) {
                         Text(current.summary, style = Type.small, color = palette.text)
                     } else if (answerLayout) {
-                        HeldTaskAnswerPanel(model.heldTasks, card, lastChecked = current.observedAt) {
+                        HeldTaskAnswerPanel(
+                            model.heldTasks, card, lastChecked = current.observedAt,
+                            lastKnownPerson = current.availability != null && current.waitsOn == WaitsOn.Person &&
+                                current.version == "held:${card.revision}",
+                        ) {
                             RequestSecondaryButton("View task") {
                                 model.focusedRequest = null
                                 model.taskDetails.showHeld(card)

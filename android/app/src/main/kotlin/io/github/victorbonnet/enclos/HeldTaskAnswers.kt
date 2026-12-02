@@ -56,6 +56,8 @@ fun HeldTaskAnswerPanel(
     /** When the host's source last observed this hold, if it says (a quiet snapshot item's `observed_at`). */
     lastChecked: Long? = null,
     now: Long = System.currentTimeMillis() / 1000,
+    /** The matching cached snapshot last reported this as a person-directed hold. */
+    lastKnownPerson: Boolean = false,
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val p = palette
@@ -64,13 +66,13 @@ fun HeldTaskAnswerPanel(
     val draft = client.draftFor(card)
     var writing by rememberSaveable(card.host, card.agent, card.task) { mutableStateOf(false) }
     val ask = card.ask
-    val answering = client.offersAnswer(card)
+    val offline = card.state == HeldTaskState.Held && !client.live(card.host)
+    val showingCachedAnswers = offline && lastKnownPerson && client.answersOn(card.host)
+    val answering = client.offersAnswer(card) || showingCachedAnswers
     val unavailable = client.answerUnavailable(card)
-    val enabled = answering && unavailable == null
+    val enabled = answering && !offline && unavailable == null
     // Text typed before this request or connection changed: reviewed before it is reused.
     val kept = if (answering) client.earlier(card) else null
-    // Offline: what shows is the last known state, and nothing is queued (approved design, #392).
-    val offline = card.state == HeldTaskState.Held && !client.live(card.host)
     val sending = client.sendingAnswer(card)
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (offline) {
@@ -104,20 +106,18 @@ fun HeldTaskAnswerPanel(
             if (answering) {
                 if (ask != null) {
                     ask.shown().forEach { (index, label) ->
-                        HeldChoiceButton(label, recommended = index == ask.recommended, enabled = enabled && client.allows(card, "choice")) {
+                        HeldChoiceButton(label, recommended = index == ask.recommended, enabled = enabled) {
                             client.answer(card, HeldTaskAnswer.Choice(index))
                         }
                     }
-                } else if (client.allows(card, "agent")) {
+                } else {
                     PrimaryButton(ASK_FOR_CHOICES, enabled = enabled) { client.answer(card, HeldTaskAnswer.Agent) }
                     Text(ASK_FOR_CHOICES_HINT, style = Type.small, color = p.textMuted)
                 }
                 if (ask == null && client.offersResume(card)) {
                     RequestSecondaryButton("Resume task", enabled = client.canResume(card)) { client.resume(card) }
                 }
-                if (!client.allows(card, "text")) {
-                    // A quiet source that takes no typed answer: no field to type into.
-                } else if (writing || draft.isNotEmpty() || kept != null || ask?.choices?.isEmpty() == true) {
+                if (writing || draft.isNotEmpty() || kept != null || ask?.choices?.isEmpty() == true) {
                     kept?.let {
                         Text(
                             when (it.why) {
@@ -173,8 +173,8 @@ fun HeldTaskAnswerPanel(
                     // The only way to type an answer: a full 48dp target that wraps at large text.
                     ActionButton("Answer in your own words", Modifier.fillMaxWidth(), enabled = !sending, wrap = true) { writing = true }
                 }
-                // The notice above says it while an answer is in flight.
-                if (!sending) unavailable?.let { Text(it, style = Type.small, color = p.textMuted) }
+                // The framed notices explain in-flight and cached snapshot controls.
+                if (!sending && !showingCachedAnswers) unavailable?.let { Text(it, style = Type.small, color = p.textMuted) }
             } else {
                 Text(client.status(card), style = Type.small, color = p.textMuted)
                 // A quiet snapshot hold: why nothing can be sent from here (ownership, freshness, source).

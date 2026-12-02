@@ -1,16 +1,14 @@
 package io.github.victorbonnet.enclos
 
 import androidx.compose.runtime.mutableStateMapOf
-import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * Quiet held decisions (enclos ADR 0080, accepted; `docs/protocol.md`, Negotiated decision
  * snapshots). The device opts in by naming [HELD_TASK_DECISIONS] in its `auth`; a host that
  * supports them names it in `authenticated` (to its person only). On such a host the runtime's
- * snapshot source says, per hold, whether it waits on the person, the team or is unknown, whether
- * the observation is current, and which conditional answer forms it takes. The app adds nothing to
- * that: it runs no grace timer and infers no ownership or progress; reminders are the host's.
+ * snapshot source reports ownership and freshness. Conversation-message answers use a separate
+ * bridge capability. The host schedules reminders, and the app displays the reported facts.
  */
 internal const val HELD_TASK_DECISIONS = "held_task_decisions"
 
@@ -19,9 +17,6 @@ internal const val FEATURE_PROGRESS_GET = "feature_progress.get"
 
 /** The key of [card]'s Needs you row ([OpenItem.key]). */
 internal fun heldItemKey(card: HeldTask): String = "${card.host}/held_task/${card.agent}/${card.task}"
-
-/** The answer forms the app knows; any other the host names is ignored. */
-internal val HOLD_ANSWER_FORMS = setOf("choice", "text", "agent")
 
 private val AVAILABILITIES = setOf("current", "stale", "unsupported", "unknown")
 
@@ -89,8 +84,6 @@ data class HoldStatus(
     val truncated: Boolean = false,
     val episodes: Boolean = false,
     val reminders: Boolean = false,
-    /** Only the forms this app knows; an unrecognized one is ignored. */
-    val answerForms: Set<String> = emptySet(),
     /** Resume of snapshot cards; absent (an older bridge) reads as unavailable. */
     val resume: Boolean = false,
 ) {
@@ -98,14 +91,13 @@ data class HoldStatus(
         /** The status a `held_tasks.status` carries; null when it cannot be read. */
         fun from(m: JSONObject): HoldStatus? {
             val availability = availabilityOf(m) ?: return null
-            val forms = m.opt("answer_forms") as? JSONArray ?: JSONArray()
+            // ADR 0081: source-advertised answer_forms do not enable device actions.
             return HoldStatus(
                 availability = availability,
                 observedAt = epochOf(m, "observed_at"),
                 truncated = m.opt("truncated") == true,
                 episodes = m.opt("episodes") == true,
                 reminders = m.opt("reminders") == true,
-                answerForms = (0 until forms.length()).mapNotNull { forms.opt(it) as? String }.filter { it in HOLD_ANSWER_FORMS }.toSet(),
                 resume = m.opt("resume") == true,
             )
         }
@@ -113,11 +105,10 @@ data class HoldStatus(
 }
 
 /**
- * What a held card on a quiet host lets this phone do now: the answer [forms] it may send, and
- * whether it may [resume]. [why] says why something is off, for the sheet. A legacy card (no
- * snapshot source) has no gate at all ([QuietDecisions.gate] returns null) and keeps its paths.
+ * Whether a snapshot card may offer the existing conversation answer and Resume. [why] explains
+ * a snapshot that does not currently establish a person-directed hold. A legacy card has no gate.
  */
-data class QuietGate(val forms: Set<String>, val resume: Boolean, val why: String?)
+data class QuietGate(val answer: Boolean, val resume: Boolean, val why: String?)
 
 /**
  * The per-agent `held_tasks.status` of quiet hosts, and the gate of their held cards. A status is
@@ -199,34 +190,31 @@ class QuietDecisions(
      * `availability` (the host keeps it as a legacy report), or an agent whose status says the
      * source is `unsupported`.
      */
-    fun gate(card: HeldTask, item: OpenItem?): QuietGate? {
+    fun gate(card: HeldTask, item: OpenItem?, indexFresh: Boolean): QuietGate? {
         if (!supported(card.host)) return null
         val status = statuses[AgentKey(card.host, card.agent)]
         if (item != null && item.availability == null) return null
         if (item == null && status?.availability == "unsupported") return null
-        return quietGate(card.host, item, status)
+        return quietGate(card, item, status, indexFresh)
     }
 }
 
 /**
- * The gate of a snapshot card (enclos `docs/protocol.md`: enable a recognized answer form only on
- * a current, person-directed card with an episode; Resume only when the status allows it and the
- * card is current). Fails closed: an unknown status, owner or observation enables nothing.
+ * Snapshot freshness and ownership constrain the existing conversation answer. An episode
+ * belongs to reminder scheduling. Resume also needs an explicit grant in the agent's status.
  */
-internal fun quietGate(host: String, item: OpenItem?, status: HoldStatus?): QuietGate {
-    val current = item?.availability == "current" && status?.availability == "current"
+internal fun quietGate(card: HeldTask, item: OpenItem?, status: HoldStatus?, indexFresh: Boolean): QuietGate {
+    val host = card.host
     val why = when {
         item == null -> "$host did not report this hold as waiting on you."
         item.waitsOn == WaitsOn.Unknown -> "$host did not report who this hold is waiting on. Refresh to check the current state."
         item.waitsOn != WaitsOn.Person -> "$host reports this hold as the team's."
         status == null -> "Checking this hold with $host…"
         status.availability == "unsupported" -> "This agent's runtime does not report held decisions."
-        !current -> "Last known state. Refresh to check it with $host."
-        item.episode == null -> "$host cannot confirm this hold, so answers from the app are off. Answer in the conversation."
-        status.answerForms.isEmpty() -> "This agent's runtime does not take answers from the app for this hold. Answer in the conversation."
+        !indexFresh || item.version != "held:${card.revision}" ||
+            item.availability != "current" || status.availability != "current" ->
+            "Last known state. Refresh to check it with $host."
         else -> null
     }
-    val forms = if (why == null) status!!.answerForms else emptySet()
-    val resume = item != null && item.waitsOn == WaitsOn.Person && current && status?.resume == true
-    return QuietGate(forms, resume, why)
+    return QuietGate(answer = why == null, resume = why == null && status?.resume == true, why = why)
 }

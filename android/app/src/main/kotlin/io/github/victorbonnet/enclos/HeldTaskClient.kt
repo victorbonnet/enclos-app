@@ -234,14 +234,11 @@ class HeldTaskClient(
 
     /**
      * Whether the card offers an answer at all (enclos ADR 0073): only while held, from a bridge
-     * that takes one, and not after the host said it has no such task. A quiet snapshot card only
-     * with a form its source takes now.
+     * that takes one, and not after the host said it has no such task. A quiet snapshot must
+     * still report a current person-directed hold.
      */
     fun offersAnswer(card: HeldTask): Boolean =
-        card.state == HeldTaskState.Held && card.key !in gone && answersOn(card.host) && quiet(card)?.forms?.isNotEmpty() != false
-
-    /** Whether [form] (`choice`, `text` or `agent`) may be sent for [card]: every form on a legacy card. */
-    fun allows(card: HeldTask, form: String): Boolean = quiet(card)?.let { form in it.forms } ?: true
+        card.state == HeldTaskState.Held && card.key !in gone && answersOn(card.host) && quiet(card)?.answer != false
 
     /** Why a quiet snapshot card's actions are off, or null (a legacy card, or nothing off). */
     fun quietReason(card: HeldTask): String? = quiet(card)?.why
@@ -277,7 +274,7 @@ class HeldTaskClient(
 
     /** Why the answer controls cannot be used now, or null when they can. */
     fun answerUnavailable(card: HeldTask): String? = when {
-        card.state == HeldTaskState.Held && card.key !in gone && answersOn(card.host) && quiet(card)?.forms?.isEmpty() == true ->
+        card.state == HeldTaskState.Held && card.key !in gone && answersOn(card.host) && quiet(card)?.answer == false ->
             quiet(card)?.why ?: "${card.host} does not take answers from the app for this hold."
         !offersAnswer(card) -> "This task no longer waits for you."
         else -> busy(card, "answer")
@@ -358,9 +355,9 @@ class HeldTaskClient(
         val current = cards[opening.key] ?: return null
         if (current != opening || !canAnswer(current)) return null
         val checked = when (answer) {
-            is HeldTaskAnswer.Choice -> answer.takeIf { current.ask?.choices?.indices?.contains(it.index) == true && allows(current, "choice") }
-            is HeldTaskAnswer.Text -> heldAnswerText(answer.text)?.takeIf { allows(current, "text") }?.let { HeldTaskAnswer.Text(it) }
-            HeldTaskAnswer.Agent -> answer.takeIf { allows(current, "agent") }
+            is HeldTaskAnswer.Choice -> answer.takeIf { current.ask?.choices?.indices?.contains(it.index) == true }
+            is HeldTaskAnswer.Text -> heldAnswerText(answer.text)?.let { HeldTaskAnswer.Text(it) }
+            HeldTaskAnswer.Agent -> answer
         } ?: return null
         val id = dispatch(current, checked) ?: return null
         // The kept text this sends: a matching result clears that version only, never a newer one.
@@ -474,6 +471,7 @@ class HeldTaskClient(
             "conflict" -> doubt(host, key, "The task changed since this card was shown.")
             "bad_message" -> notes[key] = "$host did not take this answer, so nothing was sent."
             "unknown_type", "unsupported" -> notes[key] = "The bridge on $host cannot take answers to held tasks. Update enclos there."
+            "unconfirmed" -> doubt(host, key, "$host could not confirm the answer outcome.")
             "internal" -> doubt(host, key, "$host could not confirm the answer" +
                 (if (quoted.isNotEmpty()) " ($host said: $quoted)" else "") + ". " + mayHave(request))
             // A code this app does not know is no proof that nothing happened.
@@ -537,10 +535,9 @@ class HeldTaskClient(
     }
 
     /**
-     * [host]'s sync ended: each card it sent is current, and the doubt of every card of the host
-     * is settled by it. A sync sends every card still held or answered, so one this phone's
-     * answer was in doubt for is `answered` here if the answer was taken, and still `held`, waiting
-     * for the person, if it was not.
+     * [host]'s sync ended and actions can use the cards it sent. An answered card carries the
+     * answer. A still-held snapshot reports current state without settling an earlier answer's
+     * outcome (enclos ADR 0081).
      */
     fun synced(host: String) {
         fresh[host] = true
@@ -555,6 +552,8 @@ class HeldTaskClient(
                 // A card that left `held` says so in its state line.
                 // The host has a newer card than this app could read: the actions say so.
                 card.state != HeldTaskState.Held || key in gone || key in unreadable -> null
+                lastAnswer[key] == true && quiet(card) != null ->
+                    "Checked: $host still lists this task as held. The earlier answer outcome is unknown."
                 lastAnswer[key] == true -> "Checked: $host still lists it as waiting for you."
                 offersResume(card) -> "Checked: $host still lists it as held."
                 else -> null

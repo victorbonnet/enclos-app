@@ -19,7 +19,7 @@ data class OpenItem(
     val availability: String? = null,
     /** When the source last observed it, in seconds since the Unix epoch, when the host says. */
     val observedAt: Long? = null,
-    /** The source's episode; null leaves it unverified, and no conditional answer is offered. */
+    /** The source's episode for reminders, when reported. */
     val episode: HoldEpisode? = null,
     /** A held task whose source has not established who can act: stays listed, uncertain. */
     val ownershipUnknown: Boolean = false,

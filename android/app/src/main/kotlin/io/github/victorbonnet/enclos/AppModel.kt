@@ -496,7 +496,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) == true },
         dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },
-        quiet = { card -> quietDecisions.gate(card, needsYou.items[heldItemKey(card)]) },
+        quiet = { card ->
+            quietDecisions.gate(card, needsYou.items[heldItemKey(card)], needsYou.freshHosts[card.host] == true)
+        },
     )
 
     /**

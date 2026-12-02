@@ -6,8 +6,8 @@ import org.junit.Assert.*
 import org.junit.Test
 
 /**
- * Quiet held decisions and reported feature progress (#392; enclos ADR 0080, draft PR #406 at
- * b1d1984): the app reads the host's negotiated fields and never fills one in. Criteria from
+ * Quiet held decisions and reported feature progress (#392, enclos ADRs 0080 and 0081).
+ * The app reads the host's negotiated fields and never fills one in. Criteria from
  * `~/org/reports/t_edf648dc/criterion-test-matrix.md` are named on each test.
  */
 class QuietDecisionsTest {
@@ -28,7 +28,7 @@ class QuietDecisionsTest {
         reason = "Waiting for a choice", since = 100, resume = "Runs it again.", stateWire = "held", revision = 3,
     )
 
-    private fun status(availability: String = "current", forms: List<String> = listOf("choice", "text", "agent"), resume: Boolean? = null) =
+    private fun status(availability: String = "current", forms: List<String> = emptyList(), resume: Boolean? = null) =
         message("held_tasks.status", "agent" to agent, "availability" to availability, "episodes" to true, "reminders" to true,
             "answer_forms" to JSONArray(forms)).apply { resume?.let { put("resume", it) } }
 
@@ -91,29 +91,31 @@ class QuietDecisionsTest {
         assertEquals("Runtime approval" to true, requestTag(approval))
     }
 
-    // Protocol: a form only on a current, person-directed card with an episode; Resume only when the status says.
-    @Test fun the_gate_fails_closed_on_anything_not_current_person_and_episode() {
-        val ok = HoldStatus("current", answerForms = setOf("choice", "text"))
+    @Test fun snapshot_actions_require_current_person_ownership_for_the_same_card_revision() {
+        val ok = HoldStatus("current")
         val person = OpenItem.from(host, snapshotRow())
-        assertEquals(setOf("choice", "text"), quietGate(host, person, ok).forms)
-        assertNull(quietGate(host, person, ok).why)
-        assertFalse("resume absent reads unavailable", quietGate(host, person, ok).resume)
-        assertTrue(quietGate(host, person, ok.copy(resume = true)).resume)
+        assertTrue(quietGate(card, person, ok, indexFresh = true).answer)
+        assertFalse(quietGate(card, person, ok, indexFresh = true).resume)
+        assertTrue(quietGate(card, person, ok.copy(resume = true), indexFresh = true).resume)
+        assertTrue(quietGate(card, person.copy(episode = null), ok, indexFresh = true).answer)
 
+        val resumable = ok.copy(resume = true)
         val cases = mapOf(
-            "unknown owner" to quietGate(host, OpenItem.from(host, snapshotRow(waitsOn = null)), ok.copy(resume = true)),
-            "stale item" to quietGate(host, OpenItem.from(host, snapshotRow(availability = "stale")), ok.copy(resume = true)),
-            "stale status" to quietGate(host, person, ok.copy(availability = "stale", resume = true)),
-            "no episode" to quietGate(host, OpenItem.from(host, snapshotRow(episode = null)), ok),
-            "no status yet" to quietGate(host, person, null),
-            "no forms" to quietGate(host, person, ok.copy(answerForms = emptySet())),
-            "no row" to quietGate(host, null, ok.copy(resume = true)),
+            "unknown owner" to quietGate(card, OpenItem.from(host, snapshotRow(waitsOn = null)), resumable, indexFresh = true),
+            "team owner" to quietGate(card, OpenItem.from(host, snapshotRow(waitsOn = "team")), resumable, indexFresh = true),
+            "stale item" to quietGate(card, person.copy(availability = "stale"), resumable, indexFresh = true),
+            "stale status" to quietGate(card, person, resumable.copy(availability = "stale"), indexFresh = true),
+            "unsupported status" to quietGate(card, person, resumable.copy(availability = "unsupported"), indexFresh = true),
+            "no status yet" to quietGate(card, person, null, indexFresh = true),
+            "cached index" to quietGate(card, person, resumable, indexFresh = false),
+            "mismatched revision" to quietGate(card.copy(revision = 4), person, resumable, indexFresh = true),
+            "no row" to quietGate(card, null, resumable, indexFresh = true),
         )
         cases.forEach { (case, gate) ->
-            assertTrue(case, gate.forms.isEmpty())
+            assertFalse(case, gate.answer)
+            assertFalse(case, gate.resume)
             assertNotNull(case, gate.why)
         }
-        listOf("unknown owner", "stale item", "stale status", "no row").forEach { assertFalse(it, cases.getValue(it).resume) }
         assertEquals("mac did not report who this hold is waiting on. Refresh to check the current state.", cases.getValue("unknown owner").why)
     }
 
@@ -127,13 +129,13 @@ class QuietDecisionsTest {
         val q = Quiet(supported = false)
         assertFalse(q.client.refresh(host, agent))
         assertTrue(q.sent.isEmpty())
-        assertNull(q.client.gate(card, OpenItem.from(host, snapshotRow())))
+        assertNull(q.client.gate(card, OpenItem.from(host, snapshotRow()), indexFresh = true))
         q.supported = true
-        assertNull("a row without availability is a legacy card", q.client.gate(card, OpenItem.from(host, heldRow())))
-        assertNotNull("no row, status not known yet: fail closed", q.client.gate(card, null))
+        assertNull("a row without availability is a legacy card", q.client.gate(card, OpenItem.from(host, heldRow()), indexFresh = true))
+        assertNotNull("no row, status not known yet: fail closed", q.client.gate(card, null, indexFresh = true))
         q.client.refresh(host, agent)
         q.client.received(host, status(availability = "unsupported").put("of", q.sent.last().getString("id")))
-        assertNull("the agent's source is legacy", q.client.gate(card, null))
+        assertNull("the agent's source is legacy", q.client.gate(card, null, indexFresh = true))
         q.connected = false
         assertFalse(q.client.refresh(host, agent))
     }
@@ -149,7 +151,7 @@ class QuietDecisionsTest {
         assertFalse("another host", q.client.received("mini", status().put("of", id)))
         assertTrue(q.client.received(host, status(forms = listOf("text", "future")).put("of", id)))
         val kept = q.client.statuses.getValue(AgentKey(host, agent))
-        assertEquals(setOf("text"), kept.answerForms)
+        assertEquals(HoldStatus("current", episodes = true, reminders = true), kept)
         assertFalse(kept.resume)
         // Another agent's reply under this id fills nothing.
         q.client.refresh(host, agent)
@@ -166,13 +168,13 @@ class QuietDecisionsTest {
 
     private fun heldClient(gate: (HeldTask) -> QuietGate?, sent: MutableList<HeldTaskRequest>) = HeldTaskClient(
         send = { sent += it; true }, connected = { true }, accepts = { true }, changed = {}, later = { _, _ -> },
-        quiet = gate,
+        quiet = gate, resync = { true },
     ).apply { authenticated(host, answers = true); merge(card); synced(host) }
 
-    // A3/C2: an uncertain hold offers no conditional action; nothing is sent from it.
+    // A3/C2: an uncertain hold offers no card action; nothing is sent from it.
     @Test fun an_uncertain_or_stale_snapshot_card_sends_nothing() {
         val sent = mutableListOf<HeldTaskRequest>()
-        val client = heldClient({ QuietGate(emptySet(), resume = false, why = "mac did not report who this hold is waiting on.") }, sent)
+        val client = heldClient({ QuietGate(answer = false, resume = false, why = "mac did not report who this hold is waiting on.") }, sent)
         assertFalse(client.offersAnswer(card))
         assertFalse(client.offersResume(card))
         assertNull(client.answer(card, HeldTaskAnswer.Agent))
@@ -184,17 +186,57 @@ class QuietDecisionsTest {
         assertEquals("never 'waiting for you' on a claim the host did not make", "Held", client.status(card))
     }
 
-    // C1/C2: only the forms the source takes are sent, at the card's revision.
-    @Test fun a_current_person_card_sends_only_its_sources_forms() {
+    @Test fun advertised_forms_neither_restrict_nor_grant_the_conversation_answer_path() {
+        val q = Quiet()
+        assertTrue(q.client.refresh(host, agent))
+        val id = q.sent.single().getString("id")
+        assertTrue(q.client.received(host, status(forms = listOf("text", "future")).put("of", id)))
+        val row = OpenItem.from(host, snapshotRow())
         val sent = mutableListOf<HeldTaskRequest>()
-        val client = heldClient({ QuietGate(setOf("text"), resume = false, why = null) }, sent)
-        assertTrue(client.offersAnswer(card))
-        assertFalse(client.allows(card, "agent"))
-        assertNull(client.answer(card, HeldTaskAnswer.Agent))
+        val client = heldClient({ q.client.gate(it, row, indexFresh = true) }, sent)
+        client.authenticated(host, answers = false)
+        client.synced(host)
+        assertNull(client.answer(card, HeldTaskAnswer.Text("Cap at 5 minutes")))
+        assertTrue(sent.isEmpty())
+        client.authenticated(host, answers = true)
+        client.synced(host)
+        assertNotNull(client.answer(card, HeldTaskAnswer.Agent))
+        assertEquals("agent", sent.single().command().getJSONObject("answer").getString("kind"))
+    }
+
+    @Test fun option_a_status_keeps_conversation_answers_and_leaves_snapshot_resume_off() {
+        val q = Quiet()
+        assertTrue(q.client.refresh(host, agent))
+        assertTrue(q.client.received(host, status(resume = false).put("of", q.sent.single().getString("id"))))
+        // A missing reminder episode does not remove the independently advertised answer path.
+        val row = OpenItem.from(host, snapshotRow(episode = null))
+        val sent = mutableListOf<HeldTaskRequest>()
+        val client = heldClient({ q.client.gate(it, row, indexFresh = true) }, sent)
+        assertTrue(client.canAnswer(card))
+        assertNull(client.resume(card))
         assertNotNull(client.answer(card, HeldTaskAnswer.Text("Cap at 5 minutes")))
+        val command = sent.single().command()
+        assertEquals("held_task.answer", command.getString("type"))
+        assertEquals(agent, command.getString("agent"))
+        assertEquals(card.task, command.getString("task"))
+        assertEquals(card.revision, command.getLong("revision"))
+        assertEquals("text", command.getJSONObject("answer").getString("kind"))
+        assertEquals("Cap at 5 minutes", command.getJSONObject("answer").getString("text"))
+        assertFalse(command.has("episode"))
+    }
+
+    @Test fun sync_does_not_turn_an_unconfirmed_answer_into_a_resolved_outcome() {
+        val row = OpenItem.from(host, snapshotRow())
+        val sent = mutableListOf<HeldTaskRequest>()
+        val client = heldClient({ quietGate(it, row, HoldStatus("current"), indexFresh = true) }, sent)
+        val id = client.answer(card, HeldTaskAnswer.Agent)!!
+        assertTrue(client.failure(host, id, "unconfirmed", "Host details"))
+        assertEquals("mac could not confirm the answer outcome. Refreshing…", client.notes[card.key])
+        assertFalse(client.canAnswer(card))
+        client.merge(card)
+        client.synced(host)
+        assertEquals("Checked: mac still lists this task as held. The earlier answer outcome is unknown.", client.notes[card.key])
         assertEquals(1, sent.size)
-        assertEquals(3L, sent.single().command().getLong("revision"))
-        assertFalse("Resume stays off on a quiet snapshot card", client.offersResume(card))
     }
 
     // E1: a legacy card (no gate) keeps today's answer and Resume.
@@ -202,7 +244,6 @@ class QuietDecisionsTest {
         val sent = mutableListOf<HeldTaskRequest>()
         val client = heldClient({ null }, sent)
         assertTrue(client.offersResume(card))
-        assertTrue(client.allows(card, "agent"))
         assertEquals("Held · waiting for you", client.status(card))
         assertNotNull(client.answer(card, HeldTaskAnswer.Agent))
     }
