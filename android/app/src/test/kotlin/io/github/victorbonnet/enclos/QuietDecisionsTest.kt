@@ -128,13 +128,12 @@ class QuietDecisionsTest {
         val current = HoldStatus("current")
         val key = AgentKey(host, agent)
         q.client.statuses[key] = current
-        for (availability in listOf("unsupported", "unknown")) {
-            assertFalse(q.client.gate(card, person.copy(availability = availability), false)!!.refreshSuggested)
-        }
+        assertFalse(q.client.gate(card, person.copy(availability = "unsupported"), false)!!.refreshSuggested)
+        assertFalse(q.client.gate(card, person.copy(availability = "unknown"), true)!!.refreshSuggested)
         assertFalse(q.client.gate(card, OpenItem.from(host, snapshotRow(waitsOn = "team")), false)!!.refreshSuggested)
         val unowned = OpenItem.from(host, snapshotRow(waitsOn = "unknown"))
         assertTrue(q.client.gate(card, unowned, true)!!.refreshSuggested)
-        assertTrue(q.client.gateForUnownedRow(unowned)!!.refreshSuggested)
+        assertTrue(q.client.gateForRowWithoutCard(unowned, indexFresh = true)!!.refreshSuggested)
         assertFalse(q.client.gate(card, null, false)!!.refreshSuggested)
         assertNull(q.client.gate(card, person.copy(availability = null), false))
         assertFalse(q.client.gate(card, person, true)!!.refreshSuggested)
@@ -142,8 +141,16 @@ class QuietDecisionsTest {
         assertFalse(q.client.gate(card, person, false)!!.refreshSuggested)
         q.connected = false
         assertFalse(q.client.gate(card, unowned, false)!!.refreshSuggested)
-        assertFalse(q.client.gateForUnownedRow(unowned)!!.refreshSuggested)
+        assertFalse(q.client.gateForRowWithoutCard(unowned, indexFresh = true)!!.refreshSuggested)
         assertTrue(q.client.gate(card, OpenItem.from(host, snapshotRow(waitsOn = "team")), false)!!.why!!.contains("team hold"))
+    }
+
+    @Test fun unknown_availability_on_a_stale_index_offers_recovery_without_granting_actions() {
+        val unknown = OpenItem.from(host, snapshotRow(availability = "unknown"))
+        val gate = quietGate(card, unknown, HoldStatus("current", resume = true), indexFresh = false)
+        assertFalse(gate.answer)
+        assertFalse(gate.resume)
+        assertTrue(gate.refreshSuggested)
     }
 
     @Test fun failed_status_checks_pause_actions_and_can_be_retried() {

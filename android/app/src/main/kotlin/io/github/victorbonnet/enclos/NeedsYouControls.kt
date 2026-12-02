@@ -95,7 +95,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
             Text(if (answerLayout && heldCard != null) heldTaskHeader(label, heldCard) else label, style = Type.name, color = palette.text)
             val held = heldCard?.state == HeldTaskState.Held
             val rowGate = if (heldCard == null && agentKey != null) {
-                model.quietDecisions.gateForUnownedRow(current)
+                model.quietDecisions.gateForRowWithoutCard(current, indexFresh)
             } else null
             val refresh = live && !answeredHere &&
                 (rowGate?.refreshSuggested == true || heldCard?.let(model.heldTasks::needsDecisionRefresh) == true)

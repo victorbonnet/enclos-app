@@ -3,14 +3,18 @@ package io.github.victorbonnet.enclos
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import org.json.JSONArray
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -46,17 +50,17 @@ class QuietDecisionSurfacesTest {
         if (::model.isInitialized) model.endFixture()
     }
 
-    private fun row(indexRevision: Int, availability: String?, cardRevision: Int = 3) {
+    private fun row(indexRevision: Int, availability: String?, cardRevision: Int = 3, owner: WaitsOn = WaitsOn.Person) {
         val item = OpenItem(host, card.task, "held_task", agent, card.conversation, card.title, card.since,
-            expired = false, version = "held:$cardRevision", availability = availability)
+            expired = false, version = "held:$cardRevision", availability = availability, ownershipUnknown = owner == WaitsOn.Unknown)
         model.receive(host, message("open_items", "revision" to indexRevision, "reset" to true,
             "complete" to true, "items" to JSONArray().put(item.json())))
     }
 
-    private fun status(availability: String) {
+    private fun status(availability: String, resume: Boolean = false) {
         val request = bridge.ofType("held_tasks.status").last()
         model.receive(host, message("held_tasks.status", "of" to request.getString("id"),
-            "agent" to agent, "availability" to availability))
+            "agent" to agent, "availability" to availability, "resume" to resume))
     }
 
     private fun showSheet() {
@@ -153,6 +157,120 @@ class QuietDecisionSurfacesTest {
         compose.runOnIdle { row(3, null) }
         compose.onNodeWithText("Cap at five minutes").assertIsEnabled()
         compose.onNodeWithText("Refresh").assertDoesNotExist()
+    }
+
+    @Test fun background_sync_keeps_composed_answer_controls_and_blocks_actions() {
+        connect()
+        row(1, "current")
+        showSheet()
+        val choice = compose.onNodeWithText("Cap at five minutes")
+        val ownWords = compose.onNodeWithText("Answer in your own words")
+        choice.assertDoesNotExist()
+        ownWords.assertDoesNotExist()
+        compose.onNodeWithText("Checking this hold with mac…").assertExists()
+
+        compose.runOnIdle { status("current", resume = true) }
+        choice.assertIsEnabled()
+        ownWords.performScrollTo().performClick()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("Keep my draft")
+        val field = compose.onNodeWithText("Keep my draft")
+        val fieldId = field.fetchSemanticsNode().id
+        val choiceId = choice.fetchSemanticsNode().id
+        val send = compose.onNodeWithText("Send")
+        send.assertIsEnabled()
+
+        compose.runOnIdle {
+            assertTrue(model.heldTasks.canResume(card))
+            model.receive(host, message("synced"))
+            assertEquals(2, bridge.ofType("held_tasks.status").size)
+            assertActionsBlocked()
+        }
+        compose.onNodeWithText("Checking this hold with mac…").assertExists()
+        choice.assertIsNotEnabled()
+        field.assertIsNotEnabled()
+        send.assertIsNotEnabled()
+        compose.onNodeWithText("Details").performScrollTo().performClick()
+        compose.onNodeWithText("Resume task").assertDoesNotExist()
+        assertEquals(fieldId, field.fetchSemanticsNode().id)
+        assertEquals(choiceId, choice.fetchSemanticsNode().id)
+
+        compose.runOnIdle { status("current", resume = true) }
+        choice.assertIsEnabled()
+        field.assertIsEnabled()
+        send.assertIsEnabled()
+        compose.onNodeWithText("Resume task").assertIsEnabled()
+        assertEquals(fieldId, field.fetchSemanticsNode().id)
+
+        compose.runOnIdle { model.receive(host, message("synced")) }
+        choice.assertIsNotEnabled()
+        compose.runOnIdle { status("unknown", resume = true) }
+        choice.assertDoesNotExist()
+        field.assertDoesNotExist()
+        send.assertDoesNotExist()
+        compose.onNodeWithText("Resume task").assertDoesNotExist()
+        compose.runOnIdle { assertActionsBlocked() }
+    }
+
+    @Test fun unknown_availability_and_owner_offer_live_recovery_without_a_card() {
+        connect()
+        model.heldTasks.cards.remove(card.key)
+        row(1, "unknown", owner = WaitsOn.Unknown)
+        checkUnknownAvailabilityRecovery()
+    }
+
+    @Test fun unknown_availability_and_owner_offer_live_recovery_with_a_card() {
+        connect()
+        row(1, "unknown", owner = WaitsOn.Unknown)
+        checkUnknownAvailabilityRecovery()
+    }
+
+    @Test fun unknown_availability_on_a_stale_index_offers_live_recovery_without_a_card() {
+        connect()
+        model.heldTasks.cards.remove(card.key)
+        row(1, "unknown")
+        model.receive(host, message("open_items", "revision" to 2, "reset" to true,
+            "complete" to true, "unavailable" to true))
+        checkUnknownAvailabilityRecovery()
+    }
+
+    @Test fun unknown_availability_and_revision_mismatch_offer_live_recovery() {
+        connect(answers = false)
+        row(1, "unknown", cardRevision = 2)
+        checkUnknownAvailabilityRecovery()
+    }
+
+    private fun checkUnknownAvailabilityRecovery() {
+        showSheet()
+        compose.runOnIdle {
+            status("current", resume = true)
+            bridge.frames.clear()
+        }
+        compose.onNodeWithText("mac did not report the state of this hold.").assertExists()
+        compose.onNodeWithText("Cap at five minutes").assertDoesNotExist()
+        compose.onNodeWithText("Resume task").assertDoesNotExist()
+        val refresh = compose.onNodeWithText("Refresh")
+        refresh.assertIsEnabled().performClick()
+        compose.onNodeWithText("Refreshing…").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertTrue(bridge.ofType("sync").single().getBoolean("open_items"))
+            assertEquals(agent, bridge.ofType("held_tasks.status").single().getString("agent"))
+            assertActionsBlocked()
+            model.links.remove(host)
+            model.quietDecisions.ended(host)
+            model.needsYou.ended(host)
+        }
+        refresh.assertDoesNotExist()
+        compose.onNodeWithText("Refreshing…").assertDoesNotExist()
+        compose.runOnIdle { assertActionsBlocked() }
+    }
+
+    private fun assertActionsBlocked() {
+        assertNull(model.heldTasks.answer(card, HeldTaskAnswer.Choice(0)))
+        assertNull(model.heldTasks.answer(card, HeldTaskAnswer.Text("Keep my draft")))
+        assertNull(model.heldTasks.answer(card, HeldTaskAnswer.Agent))
+        assertNull(model.heldTasks.resume(card))
+        assertTrue(bridge.ofType("held_task.answer").isEmpty())
+        assertTrue(bridge.ofType("held_task.resume").isEmpty())
     }
 
     @Test fun reconnect_rechecks_open_sheet() {

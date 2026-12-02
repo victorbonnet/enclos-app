@@ -105,9 +105,17 @@ data class HoldStatus(
 
 /**
  * Whether a snapshot card may offer the existing conversation answer and Resume. [why] explains
- * a snapshot that does not currently establish a person-directed hold. A legacy card has no gate.
+ * a snapshot that does not currently establish a person-directed hold. [keepAnswerVisible] keeps
+ * the previously verified answer controls composed during a check, with no permission to send.
+ * A legacy card has no gate.
  */
-data class QuietGate(val answer: Boolean, val resume: Boolean, val why: String?, val refreshSuggested: Boolean = false)
+data class QuietGate(
+    val answer: Boolean,
+    val resume: Boolean,
+    val why: String?,
+    val refreshSuggested: Boolean = false,
+    val keepAnswerVisible: Boolean = false,
+)
 
 /**
  * The per-agent `held_tasks.status` of quiet hosts, and the gate of their held cards. A status is
@@ -131,7 +139,7 @@ class QuietDecisions(
     /** Whether [host] projects quiet decisions to this phone. */
     fun quiet(host: String): Boolean = supported(host)
 
-    /** Asks [host] for [agent]'s status; false when it was not sent (no live quiet connection, or one already out). */
+    /** Asks [host] for [agent]'s status, optionally requesting the index first. Returns whether the status request was sent. */
     fun refresh(host: String, agent: String, syncIndex: (() -> Boolean)? = null): Boolean {
         val key = AgentKey(host, agent)
         if (!supported(host) || !connected(host) || asking[key] == true) return false
@@ -190,14 +198,17 @@ class QuietDecisions(
 
     fun forget(host: String) = clear(host)
 
-    /** Ownership can be unreported before the corresponding card has arrived. */
-    internal fun gateForUnownedRow(item: OpenItem): QuietGate? {
+    /** A row can need recovery before its corresponding card has arrived. */
+    internal fun gateForRowWithoutCard(item: OpenItem, indexFresh: Boolean): QuietGate? {
         val agent = item.agent ?: return null
-        if (!supported(item.host) || item.availability == null || item.waitsOn != WaitsOn.Unknown) return null
+        if (!supported(item.host) || item.availability == null || item.waitsOn == WaitsOn.Team) return null
+        val unowned = item.waitsOn == WaitsOn.Unknown
+        if (!unowned && (indexFresh || item.availability != "unknown")) return null
         val key = AgentKey(item.host, agent)
         if (!connected(item.host)) return QuietGate(false, false,
-            "Offline · ${item.host} last reported no owner for this hold.")
-        return snapshotGate(item.host, item, statuses[key], stale = false, asking[key] == true, failed[key] == true)
+            if (unowned) "Offline · ${item.host} last reported no owner for this hold."
+            else "Offline · last known state. Connect to ${item.host} to check it.")
+        return snapshotGate(item.host, item, statuses[key], stale = !indexFresh, asking[key] == true, failed[key] == true)
     }
 
     private fun clear(host: String) {
@@ -258,10 +269,18 @@ private fun snapshotGate(
     if (item.availability == "unsupported" || (!failed && status?.availability == "unsupported")) {
         return unavailable("This agent's runtime does not report held decisions.")
     }
-    if (item.availability == "unknown") return unavailable("$host did not report the state of this hold.")
-    if (checking) return unavailable("Checking this hold with $host…", refresh = true)
+    val unknownAvailability = item.availability == "unknown"
+    val unknownOwner = item.waitsOn == WaitsOn.Unknown
+    val unknownStateReason = "$host did not report the state of this hold."
+    if (unknownAvailability && !unknownOwner && !stale) return unavailable(unknownStateReason)
+    if (checking) return QuietGate(
+        answer = false, resume = false, why = "Checking this hold with $host…", refreshSuggested = true,
+        keepAnswerVisible = !failed && !stale && item.availability == "current" &&
+            item.waitsOn == WaitsOn.Person && status?.availability == "current",
+    )
     if (failed) return unavailable("Could not check this hold with $host.", refresh = true)
-    if (item.waitsOn == WaitsOn.Unknown) {
+    if (unknownAvailability) return unavailable(unknownStateReason, refresh = true)
+    if (unknownOwner) {
         return unavailable("$host did not report who this hold is waiting on.", refresh = true)
     }
     if (stale || item.availability == "stale" ||

@@ -235,10 +235,14 @@ class HeldTaskClient(
     /**
      * Whether the card offers an answer at all (enclos ADR 0073): only while held, from a bridge
      * that takes one, and not after the host said it has no such task. A quiet snapshot must
-     * still report a current person-directed hold.
+     * still report a current person-directed hold. Keep the controls visible during revalidation;
+     * [answerUnavailable] still blocks sending.
      */
-    fun offersAnswer(card: HeldTask): Boolean =
-        card.state == HeldTaskState.Held && card.key !in gone && answersOn(card.host) && quiet(card)?.answer != false
+    fun offersAnswer(card: HeldTask): Boolean {
+        if (card.state != HeldTaskState.Held || card.key in gone || !answersOn(card.host)) return false
+        val gate = quiet(card) ?: return true
+        return gate.answer || gate.keepAnswerVisible
+    }
 
     /** Why a quiet snapshot card's actions are off, or null (a legacy card, or nothing off). */
     fun quietReason(card: HeldTask): String? = quiet(card)?.why

@@ -175,7 +175,11 @@ fun HeldTaskAnswerPanel(
                     ActionButton("Answer in your own words", Modifier.fillMaxWidth(), enabled = !sending, wrap = true) { writing = true }
                 }
                 // The framed notices explain in-flight and cached snapshot controls.
-                if (!sending && !showingCachedAnswers) unavailable?.let { Text(it, style = Type.small, color = p.textMuted) }
+                if (!sending && !showingCachedAnswers && unavailable != null &&
+                    (showQuietReason || unavailable != client.quietReason(card))
+                ) {
+                    Text(unavailable, style = Type.small, color = p.textMuted)
+                }
             } else {
                 Text(client.status(card), style = Type.small, color = p.textMuted)
                 // A quiet snapshot hold: why nothing can be sent from here (ownership, freshness, source).
