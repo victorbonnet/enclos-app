@@ -71,7 +71,6 @@ enum class WaitsOn(val wire: String) {
         fun of(value: Any?, snapshot: Boolean): WaitsOn = when (value) {
             "team" -> Team
             "person" -> Person
-            "unknown" -> Unknown
             else -> if (snapshot) Unknown else Person
         }
     }
@@ -108,41 +107,50 @@ data class HoldStatus(
  * Whether a snapshot card may offer the existing conversation answer and Resume. [why] explains
  * a snapshot that does not currently establish a person-directed hold. A legacy card has no gate.
  */
-data class QuietGate(val answer: Boolean, val resume: Boolean, val why: String?)
+data class QuietGate(val answer: Boolean, val resume: Boolean, val why: String?, val refreshSuggested: Boolean = false)
 
 /**
  * The per-agent `held_tasks.status` of quiet hosts, and the gate of their held cards. A status is
  * asked for only on a live connection to a host that advertises [HELD_TASK_DECISIONS], on the
- * person's request (a sheet opened, Refresh) or when a sync ends; it is never asked again on its own.
+ * person's request (a sheet opened, Refresh), when the open sheet gets a changed current row,
+ * or when a sync ends.
  */
 class QuietDecisions(
     private val send: (String, JSONObject) -> Boolean,
     private val connected: (String) -> Boolean,
     /** Whether [host]'s last `authenticated` listed [HELD_TASK_DECISIONS]. */
     private val supported: (String) -> Boolean,
+    private val later: (Long, () -> Unit) -> Unit = { _, _ -> },
 ) {
     val statuses = mutableStateMapOf<AgentKey, HoldStatus>()
     /** Agents a status request is out for. */
     val asking = mutableStateMapOf<AgentKey, Boolean>()
+    private val failed = mutableStateMapOf<AgentKey, Boolean>()
     private val requests = mutableMapOf<String, AgentKey>()
 
     /** Whether [host] projects quiet decisions to this phone. */
     fun quiet(host: String): Boolean = supported(host)
 
     /** Asks [host] for [agent]'s status; false when it was not sent (no live quiet connection, or one already out). */
-    fun refresh(host: String, agent: String): Boolean {
+    fun refresh(host: String, agent: String, syncIndex: (() -> Boolean)? = null): Boolean {
         val key = AgentKey(host, agent)
         if (!supported(host) || !connected(host) || asking[key] == true) return false
         val request = message("held_tasks.status", "agent" to agent)
         val id = request.getString("id")
         requests[id] = key
         asking[key] = true
-        if (!send(host, request)) {
-            requests.remove(id)
-            asking.remove(key)
+        if (syncIndex?.invoke() == false || !send(host, request)) {
+            fail(id, key)
             return false
         }
+        later(30_000L) { fail(id, key) }
         return true
+    }
+
+    private fun fail(id: String, key: AgentKey) {
+        if (requests.remove(id) == null) return
+        asking.remove(key)
+        failed[key] = true
     }
 
     /** A `held_tasks.status`, or an `error` answering one, from [host]; whether it was one of this client's. */
@@ -154,15 +162,20 @@ class QuietDecisions(
                 requests.remove(of)
                 asking.remove(key)
                 // The reply names the agent asked about; another agent's never fills this one.
-                if (m.opt("agent") != key.name) return true
-                val status = HoldStatus.from(m)
-                if (status == null) statuses.remove(key) else statuses[key] = status
+                val status = HoldStatus.from(m).takeIf { m.opt("agent") == key.name }
+                if (status == null) {
+                    failed[key] = true
+                } else {
+                    failed.remove(key)
+                    statuses[key] = status
+                }
             }
             "error" -> {
                 requests.remove(of)
                 asking.remove(key)
                 // Not found, or not allowed: nothing is known, so nothing is enabled.
                 statuses[key] = HoldStatus("unknown")
+                failed[key] = true
             }
             else -> return false
         }
@@ -177,9 +190,20 @@ class QuietDecisions(
 
     fun forget(host: String) = clear(host)
 
+    /** Ownership can be unreported before the corresponding card has arrived. */
+    internal fun gateForUnownedRow(item: OpenItem): QuietGate? {
+        val agent = item.agent ?: return null
+        if (!supported(item.host) || item.availability == null || item.waitsOn != WaitsOn.Unknown) return null
+        val key = AgentKey(item.host, agent)
+        if (!connected(item.host)) return QuietGate(false, false,
+            "Offline · ${item.host} last reported no owner for this hold.")
+        return snapshotGate(item.host, item, statuses[key], stale = false, asking[key] == true, failed[key] == true)
+    }
+
     private fun clear(host: String) {
         requests.entries.removeAll { it.value.host == host }
         asking.keys.filter { it.host == host }.forEach(asking::remove)
+        failed.keys.filter { it.host == host }.forEach(failed::remove)
         statuses.keys.filter { it.host == host }.forEach(statuses::remove)
     }
 
@@ -192,10 +216,15 @@ class QuietDecisions(
      */
     fun gate(card: HeldTask, item: OpenItem?, indexFresh: Boolean): QuietGate? {
         if (!supported(card.host)) return null
-        val status = statuses[AgentKey(card.host, card.agent)]
+        val key = AgentKey(card.host, card.agent)
+        val status = statuses[key]
         if (item != null && item.availability == null) return null
-        if (item == null && status?.availability == "unsupported") return null
-        return quietGate(card, item, status, indexFresh)
+        if (item == null && status?.availability == "unsupported" && failed[key] != true) return null
+        if (!connected(card.host)) return QuietGate(
+            answer = false, resume = false, why = "Offline · last known state. Connect to ${card.host} to check it." +
+                if (item?.waitsOn == WaitsOn.Team) " ${card.host} last reported this as a team hold." else "",
+        )
+        return quietGate(card, item, status, indexFresh, asking[key] == true, failed[key] == true)
     }
 }
 
@@ -203,18 +232,41 @@ class QuietDecisions(
  * Snapshot freshness and ownership constrain the existing conversation answer. An episode
  * belongs to reminder scheduling. Resume also needs an explicit grant in the agent's status.
  */
-internal fun quietGate(card: HeldTask, item: OpenItem?, status: HoldStatus?, indexFresh: Boolean): QuietGate {
-    val host = card.host
-    val why = when {
-        item == null -> "$host did not report this hold as waiting on you."
-        item.waitsOn == WaitsOn.Unknown -> "$host did not report who this hold is waiting on. Refresh to check the current state."
-        item.waitsOn != WaitsOn.Person -> "$host reports this hold as the team's."
-        status == null -> "Checking this hold with $host…"
-        status.availability == "unsupported" -> "This agent's runtime does not report held decisions."
-        !indexFresh || item.version != "held:${card.revision}" ||
-            item.availability != "current" || status.availability != "current" ->
-            "Last known state. Refresh to check it with $host."
-        else -> null
+internal fun quietGate(
+    card: HeldTask,
+    item: OpenItem?,
+    status: HoldStatus?,
+    indexFresh: Boolean,
+    checking: Boolean = false,
+    failed: Boolean = false,
+): QuietGate {
+    val stale = !indexFresh || item?.version != "held:${card.revision}"
+    return snapshotGate(card.host, item, status, stale, checking, failed)
+}
+
+private fun snapshotGate(
+    host: String,
+    item: OpenItem?,
+    status: HoldStatus?,
+    stale: Boolean,
+    checking: Boolean,
+    failed: Boolean,
+): QuietGate {
+    fun unavailable(why: String, refresh: Boolean = false) = QuietGate(false, false, why, refresh)
+    if (item == null) return unavailable("$host did not report this hold as waiting on you.")
+    if (item.waitsOn == WaitsOn.Team) return unavailable("$host reports this hold as the team's.")
+    if (item.availability == "unsupported" || (!failed && status?.availability == "unsupported")) {
+        return unavailable("This agent's runtime does not report held decisions.")
     }
-    return QuietGate(answer = why == null, resume = why == null && status?.resume == true, why = why)
+    if (item.availability == "unknown") return unavailable("$host did not report the state of this hold.")
+    if (checking) return unavailable("Checking this hold with $host…", refresh = true)
+    if (failed) return unavailable("Could not check this hold with $host.", refresh = true)
+    if (item.waitsOn == WaitsOn.Unknown) {
+        return unavailable("$host did not report who this hold is waiting on.", refresh = true)
+    }
+    if (stale || item.availability == "stale" ||
+        status?.availability == "stale"
+    ) return unavailable("Last known state. The hold needs a current check.", refresh = true)
+    if (status?.availability != "current") return unavailable("The current state of this hold has not been verified.", refresh = true)
+    return QuietGate(true, status.resume, null)
 }

@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.*
+import kotlinx.coroutines.flow.first
 
 @Composable
 fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey? = null, now: Long = System.currentTimeMillis() / 1000, assignee: String? = null, open: () -> Unit) {
@@ -65,6 +66,9 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
     }
     val current = item ?: opening
     val heldCard = heldKey?.let { model.heldTasks.cards[it] }
+    val live = model.connected(current.host)
+    val agentKey = current.agent?.takeIf { current.kind == "held_task" }?.let { AgentKey(current.host, it) }
+    val indexFresh = model.needsYou.freshHosts[current.host] == true
     // A bridge that takes answers gets the answer layout (enclos ADR 0073); an older one the layout before it.
     val answerLayout = heldCard != null && model.heldTasks.answersOn(heldCard.host)
     val sheet = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -72,9 +76,15 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
         onDismissRequest = { model.focusedRequest = null }, sheetState = sheet,
         containerColor = palette.bg, shape = Shapes.bubble, tonalElevation = 0.dp,
     ) {
-        // A quiet host's hold: what its source says now is asked for as the sheet opens, never on a timer.
-        if (current.kind == "held_task" && current.agent != null) {
-            LaunchedEffect(current.key) { model.quietDecisions.refresh(current.host, current.agent) }
+        if (live && agentKey != null) {
+            LaunchedEffect(current.key, current.availability, current.version, current.waitsOn, indexFresh) {
+                // A pushed current row can arrive before an earlier status reply. Recheck once
+                // that reply settles, while the sheet still shows this row.
+                if (indexFresh && current.availability == "current") {
+                    snapshotFlow { model.quietDecisions.asking[agentKey] != true }.first { it }
+                }
+                model.quietDecisions.refresh(agentKey.host, agentKey.name)
+            }
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -83,14 +93,22 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
             }
             val label = current.agent?.let { model.agentLabel("${current.host}/$it") } ?: "Policy request"
             Text(if (answerLayout && heldCard != null) heldTaskHeader(label, heldCard) else label, style = Type.name, color = palette.text)
-            if (current.kind == "held_task" && current.waitsOn == WaitsOn.Unknown && heldCard?.state != HeldTaskState.Answered) {
-                // Uncertain, never guessed: it stays here, with no reminder or card action, until the host says.
-                RequestNotice("Ownership not reported", "${current.host} did not report who this hold is waiting on. Refresh to check the current state.")
-                val asking = current.agent?.let { model.quietDecisions.asking[AgentKey(current.host, it)] } == true
-                RequestSecondaryButton(if (asking) "Refreshing…" else "Refresh", enabled = model.connected(current.host) && !asking) {
+            val held = heldCard?.state == HeldTaskState.Held
+            val rowGate = if (heldCard == null && agentKey != null) {
+                model.quietDecisions.gateForUnownedRow(current)
+            } else null
+            val refresh = live && !answeredHere &&
+                (rowGate?.refreshSuggested == true || heldCard?.let(model.heldTasks::needsDecisionRefresh) == true)
+            val reason = rowGate?.why ?: heldCard?.takeIf { held }?.let(model.heldTasks::quietReason)
+            // Keep the explanation and action next to each other in both layouts.
+            if (reason != null && (live || !answerLayout || current.waitsOn == WaitsOn.Unknown)) {
+                Text(reason, style = Type.small, color = palette.textMuted)
+            }
+            if (refresh) {
+                val asking = agentKey?.let { model.quietDecisions.asking[it] } == true
+                RequestSecondaryButton(if (asking) "Refreshing…" else "Refresh", enabled = !asking) {
                     model.refreshDecision(current)
                 }
-                if (!model.connected(current.host)) Text("Connect to ${current.host} to refresh.", style = Type.small, color = palette.textMuted)
             }
             when (current.kind) {
                 "held_task" -> {
@@ -99,7 +117,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                         Text(current.summary, style = Type.small, color = palette.text)
                     } else if (answerLayout) {
                         HeldTaskAnswerPanel(
-                            model.heldTasks, card, lastChecked = current.observedAt,
+                            model.heldTasks, card, lastChecked = current.observedAt, showQuietReason = false,
                             lastKnownPerson = current.availability != null && current.waitsOn == WaitsOn.Person &&
                                 current.version == "held:${card.revision}",
                         ) {
@@ -160,6 +178,7 @@ internal fun heldSheetTag(client: HeldTaskClient, card: HeldTask?, item: OpenIte
     card.state == HeldTaskState.Answered -> "Answered" to true
     card.state != HeldTaskState.Held -> null
     !client.live(card.host) -> "Offline" to false
+    item.waitsOn == WaitsOn.Person && client.quietReason(card) != null -> "Last known state" to false
     else -> requestTag(item)
 }
 

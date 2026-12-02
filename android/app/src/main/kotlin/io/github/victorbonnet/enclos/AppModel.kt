@@ -480,6 +480,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         send = { host, command -> connections[host]?.send(command) == true },
         connected = ::connected,
         supported = { host -> hostSupports(host, HELD_TASK_DECISIONS) },
+        later = { wait, action -> main.postDelayed({ action() }, wait) },
     )
     /** Feature progress a runtime reports for an agent (enclos ADR 0080), asked for while its page shows. */
     val featureProgress = FeatureProgressClient(
@@ -507,8 +508,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     fun refreshDecision(item: OpenItem) {
         if (!connected(item.host)) return
-        connections[item.host]?.send(message("sync", "since" to since(item.host), "open_items" to true))
-        item.agent?.let { quietDecisions.refresh(item.host, it) }
+        val agent = item.agent ?: return
+        quietDecisions.refresh(item.host, agent) {
+            connections[item.host]?.send(message("sync", "since" to since(item.host), "open_items" to true)) == true
+        }
     }
     internal val taskBoard = TaskBoardClient(
         send = { host, command -> connections[host]?.send(command) == true },

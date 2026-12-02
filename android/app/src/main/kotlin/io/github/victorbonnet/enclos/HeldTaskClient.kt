@@ -243,6 +243,10 @@ class HeldTaskClient(
     /** Why a quiet snapshot card's actions are off, or null (a legacy card, or nothing off). */
     fun quietReason(card: HeldTask): String? = quiet(card)?.why
 
+    /** Whether the request sheet can offer a fresh index and status for a held decision. */
+    fun needsDecisionRefresh(card: HeldTask): Boolean =
+        card.state == HeldTaskState.Held && card.key !in gone && quiet(card)?.refreshSuggested == true
+
     /** Whether [host]'s bridge, as its last connection said, takes a person's answer to a held card. */
     fun answersOn(host: String): Boolean = answerHosts[host] == true
 

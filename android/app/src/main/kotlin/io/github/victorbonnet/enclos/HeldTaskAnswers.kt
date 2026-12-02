@@ -58,6 +58,7 @@ fun HeldTaskAnswerPanel(
     now: Long = System.currentTimeMillis() / 1000,
     /** The matching cached snapshot last reported this as a person-directed hold. */
     lastKnownPerson: Boolean = false,
+    showQuietReason: Boolean = true,
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val p = palette
@@ -178,7 +179,7 @@ fun HeldTaskAnswerPanel(
             } else {
                 Text(client.status(card), style = Type.small, color = p.textMuted)
                 // A quiet snapshot hold: why nothing can be sent from here (ownership, freshness, source).
-                if (card.state == HeldTaskState.Held) client.quietReason(card)?.let { Text(it, style = Type.small, color = p.textMuted) }
+                if (showQuietReason && card.state == HeldTaskState.Held) client.quietReason(card)?.let { Text(it, style = Type.small, color = p.textMuted) }
             }
         }
         client.notes[card.key]?.let { Text(it, style = Type.small, color = p.textMuted) }

@@ -43,6 +43,9 @@ class QuietDecisionsTest {
         assertEquals(WaitsOn.Person, OpenItem.from(host, snapshotRow(waitsOn = "person")).waitsOn)
         assertEquals(WaitsOn.Team, OpenItem.from(host, snapshotRow(waitsOn = "team")).waitsOn)
         // An older bridge: no availability, so the protocol's older default (the person) still holds.
+        val legacyUnknown = OpenItem.from(host, heldRow().put("waits_on", "unknown"))
+        assertEquals(WaitsOn.Person, legacyUnknown.waitsOn)
+        assertEquals("Waiting on you" to true, requestTag(legacyUnknown))
         val legacy = OpenItem.from(host, heldRow())
         assertNull(legacy.availability)
         assertEquals(WaitsOn.Person, legacy.waitsOn)
@@ -116,7 +119,92 @@ class QuietDecisionsTest {
             assertFalse(case, gate.resume)
             assertNotNull(case, gate.why)
         }
-        assertEquals("mac did not report who this hold is waiting on. Refresh to check the current state.", cases.getValue("unknown owner").why)
+        assertEquals("mac did not report who this hold is waiting on.", cases.getValue("unknown owner").why)
+    }
+
+    @Test fun only_checkable_snapshots_offer_refresh() {
+        val q = Quiet()
+        val person = OpenItem.from(host, snapshotRow())
+        val current = HoldStatus("current")
+        val key = AgentKey(host, agent)
+        q.client.statuses[key] = current
+        for (availability in listOf("unsupported", "unknown")) {
+            assertFalse(q.client.gate(card, person.copy(availability = availability), false)!!.refreshSuggested)
+        }
+        assertFalse(q.client.gate(card, OpenItem.from(host, snapshotRow(waitsOn = "team")), false)!!.refreshSuggested)
+        val unowned = OpenItem.from(host, snapshotRow(waitsOn = "unknown"))
+        assertTrue(q.client.gate(card, unowned, true)!!.refreshSuggested)
+        assertTrue(q.client.gateForUnownedRow(unowned)!!.refreshSuggested)
+        assertFalse(q.client.gate(card, null, false)!!.refreshSuggested)
+        assertNull(q.client.gate(card, person.copy(availability = null), false))
+        assertFalse(q.client.gate(card, person, true)!!.refreshSuggested)
+        q.client.statuses[key] = HoldStatus("unsupported")
+        assertFalse(q.client.gate(card, person, false)!!.refreshSuggested)
+        q.connected = false
+        assertFalse(q.client.gate(card, unowned, false)!!.refreshSuggested)
+        assertFalse(q.client.gateForUnownedRow(unowned)!!.refreshSuggested)
+        assertTrue(q.client.gate(card, OpenItem.from(host, snapshotRow(waitsOn = "team")), false)!!.why!!.contains("team hold"))
+    }
+
+    @Test fun failed_status_checks_pause_actions_and_can_be_retried() {
+        val person = OpenItem.from(host, snapshotRow())
+        var sent: JSONObject? = null
+        var sendOk = true
+        val client = QuietDecisions(send = { _, m -> sent = m; sendOk }, connected = { true }, supported = { true })
+        fun gate() = client.gate(card, person, indexFresh = true)!!
+        fun reply(m: JSONObject) = client.received(host, m.put("of", sent!!.getString("id")))
+
+        assertTrue(client.refresh(host, agent))
+        assertEquals("Checking this hold with mac…", gate().why)
+        assertTrue(reply(status(resume = true)))
+        assertTrue(gate().answer)
+        sendOk = false
+        assertFalse(client.refresh(host, agent))
+        assertEquals("Could not check this hold with mac.", gate().why)
+        assertTrue(gate().refreshSuggested)
+        assertFalse(gate().answer)
+        assertFalse(gate().resume)
+
+        sendOk = true
+        for (badReply in listOf(status().apply { remove("availability") }, status().put("agent", "another"),
+            message("error", "code" to "not_found"))) {
+            assertTrue(client.refresh(host, agent))
+            assertEquals("Checking this hold with mac…", gate().why)
+            assertTrue(reply(badReply))
+            assertEquals("Could not check this hold with mac.", gate().why)
+            assertFalse(gate().answer)
+            assertTrue(gate().refreshSuggested)
+        }
+        assertTrue(client.refresh(host, agent))
+        assertTrue(reply(status()))
+        assertTrue(gate().answer)
+        assertFalse(gate().refreshSuggested)
+    }
+
+    @Test fun failed_index_send_and_status_timeout_leave_a_retryable_check() {
+        val person = OpenItem.from(host, snapshotRow())
+        val sent = mutableListOf<JSONObject>()
+        val timers = mutableListOf<() -> Unit>()
+        val client = QuietDecisions(
+            send = { _, m -> sent += m; true }, connected = { true }, supported = { true },
+            later = { _, action -> timers += action },
+        )
+        fun gate() = client.gate(card, person, indexFresh = true)!!
+
+        assertFalse(client.refresh(host, agent) { false })
+        assertTrue(sent.isEmpty())
+        assertEquals("Could not check this hold with mac.", gate().why)
+        assertTrue(client.refresh(host, agent))
+        val old = status().put("of", sent.single().getString("id"))
+        timers.single()()
+        assertFalse(client.received(host, old))
+        assertEquals("Could not check this hold with mac.", gate().why)
+        assertTrue(gate().refreshSuggested)
+        assertTrue(client.refresh(host, agent))
+        timers.first()()
+        assertEquals("Checking this hold with mac…", gate().why)
+        assertTrue(client.received(host, status().put("of", sent.last().getString("id"))))
+        assertTrue(gate().answer)
     }
 
     private class Quiet(var supported: Boolean = true, var connected: Boolean = true) {

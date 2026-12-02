@@ -246,7 +246,7 @@ fun FeatureProgressScreen(model: AppModel, address: String, back: () -> Unit, no
             snapshot?.let { reported -> reported.features.forEach { feature ->
                 Text(feature.label, style = Type.titleLarge, color = p.text, modifier = Modifier.semantics { heading() })
                 Text("${key.host} · $freshness · updated ${Times.ago(reported.observedAt, now)}", style = Type.small, color = p.textMuted)
-                // Each reported wait, with who can act as reported; nothing is inferred from the others.
+                // Each reported wait appears with its stage owner.
                 feature.stages.filter { it.wait != null }.forEach { stage ->
                     Column(
                         Modifier.fillMaxWidth().clip(Shapes.control).background(p.surface)
@@ -258,7 +258,7 @@ fun FeatureProgressScreen(model: AppModel, address: String, back: () -> Unit, no
                             Text("CURRENT WAIT", style = Type.meta.copy(letterSpacing = 0.08.em), color = p.textFaint)
                             StatusTag(waitLabel(stage.wait!!), emphasized = stage.wait == "person")
                         }
-                        Text("Who can act: ${stage.owner ?: "Not reported"}", style = Type.label, color = p.text)
+                        Text("Stage owner: ${stage.owner ?: "Not reported"}", style = Type.label, color = p.text)
                         Text(listOfNotNull(stage.label, stage.reason).joinToString(" · "), style = Type.small, color = p.textMuted)
                     }
                 }
