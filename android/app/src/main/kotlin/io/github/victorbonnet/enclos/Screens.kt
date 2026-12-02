@@ -396,7 +396,8 @@ fun InboxScreen(
                                 Text("Some reminders could not be dismissed. Open a request to check.", style = Type.small, color = palette.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                             }
                             items(requests, key = { "request:${it.key}" }) { request ->
-                                Arriving { NeedsYouRow(request, request.agent?.let { model.agentLabel("${request.host}/$it") } ?: "Policy request", model.connected(request.host), request.agent?.let { PhotoKey(request.host, it) }, now = now) {
+                                val assignee = request.agent?.takeIf { request.kind == "held_task" }?.let { model.heldTasks.cards[HeldTaskKey(request.host, it, request.id)]?.assignee }
+                                Arriving { NeedsYouRow(request, request.agent?.let { model.agentLabel("${request.host}/$it") } ?: "Policy request", model.connected(request.host), request.agent?.let { PhotoKey(request.host, it) }, now = now, assignee = assignee) {
                                     model.focusedRequest = request
                                 } }
                             }

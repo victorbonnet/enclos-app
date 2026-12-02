@@ -266,7 +266,7 @@ private fun can(capability: String): String? = when (capability) {
  * controls.
  */
 @Composable
-fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (String) -> Unit, start: (Agent) -> Unit, openRoutines: () -> Unit, openModel: () -> Unit) {
+fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (String) -> Unit, start: (Agent) -> Unit, openRoutines: () -> Unit, openModel: () -> Unit, openFeatures: () -> Unit = {}) {
     val p = palette
     val agent = model.agents.firstOrNull { it.address == address }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
@@ -353,6 +353,20 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             AgentUsageSection(model, agent)
             ScopedUsageSection(model, agent.host, agent.sandbox, agent.agent, agent.label)
             if (model.offersTasks(agent.address)) AgentTasks(model, agent)
+            // Only from a host that answers `feature_progress.get` (its person); the runtime may still report none.
+            if (model.featureProgress.offered(agent.host)) {
+                Section("Feature progress") {
+                    SettingRow(Modifier.clickable(onClickLabel = "Open feature progress", onClick = openFeatures)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Feature progress", style = Type.name, color = p.text)
+                                Text("Stages and waits this agent's runtime reports.", style = Type.small, color = p.textMuted)
+                            }
+                            Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
+                        }
+                    }
+                }
+            }
             if (agent.offersRoutines) {
                 Section("Routines") {
                     SettingRow(Modifier.clickable(onClickLabel = "Manage routines", onClick = openRoutines)) {
