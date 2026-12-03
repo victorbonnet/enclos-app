@@ -1835,21 +1835,26 @@ internal fun runKeys(runs: List<List<Long>>, before: Map<String, Long>): List<St
 /**
  * The keys of the separators above [runs] (each run's lines by seq, oldest
  * first, keyed [keys], [runKeys]), kept as lines arrive: [before], each key
- * given before with the first line of the run it was above. A separator
- * above a run that starts at that line keeps the key: when a sync splits a
- * run of one day, the separator heading the day stays above the older part
- * though the run's key goes to the newer part ([runKeys]), so a screen read
- * at that separator stays where it was (#122). A new one is `day-` and its
- * run's key, or that with a count when taken. Returns each run's, in
- * [runs]' order.
+ * given before with the lines of the run it was above, oldest first. The
+ * run now holding the oldest of those lines still in a run keeps the key:
+ * when a sync splits a run of one day, the separator heading the day stays
+ * above the older part though the run's key goes to the newer part
+ * ([runKeys]), and so it does when the same sync brings an older line into
+ * that part too, or its first line is gone, so a screen read at that
+ * separator stays where it was (#122). A run holding such lines of two
+ * (runs joined) keeps the key of the one with the oldest, the separator
+ * above the others. A new one is `day-` and its run's key, or that with a
+ * count when taken. Returns each run's, in [runs]' order.
  */
-internal fun dayKeys(runs: List<List<Long>>, keys: List<String>, before: Map<String, Long>): List<String> {
+internal fun dayKeys(runs: List<List<Long>>, keys: List<String>, before: Map<String, List<Long>>): List<String> {
     val run = HashMap<Long, Int>()
-    runs.forEachIndexed { r, members -> run[members.first()] = r }
+    runs.forEachIndexed { r, members -> members.forEach { run[it] = r } }
     val days = arrayOfNulls<String>(runs.size)
     val taken = mutableSetOf<String>()
-    for ((key, first) in before) {
-        val r = run[first] ?: continue
+    // Each key with the oldest of its lines still in a run, oldest first.
+    val held = before.mapNotNull { (key, members) -> members.firstOrNull { it in run }?.let { key to it } }
+    for ((key, oldest) in held.sortedBy { it.second }) {
+        val r = run.getValue(oldest)
         if (days[r] == null && taken.add(key)) days[r] = key
     }
     return runs.indices.map { r ->
@@ -1868,13 +1873,13 @@ internal fun dayKeys(runs: List<List<Long>>, keys: List<String>, before: Map<Str
  * Each run's key in the list ([runKeys]) and its separator's ([dayKeys]),
  * by the run's first line's seq ([StatusItem.run]); [kept], what the next
  * keys are given from: each run's key with its newest line, each
- * separator's with the run's first.
+ * separator's with the run's lines.
  */
-internal data class RunKeys(val runs: Map<Long, String>, val days: Map<Long, String>, val kept: Pair<Map<String, Long>, Map<String, Long>>)
+internal data class RunKeys(val runs: Map<Long, String>, val days: Map<Long, String>, val kept: Pair<Map<String, Long>, Map<String, List<Long>>>)
 
 /** The keys given last, by a composition applied ([rememberRunKeys]). Not state: written only once it is applied. */
 private class KeptKeys {
-    var kept: Pair<Map<String, Long>, Map<String, Long>> = emptyMap<String, Long>() to emptyMap()
+    var kept: Pair<Map<String, Long>, Map<String, List<Long>>> = emptyMap<String, Long>() to emptyMap()
 }
 
 /**
@@ -1894,7 +1899,7 @@ internal fun rememberRunKeys(id: String, plan: HistoryPlan): RunKeys {
         RunKeys(
             runs.indices.associate { runs[it].first() to keys[it] },
             runs.indices.associate { runs[it].first() to days[it] },
-            runs.indices.associate { keys[it] to runs[it].last() } to runs.indices.associate { days[it] to runs[it].first() },
+            runs.indices.associate { keys[it] to runs[it].last() } to runs.indices.associate { days[it] to runs[it] },
         )
     }
     SideEffect { last.kept = keys.kept }

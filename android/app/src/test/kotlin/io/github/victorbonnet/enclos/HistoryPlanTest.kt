@@ -469,7 +469,7 @@ class HistoryPlanTest {
      */
     @Test fun a_separator_keeps_its_key_above_the_line_it_heads_when_its_run_splits() {
         assertEquals(listOf("day-run-10", "day-run-20"), dayKeys(listOf(listOf(10L, 11L), listOf(20L)), listOf("run-10", "run-20"), emptyMap()))
-        val first = mapOf("day-run-10" to 10L)
+        val first = mapOf("day-run-10" to listOf(10L, 11L, 13L, 14L))
         // A line joins the run, or an older one comes back (its first line another): as its run's key.
         assertEquals(listOf("day-run-10"), dayKeys(listOf(listOf(10L, 11L, 13L, 14L, 15L)), listOf("run-10"), first))
         assertEquals(listOf("day-run-10"), dayKeys(listOf(listOf(9L, 10L, 11L, 13L, 14L)), listOf("run-10"), first))
@@ -480,7 +480,7 @@ class HistoryPlanTest {
         // Two runs joined: the separator above the older's first line keeps its key.
         assertEquals(
             listOf("day-run-10-11"),
-            dayKeys(listOf(listOf(10L, 11L, 13L, 14L)), listOf("run-10"), mapOf("day-run-10-11" to 10L, "day-run-10" to 13L)),
+            dayKeys(listOf(listOf(10L, 11L, 13L, 14L)), listOf("run-10"), mapOf("day-run-10-11" to listOf(10L, 11L), "day-run-10" to listOf(13L, 14L))),
         )
         // In the screen's items, split on one day: the separator above the older part, as before the split.
         val lines = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(2, 10)), status(13, at(2, 12)), status(14, at(2, 13)))
@@ -492,6 +492,56 @@ class HistoryPlanTest {
         assertEquals(
             listOf<Any>("run-10", 12L, "run-10-11", "day-run-10", 1L, "day-1"),
             historyItems(filled, plan(filled, expanded = opened), emptyMap(), key = { keys.getValue(it.run) }, day = { days.getValue(it.run) }).map { it.key },
+        )
+    }
+
+    /**
+     * When one sync splits a run and brings an older line into its older
+     * part, or takes that part's first line away, the separator keeps its
+     * key above the run holding the oldest of the lines it headed that is
+     * still there. The newer part keeps the run's key ([runKeys]) and gets a
+     * separator key of its own. When runs join, the key goes with the run
+     * whose line is oldest, in whatever order the keys were kept.
+     */
+    @Test fun a_separator_keeps_its_key_above_the_oldest_line_it_headed_still_there() {
+        val first = mapOf("day-run-10" to listOf(10L, 11L, 13L, 14L))
+        val runs = mapOf("run-10" to 14L)
+        // An older notice (9) and a reply (12) in one sync: the run's key to the newer part, the separator's to the older.
+        val prepended = listOf(listOf(9L, 10L, 11L), listOf(13L, 14L))
+        val keys = runKeys(prepended, runs)
+        assertEquals(listOf("run-9", "run-10"), keys)
+        val days = dayKeys(prepended, keys, first)
+        assertEquals(listOf("day-run-10", "day-run-10-2"), days)
+        // Its first line gone, split: the older part, from the oldest line still there, keeps it.
+        val gone = listOf(listOf(11L), listOf(13L, 14L))
+        assertEquals(listOf("day-run-10", "day-run-10-2"), dayKeys(gone, runKeys(gone, runs), first))
+        // Its first line gone, an older notice back, split: the same.
+        val replaced = listOf(listOf(9L, 11L), listOf(13L, 14L))
+        assertEquals(listOf("day-run-10", "day-run-10-2"), dayKeys(replaced, runKeys(replaced, runs), first))
+        // Every line of the older part gone: the run that still holds its lines keeps it.
+        assertEquals(listOf("day-run-10"), dayKeys(listOf(listOf(13L, 14L)), listOf("run-10"), first))
+        // A new run before it, its first line gone: the key stays with the run holding 11, the new run gets its own.
+        val before = listOf(listOf(5L, 6L), listOf(11L, 12L))
+        assertEquals(listOf("day-run-5", "day-run-10"), dayKeys(before, runKeys(before, runs), first))
+        // None of its lines left in a run: not kept.
+        assertEquals(listOf("day-run-20"), dayKeys(listOf(listOf(20L)), listOf("run-20"), first))
+        // Joined, with an older notice too, kept in either order: the key of the run whose line is oldest, given once.
+        val joined = listOf(listOf(9L, 10L, 11L, 13L, 14L))
+        val older = "day-run-10-11" to listOf(10L, 11L)
+        val newer = "day-run-10" to listOf(13L, 14L)
+        assertEquals(listOf("day-run-10-11"), dayKeys(joined, listOf("run-10"), mapOf(older, newer)))
+        assertEquals(listOf("day-run-10-11"), dayKeys(joined, listOf("run-10"), mapOf(newer, older)))
+        // Split again after joining: each part takes back the key of the oldest line it holds.
+        val apart = listOf(listOf(10L, 11L), listOf(13L, 14L))
+        assertEquals(listOf("day-run-10-11", "day-run-10"), dayKeys(apart, listOf("run-10-11", "run-10"), mapOf(newer, older)))
+        // In the screen's items: the separator above the older part, now from the older notice, keyed as before the sync.
+        val lines = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(2, 10)), status(13, at(2, 12)), status(14, at(2, 13)))
+        val filled = lines.take(1) + status(9, at(2, 8)) + lines.subList(1, 3) + reply(12, at(2, 11)) + lines.drop(3)
+        val run = mapOf(9L to keys[0], 13L to keys[1])
+        val day = mapOf(9L to days[0], 13L to days[1])
+        assertEquals(
+            listOf<Any>("run-10", 12L, "run-9", "day-run-10", 1L, "day-1"),
+            historyItems(filled, plan(filled, expanded = setOf(10L, 11L, 13L, 14L)), emptyMap(), key = { run.getValue(it.run) }, day = { day.getValue(it.run) }).map { it.key },
         )
     }
 
