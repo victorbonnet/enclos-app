@@ -1585,6 +1585,83 @@ internal fun drawnAs(line: Line): Drawn = when {
 }
 
 /**
+ * The status lines one line's item draws: [notices], in order, under its
+ * run's fold control when [control] (a run of [count] lines, [run] the key
+ * its expanded state is kept by, [statusRuns]'s).
+ */
+internal data class StatusItem(val notices: List<Line>, val run: Long, val count: Int, val control: Boolean)
+
+/**
+ * How a conversation's history is drawn, by the index of each line in it:
+ * [status], the status lines each item draws (a status line missing from it
+ * draws nothing of its own: folded away, or drawn in a later line's item);
+ * [separators], the lines whose place starts with their day's separator.
+ */
+internal data class HistoryPlan(val status: Map<Int, StatusItem>, val separators: Set<Int>)
+
+/**
+ * Where [lines] draw their status lines and their day separators (issue #122).
+ *
+ * A run of status lines ([statusRuns]) folded shows its last line under the
+ * count; one in [expanded] (by its key) shows every line, the control above
+ * the first, in items of the same day with nothing else of the history in
+ * between: a day, steps above a line, its usage or a task card after it
+ * ([cardAfter]) each start a new one. The run stays one fold, with one
+ * count and one control.
+ *
+ * A day has a separator only when something of that day is shown: a bubble,
+ * a task line, a status line drawn, or a line's steps, usage or the task
+ * cards after it (the day they have always been drawn under). It heads the
+ * first of them; a line folded away with nothing of its own shown
+ * establishes no day, and task cards before the first line none either.
+ */
+internal fun historyPlan(
+    lines: List<Line>,
+    expanded: Set<Long>,
+    cardAfter: (Int) -> Boolean = { false },
+    day: (Long) -> String = Times::day,
+): HistoryPlan {
+    val index = lines.withIndex().associate { (i, line) -> line.seq to i }
+    val status = mutableMapOf<Int, StatusItem>()
+    // A status line drawn in a later line's item: by its index, that line's.
+    val drawnIn = mutableMapOf<Int, Int>()
+    for ((key, run) in statusRuns(lines)) {
+        val end = index.getValue(key)
+        val start = end - run.size + 1
+        if (key !in expanded) {
+            status[end] = StatusItem(listOf(lines[end]), key, run.size, control = run.size > 1)
+            continue
+        }
+        var from = start
+        for (j in start..end) {
+            val last = j == end ||
+                day(lines[j + 1].time) != day(lines[j].time) ||
+                lines[j + 1].steps.isNotEmpty() ||
+                lines[j].usage != null ||
+                cardAfter(j)
+            if (!last) continue
+            status[j] = StatusItem(lines.subList(from, j + 1).toList(), key, run.size, control = from == start && run.size > 1)
+            for (k in from until j) drawnIn[k] = j
+            from = j + 1
+        }
+    }
+    val separators = mutableSetOf<Int>()
+    var shown: String? = null
+    lines.forEachIndexed { i, line ->
+        // Where the first of what this line shows is drawn: its own place
+        // (its steps, its item, its usage, the cards after it), or the later item it is in.
+        val own = drawnAs(line) != Drawn.Status || i in status
+        val at = if (own || line.steps.isNotEmpty() || line.usage != null || cardAfter(i)) i else drawnIn[i] ?: return@forEachIndexed
+        val d = day(line.time)
+        if (d != shown) {
+            separators += at
+            shown = d
+        }
+    }
+    return HistoryPlan(status, separators)
+}
+
+/**
  * A task line of [host]'s conversation: [event]'s words, its assignee by the
  * name [label] gives its `host/sandbox/agent`, at [line]'s time, with Open
  * task ([open]) when the phone keeps the task ([kept], see [taskOpenedBy]);
@@ -1626,7 +1703,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         return
     }
     val lines = model.lines[id].orEmpty()
-    val notices = remember(lines) { statusRuns(lines) }
+    // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
     val introductions = remember(lines) { heldTaskIntroductions(lines) }
@@ -1652,6 +1729,11 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         }
     }
     val cardsAfter = remember(lines, cards) { placedAfter(lines.map { it.time }, cards) }
+    // What each line draws of its status lines, and which days have a separator: only those with something shown.
+    val openRuns = statusExpanded.filterValues { it }.keys
+    // Days are the phone's (Times.day): a change of its time zone moves them at the next composition.
+    val zone = java.time.ZoneId.systemDefault()
+    val plan = remember(lines, cardsAfter, openRuns, zone) { historyPlan(lines, openRuns, { !cardsAfter[it].isNullOrEmpty() }) }
     // What the person writes, kept when they leave and come back.
     val draft = model.unsent[id].orEmpty()
     // Why the last message could not go (too long, say): the draft stays.
@@ -1792,16 +1874,17 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 val line = lines[i]
                 cardsAt(i)
                 line.usage?.let { used -> item(key = "usage-${line.seq}") { Arriving { UsageNote(usageLine(used)) } } }
-                item(key = line.seq) {
-                    // The runtime about itself: a quiet line, not a bubble.
-                    // One with files is drawn as a message, so they show.
-                    val drawn = drawnAs(line)
-                    if (drawn == Drawn.Status) {
-                        val group = notices[line.seq]
-                        if (group != null) Arriving {
+                // The runtime about itself: a quiet line, not a bubble. One
+                // with files is drawn as a message, so they show. A status
+                // line folded away, or drawn in a later line's item, has none.
+                val drawn = drawnAs(line)
+                val statusItem = plan.status[i]
+                if (drawn != Drawn.Status || statusItem != null) item(key = line.seq) {
+                    if (statusItem != null) {
+                        Arriving {
                             Column {
-                                if (group.size > 1) TextLink("${group.size} runtime updates") { statusExpanded[line.seq] = statusExpanded[line.seq] != true }
-                                (if (statusExpanded[line.seq] == true) group else listOf(line)).forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                if (statusItem.control) TextLink("${statusItem.count} runtime updates") { statusExpanded[statusItem.run] = statusExpanded[statusItem.run] != true }
+                                statusItem.notices.forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
                             }
                         }
                         return@item
@@ -1852,8 +1935,8 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                     }
                 }
-                val day = Times.day(line.time)
-                if (i == 0 || Times.day(lines[i - 1].time) != day) item(key = "day-${line.seq}") { Arriving { DaySeparator(day) } }
+                // A day's separator heads the first thing of that day shown, never a line folded away.
+                if (i in plan.separators) item(key = "day-${line.seq}") { Arriving { DaySeparator(Times.day(line.time)) } }
             }
             cardsAt(-1)
         }
