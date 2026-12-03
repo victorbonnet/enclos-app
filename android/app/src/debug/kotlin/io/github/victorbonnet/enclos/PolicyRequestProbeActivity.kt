@@ -18,7 +18,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * The policy request screen as production draws it ([PolicyRequestLayout] with [PolicyRequestDetails] and
- * [PolicyDecisions]: its glass top bar, details and decisions) with a synthetic request only: no AppModel,
+ * [PolicyDecisions]: its glass top bar, details and decisions, gated as the screen gates them: below the height
+ * that holds them whole, the taller-window notice and Back) with a synthetic request only: no AppModel,
  * host, store or network. Its controls only record which one was tapped ([tapped]); nothing is decided,
  * closed or asked. Extras: `dark`, `font` (scale), `long` (long text, private-address and restart warnings,
  * a resolved scope and a known conversation), `state` (`pending`, `offline`: pending on a host not
@@ -48,7 +49,7 @@ class PolicyRequestProbeActivity : ComponentActivity() {
                     // A shorter window: the layout `height` tall, at the bottom, over the page's ground.
                     Box(Modifier.fillMaxSize().background(palette.bg)
                         .then(if (height > 0) Modifier.wrapContentHeight(Alignment.Bottom).height(height.dp) else Modifier)) {
-                        PolicyRequestLayout(back = { tapped += "Back" }, decisions = {
+                        PolicyRequestLayout(back = { tapped += "Back" }, answers = decisionControlsDrawn(request, null), decisions = {
                             PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
                                 decide = { approve -> tapped += if (approve) "Approve" else "Deny" }, close = { tapped += "Close request" })
                         }) {
