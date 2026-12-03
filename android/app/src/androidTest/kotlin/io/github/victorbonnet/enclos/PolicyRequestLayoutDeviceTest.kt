@@ -42,14 +42,21 @@ import kotlin.math.abs
  *   decisions is whole between the real bars at rest, no text clipped; the decisions offer exactly the case's
  *   controls, each enabled or not as the state allows, and a real tap at a control's centre reaches an enabled one
  *   alone, a disabled one not at all.
- * - An outcome (a decided request, never gated): no control besides Back, the details at their top at rest. Pinned
- *   below the details, the outcome is whole between the real bars at rest; when the page is one scroll (the details
- *   then the outcome), scrolled to its end the outcome is whole between the real bars, so it can be reached.
+ * - An outcome (a decided request, never gated): the decisions hold no control at all, and the only other things to
+ *   tap are the page's navigation (Back, and **Open conversation** when the probe's request has a known
+ *   conversation), checked apart from them; the details at their top at rest. Pinned below the details, the outcome
+ *   is whole between the real bars at rest; when the page is one scroll (the details then the outcome), it scrolls,
+ *   and scrolled to its end the outcome is whole between the real bars, so it can be reached.
  * - The notice: no decision control exists; "Make the window taller to answer this request" is a polite live
- *   heading, and Back is the only thing to tap.
+ *   heading, and Back is the only thing to tap. Under the glass top bar when the room between the bars holds the
+ *   notice; else the shortest window's fallback: no top bar, Back beside the notice between the status and
+ *   navigation bars, whole, 48 dp and taking a real tap, and the notice scrolling on its own, its start under the
+ *   status bar at rest and its last line above the navigation bar scrolled to its end.
  *
  * Cases with [Case.answers] set must show that page: a decided request always answers its outcome; a short
- * window at 200% font must show the notice; the short pending request at 100% must answer with its controls in a
+ * window at 200% font must show the notice (with its top bar or in the fallback, as the device's bars and fonts
+ * give); cases with [Case.scrolls] set must show their outcome in one scroll; the short pending request at 100%
+ * must answer with its controls in a
  * window at least 412 × 915 dp (the JVM test `PolicyRequestLayoutTest` measures it needing 749 dp of layout at
  * 412 dp wide, under a 24 dp status and a 48 dp navigation bar), so native taps reach real decision controls.
  * Other whole-window cases record which page the device's own bars and fonts give. Screenshots of each case go to
@@ -85,6 +92,8 @@ class PolicyRequestLayoutDeviceTest {
         val controls: Map<String, Boolean>,
         /** Whether the page must answer (true), show the notice (false), or either, as the device measures (null). */
         val answers: Boolean? = null,
+        /** For an outcome: whether the page must be one scroll (true), pin it (false), or either (null). */
+        val scrolls: Boolean? = null,
     )
 
     private class Screen(val case: Case, val activity: PolicyRequestProbeActivity, val root: View, val statusBottom: Float, val navTop: Float, val density: Float) {
@@ -167,12 +176,21 @@ class PolicyRequestLayoutDeviceTest {
     private fun check(screen: Screen) {
         val case = screen.case
         val dp = { v: Float -> v * screen.density }
+        // The shortest window's fallback has no top bar: Back sits beside the notice.
+        val barred = read(screen) { it.hasTag(PolicyRequestTags.TOP_BAR) }
+        val answering = read(screen) { it.hasTag(PolicyRequestTags.DECISIONS) }
+        shot(screen, if (answering) "answers" else if (barred) "notice" else "fallback")
+        val window = "%.0f × %.0f dp".format(screen.root.width / screen.density, screen.root.height / screen.density)
+        if (!barred) {
+            Log.i("PolicyRequestLayout", "${screen.name}: fallback, answers=$answering navTop=${screen.navTop} sdk=${Build.VERSION.SDK_INT} frost=$CanFrost")
+            // Only the notice drops the top bar: a page that answers (decisions or an outcome) keeps it.
+            assertTrue("${screen.name}: the page answers without its top bar, in this $window window", !answering)
+            checkFallback(screen)
+            return
+        }
         val top = read(screen) { it.tagged(PolicyRequestTags.TOP_BAR).whole() }
         val glassEnd = top.bottom + if (CanFrost) 0f else dp(Glass.fade.value)
-        val answering = read(screen) { it.hasTag(PolicyRequestTags.DECISIONS) }
-        shot(screen, if (answering) "answers" else "notice")
         Log.i("PolicyRequestLayout", "${screen.name}: answers=$answering top=${top.bottom} navTop=${screen.navTop} sdk=${Build.VERSION.SDK_INT} frost=$CanFrost")
-        val window = "%.0f × %.0f dp".format(screen.root.width / screen.density, screen.root.height / screen.density)
         case.answers?.let { assertEquals("${screen.name}: whether the page answers, in this $window window", it, answering) }
         assertTrue("${screen.name}: the top bar ${top.show()} is under the status bar (to ${screen.statusBottom})", top.top >= screen.statusBottom - 0.5f)
 
@@ -183,13 +201,7 @@ class PolicyRequestLayoutDeviceTest {
         tapExpecting(screen, "Back", back, "Back")
 
         if (!answering) {
-            val (labels, notice) = read(screen) { all ->
-                all.filter { it.config.contains(SemanticsActions.OnClick) }.map { texts(it).trim() } to all.tagged(PolicyRequestTags.NOTICE)
-            }
-            assertEquals("${screen.name}: below the threshold, anything but Back takes a tap", listOf("Back"), labels)
-            assertEquals("${screen.name}: the notice", POLICY_TALLER_NOTICE, own(notice))
-            assertTrue("${screen.name}: the notice is not a heading", notice.config.contains(SemanticsProperties.Heading))
-            assertEquals("${screen.name}: the notice is not a polite live region", LiveRegionMode.Polite, notice.config.getOrNull(SemanticsProperties.LiveRegion))
+            val notice = noticeAlone(screen)
             if (screen.navTop - glassEnd >= notice.size.height + dp(40f)) {
                 val r = notice.whole()
                 assertTrue("${screen.name}: the notice ${r.show()} is not whole between the bars", r.top >= glassEnd - 0.5f && r.bottom <= screen.navTop + 0.5f)
@@ -230,24 +242,87 @@ class PolicyRequestLayoutDeviceTest {
         }
     }
 
+    /** The page shows the notice alone: Back is the only thing to tap, and the notice is a polite live heading. Returns it. */
+    private fun noticeAlone(screen: Screen): SemanticsNode {
+        val (labels, notice) = read(screen) { all ->
+            all.filter { it.config.contains(SemanticsActions.OnClick) }.map { texts(it).trim() } to all.tagged(PolicyRequestTags.NOTICE)
+        }
+        assertEquals("${screen.name}: below the threshold, anything but Back takes a tap", listOf("Back"), labels)
+        assertEquals("${screen.name}: the notice", POLICY_TALLER_NOTICE, own(notice))
+        assertTrue("${screen.name}: the notice is not a heading", notice.config.contains(SemanticsProperties.Heading))
+        assertEquals("${screen.name}: the notice is not a polite live region", LiveRegionMode.Polite, notice.config.getOrNull(SemanticsProperties.LiveRegion))
+        return notice
+    }
+
+    /** The bottom of [node]'s last laid-out text line, in the root's coordinates. */
+    private fun lastLineBottom(node: SemanticsNode): Float {
+        val layout = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
+            ?.let { get -> mutableListOf<TextLayoutResult>().also { get(it) }.firstOrNull() }
+            ?: throw AssertionError("'${own(node).take(40)}' has no text layout")
+        return node.whole().top + layout.getLineBottom(layout.lineCount - 1)
+    }
+
+    /**
+     * The shortest window's fallback, with no top bar: nothing but Back to tap; Back whole between the status and
+     * navigation bars, 48 dp, and a real tap reaches it alone; the notice beside it, starting under the status bar at
+     * rest, and scrolled to its end, its last line above the navigation bar, Back still whole where it was.
+     */
+    private fun checkFallback(screen: Screen) {
+        val dp = { v: Float -> v * screen.density }
+        val band = "between the status bar (to ${screen.statusBottom}) and the navigation bar (from ${screen.navTop})"
+        val notice = noticeAlone(screen).whole()
+        val back = read(screen) { it.control("Back").whole() }
+        assertTrue("${screen.name}: Back ${back.show()} is not whole $band", back.top >= screen.statusBottom - 0.5f && back.bottom <= screen.navTop + 0.5f)
+        assertTrue("${screen.name}: Back is ${back.height} px, under 48 dp", back.height >= dp(48f) - 0.5f)
+        assertTrue("${screen.name}: the notice ${notice.show()} does not start under the status bar (to ${screen.statusBottom})", notice.top >= screen.statusBottom - 0.5f)
+        assertTrue("${screen.name}: the notice ${notice.show()} is not beside Back ${back.show()}", notice.left >= back.right - 0.5f)
+        tapExpecting(screen, "Back", back, "Back")
+
+        // To the notice's end, as a person scrolls to read on: its own scroll, not the page's.
+        read(screen) { all ->
+            val text = all.tagged(PolicyRequestTags.NOTICE)
+            val scroller = generateSequence(text.parent) { it.parent }.firstOrNull { it.config.contains(SemanticsActions.ScrollBy) }
+                ?: throw AssertionError("${screen.name}: the notice does not scroll")
+            scroller.config[SemanticsActions.ScrollBy].action!!(0f, 1_000_000f)
+        }
+        settle()
+        shot(screen, "fallback-scrolled")
+        val (last, after) = read(screen) { all -> lastLineBottom(all.tagged(PolicyRequestTags.NOTICE)) to all.control("Back").whole() }
+        assertTrue("${screen.name}, scrolled: the notice's last line (to $last) is not above the navigation bar (${screen.navTop})", last <= screen.navTop + 0.5f)
+        assertEquals("${screen.name}, scrolled: Back ${after.show()} moved from ${back.show()}", back.top, after.top, 0.5f)
+    }
+
+    /** The page's navigation an outcome of the probe offers: Back, and Open conversation when the request is long (a known conversation). */
+    private fun navigation(long: Boolean) = listOf("Back") + if (long) listOf("Open conversation →") else emptyList()
+
     /** The outcome's own text for the case's state. */
     private fun outcome(state: String) = when (state) { "approved" -> "Approved · policy updated"; "denied" -> "Denied · policy unchanged"; else -> state }
 
     /**
-     * An outcome, never gated: nothing but Back to tap, the details at their top at rest, and the outcome whole between
-     * the real bars, at rest when it is pinned below the details, scrolled to the page's end when the page is one scroll.
+     * An outcome, never gated: no control in the decisions, and outside them only the page's navigation
+     * ([navigation]), each enabled; the details at their top at rest, and the outcome whole between the real bars, at
+     * rest when it is pinned below the details, scrolled to the page's end when the page is one scroll (which
+     * [Case.scrolls] can require).
      */
     private fun checkOutcome(screen: Screen, glassEnd: Float) {
         val dp = { v: Float -> v * screen.density }
-        val (labels, notice) = read(screen) { all ->
-            all.filter { it.config.contains(SemanticsActions.OnClick) }.map { texts(it).trim() } to all.hasTag(PolicyRequestTags.NOTICE)
-        }
+        val notice = read(screen) { it.hasTag(PolicyRequestTags.NOTICE) }
         assertTrue("${screen.name}: the notice shows for a decided request", !notice)
-        assertEquals("${screen.name}: an outcome offers a control", listOf("Back"), labels)
+        // The decisions' controls, apart from the page's navigation.
+        val (controls, links) = read(screen) { all ->
+            val decisions = nodes(all.tagged(PolicyRequestTags.DECISIONS)).map { it.id }.toSet()
+            val clickable = all.filter { it.config.contains(SemanticsActions.OnClick) }
+            val (inside, outside) = clickable.partition { it.id in decisions }
+            inside.map { texts(it).trim() } to outside.associate { texts(it).trim() to !it.config.contains(SemanticsProperties.Disabled) }
+        }
+        assertEquals("${screen.name}: an outcome offers a decision control", emptyList<String>(), controls)
+        assertEquals("${screen.name}: the outcome page's navigation, and whether each is enabled",
+            navigation(screen.case.long).associateWith { true }, links)
         val title = read(screen) { it.tagged(PolicyRequestTags.TITLE).whole() }
         assertEquals("${screen.name}: the details are not at their top at rest", glassEnd + dp(20f), title.top, 1f)
         val oneScroll = read(screen) { it.tagged(PolicyRequestTags.PAGE).config.contains(SemanticsProperties.VerticalScrollAxisRange) }
         Log.i("PolicyRequestLayout", "${screen.name}: outcome ${if (oneScroll) "in one scroll" else "pinned"}")
+        screen.case.scrolls?.let { assertEquals("${screen.name}: whether the outcome is in one scroll with the details", it, oneScroll) }
         if (oneScroll) {
             // To the page's end, as a person scrolls to read on.
             read(screen) { all -> all.tagged(PolicyRequestTags.PAGE).config[SemanticsActions.ScrollBy].action!!(0f, 1_000_000f) }
@@ -312,7 +387,7 @@ class PolicyRequestLayoutDeviceTest {
         Case(name(false, 1f, false, "applying"), state = "applying", controls = mapOf("Saving decision…" to false, "Deny" to false)),
         Case(name(true, 1f, false, "failed"), dark = true, state = "failed", controls = mapOf("Close request" to true)),
         Case(name(false, 1f, false, "approved"), state = "approved", controls = emptyMap(), answers = true),
-        Case(name(false, 2f, true, "approved", 300), font = 2f, long = true, state = "approved", heightDp = 300, controls = emptyMap(), answers = true),
+        Case(name(false, 2f, true, "approved", 300), font = 2f, long = true, state = "approved", heightDp = 300, controls = emptyMap(), answers = true, scrolls = true),
     ))
 
     /** Short windows at 200% font: the notice and Back only, whatever the state. */
