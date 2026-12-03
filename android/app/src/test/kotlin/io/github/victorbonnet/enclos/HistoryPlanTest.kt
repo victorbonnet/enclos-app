@@ -2,23 +2,26 @@ package io.github.victorbonnet.enclos
 
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.time.LocalDate
+import java.time.ZoneOffset
 
 /**
  * [historyPlan]: which status lines each item draws, and which lines a day
- * separator heads (issue #122). Synthetic lines; a day is the UTC day number,
- * so nothing here depends on the phone's zone (the screen's own test,
+ * separator heads (issue #122). Synthetic lines; a day is the UTC date, so
+ * nothing here depends on the phone's zone (the screen's own test,
  * ConversationDayLabelsTest, fixes one).
  */
 class HistoryPlanTest {
     private fun at(day: Int, hour: Int) = day * 86_400L + hour * 3_600L
-    private val day: (Long) -> String = { (it / 86_400).toString() }
+    private val day: (Long) -> LocalDate = { LocalDate.ofEpochDay(Math.floorDiv(it, 86_400L)) }
 
     private fun status(seq: Long, time: Long) = Line(seq, "agent", "notice $seq", "status", time)
     private fun person(seq: Long, time: Long) = Line(seq, "person", "said $seq", "message", time)
     private fun reply(seq: Long, time: Long) = Line(seq, "agent", "reply $seq", "reply", time)
     private val file = Attachment("f1", "application/pdf", "report.pdf", 10)
 
-    private fun plan(lines: List<Line>, expanded: Set<Long> = emptySet(), cardAfter: (Int) -> Boolean = { false }) =
+    /** [cardAfter]: the time the first task card after a line (by index) was placed, null for none. */
+    private fun plan(lines: List<Line>, expanded: Set<Long> = emptySet(), cardAfter: (Int) -> Long? = { null }) =
         historyPlan(lines, expanded, cardAfter, day)
 
     /** By index: the seqs each status item draws, and whether it has the fold control. */
@@ -32,7 +35,9 @@ class HistoryPlanTest {
         val lines = listOf(person(1, at(1, 10)), status(2, at(2, 9)), status(3, at(3, 9)), status(4, at(4, 9)), reply(5, at(4, 10)))
         val plan = plan(lines)
         assertEquals(mapOf(3 to (listOf(4L) to true)), plan.drawn())
-        assertEquals(StatusItem(listOf(lines[3]), run = 4, count = 3, control = true), plan.status[3])
+        assertEquals(StatusItem(listOf(lines[3]), members = listOf(2L, 3L, 4L), first = true, open = false), plan.status[3])
+        assertEquals(2L, plan.status.getValue(3).run)
+        assertEquals("run-2", plan.status.getValue(3).key)
         // Days 2 and 3 show nothing: no separator; day 4 heads the folded run.
         assertEquals(setOf(0, 3), plan.separators)
     }
@@ -43,7 +48,8 @@ class HistoryPlanTest {
         // Day 2's two notices together, the control above them; one item for day 3, one for day 4.
         assertEquals(mapOf(2 to (listOf(2L, 3L) to true), 3 to (listOf(4L) to false), 4 to (listOf(5L) to false)), plan.drawn())
         assertEquals(setOf(4), plan.status.values.map { it.count }.toSet())
-        assertEquals(setOf(5L), plan.status.values.map { it.run }.toSet())
+        assertEquals(setOf(2L), plan.status.values.map { it.run }.toSet())
+        assertEquals(listOf("run-2", "status-4", "status-5"), plan.status.toSortedMap().values.map { it.key })
         // Each day once, heading its first shown item: day 2's at the item that draws it.
         assertEquals(setOf(0, 2, 3, 4), plan.separators)
     }
@@ -113,11 +119,12 @@ class HistoryPlanTest {
     @Test fun a_task_card_after_a_status_line_keeps_its_place_under_that_lines_day() {
         // A card placed after line 1 (index), all on one day: the run splits around it, one separator.
         val lines = listOf(status(1, at(1, 9)), status(2, at(1, 10)), status(3, at(1, 11)))
-        val open = plan(lines, expanded = setOf(3L), cardAfter = { it == 1 })
+        val card: (Int) -> Long? = { if (it == 1) at(1, 10) else null }
+        val open = plan(lines, expanded = setOf(3L), cardAfter = card)
         assertEquals(mapOf(1 to (listOf(1L, 2L) to true), 2 to (listOf(3L) to false)), open.drawn())
         assertEquals(setOf(1), open.separators)
         // Folded, the card is the first thing of day 1 shown: the separator heads it, once.
-        val folded = plan(lines, cardAfter = { it == 1 })
+        val folded = plan(lines, cardAfter = card)
         assertEquals(mapOf(2 to (listOf(3L) to true)), folded.drawn())
         assertEquals(setOf(1), folded.separators)
     }
@@ -125,7 +132,51 @@ class HistoryPlanTest {
     @Test fun a_task_card_before_the_first_line_gives_no_day() {
         // placedAfter's -1: drawn below the history's start, no line's day.
         val lines = listOf(status(1, at(1, 9)), status(2, at(2, 9)))
-        assertEquals(setOf(1), plan(lines, cardAfter = { it == -1 }).separators)
+        assertEquals(setOf(1), plan(lines, cardAfter = { if (it == -1) at(1, 8) else null }).separators)
+    }
+
+    @Test fun a_task_card_placed_on_another_day_than_the_line_folded_away_before_it_gives_that_day_none() {
+        // Day 1's notice folded away, a card placed on day 2 after it, day 3's notice shown.
+        val lines = listOf(status(1, at(1, 9)), status(2, at(3, 9)))
+        val card: (Int) -> Long? = { if (it == 0) at(2, 12) else null }
+        val folded = plan(lines, cardAfter = card)
+        assertEquals(mapOf(1 to (listOf(2L) to true)), folded.drawn())
+        // Day 1 shows nothing and the card is not of day 1: only day 3's separator. The card gets no day of its own.
+        assertEquals(setOf(1), folded.separators)
+        // Expanded, day 1's notice shows (its own separator) and the run still splits at the card, which keeps its place.
+        val open = plan(lines, expanded = setOf(2L), cardAfter = card)
+        assertEquals(mapOf(0 to (listOf(1L) to true), 1 to (listOf(2L) to false)), open.drawn())
+        assertEquals(setOf(0, 1), open.separators)
+    }
+
+    @Test fun days_years_apart_are_two_days_though_they_read_the_same() {
+        // 4 March 2019 and 4 March 2024 are both a Monday: `mon 4 mar` both.
+        fun on(year: Int, hour: Int) = LocalDate.of(year, 3, 4).atTime(hour, 0).toEpochSecond(ZoneOffset.UTC)
+        val lines = listOf(person(1, on(2019, 10)), status(2, on(2019, 11)), status(3, on(2024, 9)), reply(4, on(2024, 10)))
+        assertEquals(setOf(0, 2), plan(lines).separators)
+        val open = plan(lines, expanded = setOf(3L))
+        // Expanded, the run splits between the two years, each notice under its own day.
+        assertEquals(mapOf(1 to (listOf(2L) to true), 2 to (listOf(3L) to false)), open.drawn())
+        assertEquals(setOf(0, 2), open.separators)
+    }
+
+    @Test fun a_status_line_arriving_in_an_open_run_keeps_it_open_and_its_items_keys() {
+        val lines = listOf(person(1, at(1, 10)), status(2, at(2, 9)), status(3, at(3, 9)))
+        // Opened by its first line, as the screen does.
+        val before = plan(lines, expanded = setOf(2L))
+        assertEquals(mapOf(1 to (listOf(2L) to true), 2 to (listOf(3L) to false)), before.drawn())
+        // A line on day 3 joins the last day's item; one on day 4 starts its own. The run stays open, one control, its count grown.
+        val sameDay = plan(lines + status(4, at(3, 10)), expanded = setOf(2L))
+        assertEquals(mapOf(1 to (listOf(2L) to true), 3 to (listOf(3L, 4L) to false)), sameDay.drawn())
+        assertEquals(setOf(3), sameDay.status.values.map { it.count }.toSet())
+        assertEquals(listOf("run-2", "status-3"), sameDay.status.toSortedMap().values.map { it.key })
+        val nextDay = plan(lines + status(4, at(4, 9)), expanded = setOf(2L))
+        assertEquals(mapOf(1 to (listOf(2L) to true), 2 to (listOf(3L) to false), 3 to (listOf(4L) to false)), nextDay.drawn())
+        assertEquals(setOf(1, 2, 3), nextDay.separators - 0)
+        // Folded, the run's item keeps its key as lines arrive.
+        assertEquals(listOf("run-2"), plan(lines + status(4, at(3, 10))).status.values.map { it.key })
+        // Opened by any of its lines (one that was its first before an older one came back): still open.
+        assertEquals(setOf(true), plan(lines + status(4, at(3, 10)), expanded = setOf(3L)).status.values.map { it.open }.toSet())
     }
 
     @Test fun a_run_expanded_by_another_key_stays_folded() {

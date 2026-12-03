@@ -221,6 +221,48 @@ class ConversationDayLabelsTest {
         }
     }
 
+    /**
+     * 4 March 2019 and 4 March 2024 are both a Monday, so both read `mon 4 mar`:
+     * still two days, each with its separator (the label is the same, the date
+     * is not); a run over both splits between them when expanded.
+     */
+    private val yearsApart by lazy {
+        fun on(year: Int, hour: Int) = ZonedDateTime.of(year, 3, 4, hour, 0, 0, 0, zone).toEpochSecond()
+        listOf(
+            Entry(1, "person", "message", "Synthetic old hello", on(2019, 10), "mon 4 mar"),
+            Entry(2, "agent", "status", "synthetic old notice", on(2019, 11), "mon 4 mar"),
+            Entry(3, "agent", "status", "synthetic new notice", on(2024, 9), "mon 4 mar"),
+            Entry(4, "agent", "reply", "Synthetic new reply", on(2024, 10), "mon 4 mar"),
+        )
+    }
+
+    @Test fun days_years_apart_that_read_the_same_each_have_their_separator() {
+        shown(expand = false, entries = yearsApart) { order ->
+            assertEquals(
+                listOf(
+                    "date: mon 4 mar", "message: Synthetic old hello",
+                    "date: mon 4 mar", "fold: 2 runtime updates", "status: synthetic new notice", "reply: Synthetic new reply",
+                ),
+                order,
+            )
+        }
+    }
+
+    @Test fun an_expanded_run_over_days_years_apart_that_read_the_same_splits_between_them() {
+        shown(expand = false, entries = yearsApart, after = {
+            compose.onNodeWithText("2 runtime updates").performClick()
+            compose.waitForIdle()
+        }) { order ->
+            assertEquals(
+                listOf(
+                    "date: mon 4 mar", "message: Synthetic old hello", "fold: 2 runtime updates", "status: synthetic old notice",
+                    "date: mon 4 mar", "status: synthetic new notice", "reply: Synthetic new reply",
+                ),
+                order,
+            )
+        }
+    }
+
     /** What arrives later is placed by what is shown: a new folded run over midnight takes only its shown day. */
     @Test fun lines_that_arrive_are_dated_by_what_is_shown() {
         val later = listOf(
