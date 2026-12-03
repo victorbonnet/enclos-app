@@ -75,8 +75,13 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
@@ -1739,8 +1744,15 @@ internal sealed interface RunPart {
  * order: what the list draws, and where each of them is, by its index. An
  * open run is one item, at its last line ([RunPart]); above it, its first
  * line's steps and separator, below it, its last line's usage and cards.
+ * [key]: each run's key in the list ([StatusItem.key], or as the screen
+ * keeps them, [runKeys]).
  */
-internal fun historyItems(lines: List<Line>, plan: HistoryPlan, cardsAfter: Map<Int, List<AgentTask>>): List<HistoryItem> = buildList {
+internal fun historyItems(
+    lines: List<Line>,
+    plan: HistoryPlan,
+    cardsAfter: Map<Int, List<AgentTask>>,
+    key: (StatusItem) -> Any = { it.key },
+): List<HistoryItem> = buildList {
     // Newest lowest, as the list is drawn bottom-up.
     fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { add(HistoryItem.Card(index, it)) }
     // An open run's item, from its first line to its last, in reading order.
@@ -1771,44 +1783,180 @@ internal fun historyItems(lines: List<Line>, plan: HistoryPlan, cardsAfter: Map<
         val start = if (status?.open == true) i - status.count + 1 else i
         when {
             status == null -> if (drawnAs(line) != Drawn.Status) add(HistoryItem.Entry(i, line.seq, null))
-            status.open -> add(HistoryItem.Entry(i, status.key, status, parts(start, i)))
-            else -> add(HistoryItem.Entry(i, status.key, status, listOf(RunPart.Notices(status.notices))))
+            status.open -> add(HistoryItem.Entry(i, key(status), status, parts(start, i)))
+            else -> add(HistoryItem.Entry(i, key(status), status, listOf(RunPart.Notices(status.notices))))
         }
         val first = lines[start]
         if (first.steps.isNotEmpty()) add(HistoryItem.Steps(start, first.seq))
         // Keyed as the item it heads, so a line arriving in that item keeps it.
-        if (start in plan.separators) add(HistoryItem.Day(start, status?.let { "day-${it.key}" } ?: "day-${first.seq}"))
+        if (start in plan.separators) add(HistoryItem.Day(start, status?.let { "day-${key(it)}" } ?: "day-${first.seq}"))
         i = start - 1
     }
     cardsAt(-1)
 }
 
 /**
+ * The keys of a conversation's runs of status lines in its list, kept as
+ * lines arrive: [runs], each run's lines by seq, oldest first, and
+ * [before], each key given before with the newest line its run had then.
+ * A run that still holds that line keeps the key: one a line joins, or an
+ * older line comes back to, keeps it; one a line a sync brings inside splits
+ * in two leaves it to its newer part, the one whose edge below the list keeps
+ * in place, so the lines being read there stay where they were (#122). A
+ * new run is keyed by its first line ([StatusItem.key], what a restored
+ * screen gives it too), or by its first and last when that key is taken.
+ * Returns each run's key, in [runs]' order.
+ */
+internal fun runKeys(runs: List<List<Long>>, before: Map<String, Long>): List<String> {
+    val run = HashMap<Long, Int>()
+    runs.forEachIndexed { r, members -> members.forEach { run[it] = r } }
+    val keys = arrayOfNulls<String>(runs.size)
+    val taken = mutableSetOf<String>()
+    // A run holding two such lines (two runs joined) keeps the newer's key.
+    for ((key, newest) in before.entries.sortedByDescending { it.value }) {
+        val r = run[newest] ?: continue
+        if (keys[r] == null && taken.add(key)) keys[r] = key
+    }
+    return runs.mapIndexed { r, members ->
+        keys[r] ?: run {
+            val first = "run-${members.first()}"
+            val base = if (first in taken) "run-${members.first()}-${members.last()}" else first
+            var key = base
+            var n = 2
+            while (key in taken) key = "$base-${n++}"
+            taken += key
+            key
+        }
+    }
+}
+
+/** What of an open run's item a restored screen, the run folded, still draws ([restoredPlace]). */
+internal sealed interface RunMark {
+    /** A day's separator, steps, usage or a task card: folded, an item of its own, the same height. */
+    data class Part(val part: RunPart) : RunMark
+
+    /** The run's control: folded, at the top of the run's item, above its last line. */
+    data object Control : RunMark
+
+    /** The run's last line: folded, at the bottom of the run's item, as open. */
+    data object Last : RunMark
+}
+
+/**
+ * Where [mark] is drawn: its [top] and [bottom] edges, in pixels down from
+ * the bottom edge of the list's content (where its first visible item's
+ * bottom is at offset 0: the list is drawn bottom-up).
+ */
+internal data class MarkPlace(val mark: RunMark, val top: Float, val bottom: Float)
+
+/**
  * Where a restored screen shows what the list shows now, its first visible
  * item at [index] and [offset], keyed [key]: in [folded], the history as a
- * restored screen draws it (every run folded: which are open is not saved),
- * rather than in [history], as it is drawn now. Folded, an open run's days,
- * cards, steps and usage between its lines are items of their own above the
- * run's item, so the index of what is older than it changes. The same item
- * keeps its offset: an open run's own item folds from its edge below, as
- * the list keeps it (as before #122), and what is older or newer than it
- * stays where it was. The separator above an open run that, folded, heads
- * nothing (the run's day is shown by something folded above it) gives its
- * place to the run's topmost item folded, so what is older stays in place.
- * Anything not of the history is below it, where no run changes it.
+ * restored screen draws it (every run folded: which are open is not saved,
+ * and each run keyed by its first line), rather than in [history], as it is
+ * drawn now. Folded, an open run's days, cards, steps and usage between its
+ * lines are items of their own above the run's item, so the index of what
+ * is older than it changes. The same thing keeps its place: a line's own
+ * item (a run's, by its last line), a day's separator (by its date, not its
+ * key: the separator keyed as a run heads its first day open, its last
+ * folded), the same card, steps or usage. The separator above an open run
+ * that, folded, heads nothing (the run's day is shown by something folded
+ * above it) gives its place to the run's topmost item folded, so what is
+ * older stays in place. Anything not of the history is below it, where no
+ * run changes it.
+ *
+ * An open run's own item, the first visible, keeps in place the lowest of
+ * what folding leaves of it on the screen, [marks] (where each is drawn, in
+ * a list [height] pixels high): a separator or card it still shows, or its
+ * control, or its last line, the run folding from its edge below as the
+ * list keeps it (as before #122). With none of them on the screen (the
+ * reading among its lines alone), the nearest comes to the screen's edge,
+ * so the reading stays at the run rather than moving into what is older.
  */
-internal fun restoredPlace(index: Int, offset: Int, key: Any?, history: List<HistoryItem>, folded: List<HistoryItem>, lines: List<Line>): Pair<Int, Int> {
+internal fun restoredPlace(
+    index: Int,
+    offset: Int,
+    key: Any?,
+    history: List<HistoryItem>,
+    folded: List<HistoryItem>,
+    lines: List<Line>,
+    marks: List<MarkPlace> = emptyList(),
+    height: Float = 0f,
+    date: (Long) -> java.time.LocalDate = Times::localDate,
+): Pair<Int, Int> {
     val now = history.indexOfFirst { it.key == key }
     if (key == null || now < 0) return index to offset
     val start = index - now
-    val same = folded.indexOfFirst { it.key == key }
+    val item = history[now]
+    fun dayOf(line: Int) = lines.getOrNull(line)?.let { date(it.time) }
+    // The separator of that day folded (the nearest, should lines out of time order show a day twice).
+    fun day(line: Int): Int = folded.withIndex()
+        .filter { (_, it) -> it is HistoryItem.Day && dayOf(it.line) == dayOf(line) }
+        .minByOrNull { (_, it) -> kotlin.math.abs(it.line - line) }?.index ?: -1
+    val same = when (item) {
+        is HistoryItem.Entry -> folded.indexOfFirst { it is HistoryItem.Entry && it.line == item.line }
+        is HistoryItem.Day -> day(item.line)
+        else -> folded.indexOfFirst { it.key == key }
+    }
+    if (same >= 0 && item is HistoryItem.Entry && item.status?.open == true) {
+        val last = marks.firstOrNull { it.mark == RunMark.Last }
+        // Each mark folded: its item, and where that item's bottom edge goes for the mark to stay where it is.
+        val folds = marks.mapNotNull { m ->
+            when (val mark = m.mark) {
+                RunMark.Last -> same to offset.toFloat()
+                RunMark.Control -> last?.let { same to m.bottom - it.top + offset }
+                is RunMark.Part -> when (val part = mark.part) {
+                    is RunPart.Day -> day(part.line)
+                    is RunPart.Card -> HistoryItem.Card(part.line, part.task).key.let { card -> folded.indexOfFirst { it.key == card } }
+                    is RunPart.Steps -> folded.indexOfFirst { it is HistoryItem.Steps && it.line == part.line }
+                    is RunPart.Usage -> folded.indexOfFirst { it is HistoryItem.Usage && it.line == part.line }
+                    is RunPart.Notices -> -1
+                }.takeIf { it >= 0 }?.let { it to m.bottom }
+            }?.let { (at, bottom) -> Triple(m, at, bottom) }
+        }
+        if (folds.isEmpty()) return start + same to offset
+        val shown = folds.filter { (m) -> m.bottom > -height && m.top < 0f }
+        val kept = shown.maxByOrNull { (m) -> m.bottom }
+        if (kept != null) return start + kept.second to kept.third.roundToInt()
+        val (m, at, bottom) = folds.minBy { (m) -> if (m.top >= 0f) m.top else -height - m.bottom }
+        // Below the screen: its bottom at the screen's; above it: its top at the screen's.
+        val shift = if (m.top >= 0f) -m.bottom else -height - m.top
+        return start + at to (bottom + shift).roundToInt()
+    }
     if (same >= 0) return start + same to offset
-    val seq = lines.getOrNull(history[now].line)?.seq ?: return index to offset
-    val run = folded.firstNotNullOfOrNull { item -> (item as? HistoryItem.Entry)?.takeIf { it.status?.members?.contains(seq) == true } }
+    val seq = lines.getOrNull(item.line)?.seq ?: return index to offset
+    val run = folded.firstNotNullOfOrNull { entry -> (entry as? HistoryItem.Entry)?.takeIf { it.status?.members?.contains(seq) == true } }
         ?: return index to offset
     val count = run.status?.count ?: return index to offset
     val span = (run.line - count + 1)..run.line
     return start + folded.indexOfLast { it.line in span } to offset
+}
+
+/**
+ * Where a conversation's list was last placed, and, by each run's key in
+ * it, what of the run's item folding keeps ([RunMark]): what the reading
+ * position a saved screen keeps reads ([restoredPlace]). Not state: read
+ * only when the screen is saved.
+ */
+internal class RunPlaces {
+    var list: LayoutCoordinates? = null
+    val runs = mutableMapOf<Any, MutableMap<RunMark, LayoutCoordinates>>()
+
+    /**
+     * Where the marks of the run keyed [key] are drawn ([MarkPlace]), and the
+     * height of the list's content: the list less its padding, [top] and
+     * [bottom], in pixels.
+     */
+    fun marks(key: Any?, top: Float, bottom: Float): Pair<List<MarkPlace>, Float> {
+        val list = list?.takeIf { it.isAttached } ?: return emptyList<MarkPlace>() to 0f
+        val edge = list.size.height - bottom
+        val marks = runs[key].orEmpty().mapNotNull { (mark, at) ->
+            if (!at.isAttached) return@mapNotNull null
+            val drawn = list.localBoundingBoxOf(at, clipBounds = false)
+            MarkPlace(mark, drawn.top - edge, drawn.bottom - edge)
+        }
+        return marks to edge - top
+    }
 }
 
 /**
@@ -1891,15 +2039,30 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     SideEffect {
         for (item in plan.status.values) if (item.open) for (seq in item.members) if (statusExpanded[seq] != true) statusExpanded[seq] = true
     }
+    // Each run's key in the list, kept as lines arrive (runKeys): each key, with the newest line its run has.
+    val keptKeys = remember(id) { mutableMapOf<String, Long>() }
+    val runKey = remember(plan) {
+        val runs = plan.status.toSortedMap().values.map { it.members }
+        val keys = runKeys(runs, keptKeys)
+        keptKeys.clear()
+        runs.zip(keys).forEach { (members, key) -> keptKeys[key] = members.last() }
+        runs.zip(keys).associate { (members, key) -> members.first() to key }
+    }
     // The history's items, in the list's order: what it draws, and where each is.
-    val history = remember(lines, cardsAfter, plan) { historyItems(lines, plan, cardsAfter) }
+    val history = remember(lines, cardsAfter, plan, runKey) { historyItems(lines, plan, cardsAfter) { runKey.getValue(it.run) } }
+    // Where the list and what folding keeps of each run's item are drawn, for the reading position saved.
+    val runPlaces = remember(id) { RunPlaces() }
+    val density = LocalDensity.current
+    val listTop = 8.dp
+    val listBottom = 12.dp
     // What the person writes, kept when they leave and come back.
     val draft = model.unsent[id].orEmpty()
     // Why the last message could not go (too long, say): the draft stays.
     var unsent by remember { mutableStateOf<String?>(null) }
     // The reading position, saved as the list's own is (its first visible
     // item and offset), but as a restored screen draws the history: with
-    // every run folded, since which are open is not saved.
+    // every run folded, since which are open is not saved, and what of an
+    // open run folding keeps where it was on the screen.
     val list = rememberSaveable(
         saver = listSaver<LazyListState, Int>(
             save = { state ->
@@ -1908,7 +2071,8 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 val (restored, from) = if (openRuns.isEmpty()) index to offset else {
                     val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
                     val folded = historyItems(lines, historyPlan(lines, emptySet(), cardAfter), cardsAfter)
-                    restoredPlace(index, offset, key, history, folded, lines)
+                    val (marks, height) = with(density) { runPlaces.marks(key, listTop.toPx(), listBottom.toPx()) }
+                    restoredPlace(index, offset, key, history, folded, lines, marks, height)
                 }
                 listOf(restored, from)
             },
@@ -2022,10 +2186,10 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         // anchored at its last message when the keyboard opens or a message
         // arrives. What arrives fades in while the rest slides up.
         LazyColumn(
-            Modifier.weight(1f),
+            Modifier.weight(1f).onPlaced { runPlaces.list = it },
             state = list,
             reverseLayout = true,
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = listTop, bottom = listBottom),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         ) {
             model.said[conversation.host]?.let { item(key = "said") { Arriving { SystemLine("The bridge said: $it") } } }
@@ -2068,27 +2232,41 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 // that grows, and its control stays the same node.
                 item(key = entry.key) {
                     if (statusItem != null) {
+                        // Where what folding keeps of it is drawn, read when the screen is saved (RunPlaces).
+                        val marks = remember { mutableMapOf<RunMark, LayoutCoordinates>() }
+                        DisposableEffect(entry.key) {
+                            runPlaces.runs[entry.key] = marks
+                            onDispose { if (runPlaces.runs[entry.key] === marks) runPlaces.runs.remove(entry.key) }
+                        }
+                        fun marked(mark: RunMark) = Modifier.onPlaced { marks[mark] = it }
+                        val last = statusItem.members.last()
                         Arriving {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 entry.parts.forEachIndexed { n, part ->
                                     when (part) {
                                         is RunPart.Notices -> Column {
-                                            if (n == 0 && statusItem.control) TextLink("${statusItem.count} runtime updates") {
-                                                // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
-                                                // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
-                                                if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusItem.members.forEach { statusExpanded[it] = true }
+                                            if (n == 0 && statusItem.control) Box(marked(RunMark.Control)) {
+                                                TextLink("${statusItem.count} runtime updates") {
+                                                    // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
+                                                    // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
+                                                    if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusItem.members.forEach { statusExpanded[it] = true }
+                                                }
                                             }
-                                            part.lines.forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                            part.lines.forEach { notice ->
+                                                Box(if (notice.seq == last) marked(RunMark.Last) else Modifier) { StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                            }
                                         }
-                                        is RunPart.Day -> DaySeparator(Times.day(lines[part.line].time))
-                                        is RunPart.Steps -> {
+                                        is RunPart.Day -> Box(marked(RunMark.Part(part))) { DaySeparator(Times.day(lines[part.line].time)) }
+                                        is RunPart.Steps -> Box(marked(RunMark.Part(part))) {
                                             val stepped = lines[part.line]
                                             ToolSteps(stepped.steps, live = false, expanded = opened[stepped.seq] == true) {
                                                 opened[stepped.seq] = opened[stepped.seq] != true
                                             }
                                         }
-                                        is RunPart.Usage -> lines[part.line].usage?.let { used -> UsageNote(usageLine(used)) }
-                                        is RunPart.Card -> TaskCard(part.task, model.agentLabel(part.task.assigneeAddress), now) { model.taskDetails.show(part.task.key) }
+                                        is RunPart.Usage -> lines[part.line].usage?.let { used -> Box(marked(RunMark.Part(part))) { UsageNote(usageLine(used)) } }
+                                        is RunPart.Card -> Box(marked(RunMark.Part(part))) {
+                                            TaskCard(part.task, model.agentLabel(part.task.assigneeAddress), now) { model.taskDetails.show(part.task.key) }
+                                        }
                                     }
                                 }
                             }

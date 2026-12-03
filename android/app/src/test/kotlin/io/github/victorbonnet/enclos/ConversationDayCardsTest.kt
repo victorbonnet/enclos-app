@@ -644,6 +644,159 @@ class ConversationDayCardsTest {
     }
 
     /**
+     * A screen restored while reading inside an open run, away from its
+     * edge: Wednesday's separator and a live task card placed on Wednesday in
+     * view, twelve more of Wednesday's notices below them, the run's last
+     * notice (Thursday's) and the reply below the screen. Folded, Wednesday
+     * still shows the card, under its separator: the card stays where it
+     * was, Wednesday's separator above it, rather than the run's folded item
+     * keeping the open item's offset, far below, and the screen showing
+     * what is older.
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_restored_screen_read_inside_an_open_run_keeps_a_card_that_survives_folding_in_place() {
+        val entries = long + listOf(
+            Entry(15, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(16, "agent", "status", "synthetic notice B", at(5, 9)),
+        ) + (17L..28L).map { n -> Entry(n, "agent", "status", "synthetic notice %02d".format(n), at(5, 10, n.toInt())) } + listOf(
+            Entry(29, "agent", "status", "synthetic notice Z", at(6, 9)),
+            Entry(30, "agent", "reply", "Synthetic reply", at(6, 10)),
+        )
+        val model = prepare(entries, home = true, before = { task(it, "t_live", "Synthetic live task", "running", at(5, 9, 30)) })
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { EnclosTheme(dark = false) { ConversationScreen(model, id) {} } }
+        compose.waitForIdle()
+        compose.onNodeWithText("15 runtime updates").performClick()
+        compose.waitForIdle()
+        // Up to Wednesday's separator, in the run's one item: the card under it, Wednesday's later notices below.
+        compose.onNodeWithText("wed 5 mar").performScrollTo()
+        compose.waitForIdle()
+        val card = "task card: Synthetic live task"
+        val before = reading()
+        assertTrue(before.toString(), "date: wed 5 mar" in before && card in before && "status: synthetic notice 17" in before)
+        // The run's edge below the screen: its item is the list's first visible.
+        assertTrue(before.toString(), before.none { it == "status: synthetic notice Z" || it == "reply: Synthetic reply" || it.startsWith("message: ") })
+        val top = topOf(card)
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        // The card where it was, under Wednesday's separator, once; Tuesday's and Wednesday's notices folded away.
+        assertTrue(reading().toString(), card in reading())
+        assertEquals(top, topOf(card), 1f)
+        val after = reading()
+        assertEquals(after.toString(), listOf("date: wed 5 mar", card), after.dropWhile { it != "date: wed 5 mar" }.take(2))
+        assertEquals(after.toString(), 1, after.count { it == "date: wed 5 mar" })
+        assertTrue(after.toString(), after.none { it == "date: tue 4 mar" || it == "status: synthetic notice A" || it == "status: synthetic notice B" || it == "status: synthetic notice 17" })
+        // At the newest, the run folded; Thursday's separator above it, under the card.
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        assertEquals(listOf("fold: 15 runtime updates", "status: synthetic notice Z", "reply: Synthetic reply"), reading().takeLast(3))
+        list.performScrollToKey("day-run-15")
+        compose.waitForIdle()
+        assertEquals(listOf(card, "date: thu 6 mar"), reading().takeLast(2))
+    }
+
+    /**
+     * A screen restored at the separator above an open run (Tuesday's, the
+     * run's first day), the list's first visible item. Tuesday still shows a
+     * live task card folded, and the run's last notice is Thursday's: folded,
+     * Thursday's separator heads the run. The reading stays at Tuesday's
+     * separator, where it was, not at Thursday's, though both are the
+     * separator heading the run, open and folded.
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_restored_screen_at_the_separator_of_an_open_run_keeps_its_day() {
+        val entries = long + listOf(
+            Entry(15, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(16, "agent", "status", "synthetic notice B", at(5, 9)),
+            Entry(17, "agent", "status", "synthetic notice C", at(6, 9)),
+            Entry(18, "agent", "reply", "Synthetic reply", at(6, 10)),
+        )
+        val model = prepare(entries, home = true, before = { task(it, "t_live", "Synthetic live task", "running", at(4, 9, 30)) })
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { EnclosTheme(dark = false) { ConversationScreen(model, id) {} } }
+        compose.waitForIdle()
+        compose.onNodeWithText("3 runtime updates").performClick()
+        compose.waitForIdle()
+        // Open, in the run's one item (placed: Tuesday's separator, above it, opening pushed off the screen).
+        assertEquals(
+            listOf(
+                "fold: 3 runtime updates", "status: synthetic notice A", "task card: Synthetic live task",
+                "date: wed 5 mar", "status: synthetic notice B", "date: thu 6 mar", "status: synthetic notice C", "reply: Synthetic reply",
+            ),
+            tokens(drawn(placedOnly = true).second).dropWhile { it != "fold: 3 runtime updates" },
+        )
+        // Tuesday's separator, above the open run's item, the first visible: at the bottom of the reading.
+        compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToKey("day-run-15")
+        compose.waitForIdle()
+        val before = reading()
+        assertEquals(before.toString(), "date: tue 4 mar", before.last())
+        assertTrue(before.toString(), before.none { it.startsWith("status: ") || it.startsWith("fold: ") || it.startsWith("task card: ") })
+        val top = topOf("date: tue 4 mar")
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        // Tuesday's separator where it was, what is older above it as it was; not Thursday's.
+        assertEquals(before, reading())
+        assertEquals(top, topOf("date: tue 4 mar"), 1f)
+        assertTrue(reading().toString(), "date: thu 6 mar" !in reading())
+    }
+
+    /**
+     * Reading the newer part of a long open run in a short window (Tuesday's
+     * ten notices, then Wednesday's twenty, the run at the newest), scrolled
+     * up by a drag, its last notice below the screen. A reply a sync brings
+     * between Tuesday's and Wednesday's splits the run, both parts open: the
+     * notices being read stay where they were, not the list's reading moved
+     * to the older part (Tuesday's).
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_reply_splitting_an_open_run_keeps_the_newer_part_being_read_in_place() {
+        val entries = listOf(Entry(1, "person", "message", "Synthetic hello", at(3, 10))) +
+            (10L..19L).map { n -> Entry(n, "agent", "status", "synthetic notice %02d".format(n), at(4, 9, n.toInt())) } +
+            (31L..50L).map { n -> Entry(n, "agent", "status", "synthetic notice %02d".format(n), at(5, 9, n.toInt())) }
+        val model = prepare(entries).also(::render)
+        compose.onNodeWithText("30 runtime updates").performClick()
+        compose.waitForIdle()
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        // A drag, as the person scrolls up to read.
+        list.performTouchInput { swipeDown(startY = centerY - 80f, endY = centerY + 80f) }
+        compose.waitForIdle()
+        val before = reading()
+        // Wednesday's notices only, the run's last below the screen.
+        assertTrue(before.toString(), before.isNotEmpty() && before.all { it.startsWith("status: synthetic notice ") && it.substringAfterLast(' ').toInt() in 31..49 })
+        val read = before.last()
+        val top = topOf(read)
+
+        arrives(model, Entry(30, "agent", "reply", "Synthetic gap reply", at(5, 8)))
+        compose.waitForIdle()
+        assertEquals((listOf(1L) + (10L..19L) + 30L + (31L..50L)).toList(), model.lines[id].orEmpty().map { it.seq })
+        assertEquals(before, reading())
+        assertEquals(top, topOf(read), 1f)
+        // Both parts open, each with its control, the reply between them under Wednesday's separator.
+        list.performScrollToKey(30L)
+        compose.waitForIdle()
+        val placed = tokens(drawn(placedOnly = true).second)
+        assertEquals(
+            placed.toString(),
+            listOf("status: synthetic notice 18", "status: synthetic notice 19", "date: wed 5 mar", "reply: Synthetic gap reply", "fold: 20 runtime updates"),
+            placed.dropWhile { it != "status: synthetic notice 18" }.take(5),
+        )
+        compose.onNodeWithText("10 runtime updates").performScrollTo()
+        compose.waitForIdle()
+        val older = reading()
+        assertEquals(
+            older.toString(),
+            listOf("fold: 10 runtime updates", "status: synthetic notice 10", "status: synthetic notice 11"),
+            older.dropWhile { it != "fold: 10 runtime updates" }.take(3),
+        )
+    }
+
+    /**
      * Two messages an hour apart around midnight UTC: one day in Paris, two
      * in UTC. A change of the phone's zone moves the separators at the next
      * composition (here, the agent starting to type), as the label itself does.

@@ -286,7 +286,7 @@ class HistoryPlanTest {
         val folded = items(readingLines)
         // Two items below the history (a bridge's notice, the working bubble, say).
         val below = 2
-        fun place(key: Any?, offset: Int = 17) = restoredPlace(below + open.indexOfFirst { it.key == key }.coerceAtLeast(0), offset, key, open, folded, readingLines)
+        fun place(key: Any?, offset: Int = 17) = restoredPlace(below + open.indexOfFirst { it.key == key }.coerceAtLeast(0), offset, key, open, folded, readingLines, date = day)
         // Message 3, older than the run: the same message, at the same offset.
         assertEquals(below + 5 to 17, place(3L))
         assertEquals(3L, folded[place(3L).first - below].key)
@@ -308,6 +308,9 @@ class HistoryPlanTest {
      * and offset, two items further from the newest; the run's item keeps its
      * offset, folding from its edge below, so the folded run's last line is
      * where the open run's was, and day 3's separator and card above it.
+     * The separator above the open run heads day 2, which, folded, shows
+     * nothing: its place goes to the run's topmost item folded, day 3's
+     * separator, not to day 4's, though that one has the same key.
      */
     @Test fun a_restored_place_around_a_run_with_a_dated_card_in_it_keeps_what_is_older_and_the_runs_edge() {
         val task = AgentTask("synthetic-host", "t_synthetic", "Synthetic task", "box/agent", null, "synthetic-conversation", TaskState.Running, at(3, 12), null)
@@ -323,9 +326,10 @@ class HistoryPlanTest {
         )
         assertEquals(listOf<Any>(9L, "run-6", "day-run-6", taskKey, "day-7", 5L), folded.map { it.key }.take(6))
         val below = 2
-        fun place(key: Any) = restoredPlace(below + open.indexOfFirst { it.key == key }, 17, key, open, folded, readingLines)
+        fun place(key: Any) = restoredPlace(below + open.indexOfFirst { it.key == key }, 17, key, open, folded, readingLines, date = day)
         assertEquals(below + 1 to 17, place("run-6"))
-        assertEquals(below + 2 to 17, place("day-run-6"))
+        assertEquals(below + 4 to 17, place("day-run-6"))
+        assertEquals("day-7", folded[place("day-run-6").first - below].key)
         assertEquals(below + 5 to 17, place(5L))
         assertEquals(below to 17, place(9L))
     }
@@ -350,11 +354,109 @@ class HistoryPlanTest {
         assertEquals(listOf<Any>("run-2", "day-run-2", 1L, "day-1"), open.map { it.key })
         assertEquals(listOf<Any>("run-2", taskKey, "day-2", 1L, "day-1"), folded.map { it.key })
         val below = 1
-        fun place(key: Any) = restoredPlace(below + open.indexOfFirst { it.key == key }, 17, key, open, folded, lines)
+        fun place(key: Any) = restoredPlace(below + open.indexOfFirst { it.key == key }, 17, key, open, folded, lines, date = day)
         // Day 2's separator, open, heads the run; folded, the one above the card: the same place.
         assertEquals(below + 2 to 17, place("day-run-2"))
         assertEquals(below + 3 to 17, place(1L))
         assertEquals(below to 17, place("run-2"))
+    }
+
+    /**
+     * The separator above an open run heads its first day, and that day,
+     * folded, still shows a card placed on it after the run's first line;
+     * the run's last line is on another day. Open and folded, the separator
+     * heading the run has the same key (`day-run-6`), but not the same day:
+     * the reading at it goes to its day's separator folded, day 2's.
+     */
+    @Test fun a_restored_place_at_an_open_runs_separator_keeps_its_day_not_the_separator_with_its_key() {
+        val task = AgentTask("synthetic-host", "t_synthetic", "Synthetic task", "box/agent", null, "synthetic-conversation", TaskState.Running, at(2, 12), null)
+        val cards = mapOf(5 to listOf(task))
+        val card: (Int) -> Long? = { cards[it]?.firstOrNull()?.placed }
+        val open = historyItems(readingLines, plan(readingLines, expanded = setOf(6L, 7L, 8L), cardAfter = card), cards)
+        val folded = historyItems(readingLines, plan(readingLines, cardAfter = card), cards)
+        val taskKey = folded.single { it is HistoryItem.Card }.key
+        assertEquals(listOf<Any>(9L, "run-6", "day-run-6", 5L), open.map { it.key }.take(4))
+        assertEquals(listOf<Any>(9L, "run-6", "day-run-6", taskKey, "day-6", 5L), folded.map { it.key }.take(6))
+        // Open, day-run-6 is day 2's; folded, day 4's.
+        assertEquals(day(at(2, 0)), day(readingLines[open.single { it.key == "day-run-6" }.line].time))
+        assertEquals(day(at(4, 0)), day(readingLines[folded.single { it.key == "day-run-6" }.line].time))
+        val below = 1
+        val place = restoredPlace(below + 2, 17, "day-run-6", open, folded, readingLines, date = day)
+        assertEquals(below + 4 to 17, place)
+        assertEquals("day-6", folded[place.first - below].key)
+    }
+
+    /**
+     * An open run's item, the first visible, restored (as in the test
+     * above's fixture, the card on day 3 instead): the lowest of what
+     * folding keeps of it on the screen stays where it was; with none on the
+     * screen, the nearest comes to its edge. Each mark's edges in pixels down
+     * from the bottom of the list's content, the content 500 high.
+     */
+    @Test fun a_restored_place_in_an_open_runs_item_keeps_the_lowest_of_what_folding_keeps_on_the_screen() {
+        val task = AgentTask("synthetic-host", "t_synthetic", "Synthetic task", "box/agent", null, "synthetic-conversation", TaskState.Running, at(3, 12), null)
+        val cards = mapOf(6 to listOf(task))
+        val card: (Int) -> Long? = { cards[it]?.firstOrNull()?.placed }
+        val open = historyItems(readingLines, plan(readingLines, expanded = setOf(6L, 7L, 8L), cardAfter = card), cards)
+        val folded = historyItems(readingLines, plan(readingLines, cardAfter = card), cards)
+        val taskKey = folded.single { it is HistoryItem.Card }.key
+        assertEquals(listOf<Any>(9L, "run-6", "day-run-6", taskKey, "day-7", 5L), folded.map { it.key }.take(6))
+        val below = 1
+        fun place(offset: Int, vararg marks: MarkPlace) =
+            restoredPlace(below + 1, offset, "run-6", open, folded, readingLines, marks.toList(), 500f, date = day)
+        fun mark(part: RunPart, top: Float, bottom: Float) = MarkPlace(RunMark.Part(part), top, bottom)
+        val control = RunMark.Control
+        val last = RunMark.Last
+        // Day 3's separator and the card on the screen, day 4's and the last line below it: the card, the lower, stays.
+        assertEquals(
+            below + 3 to -90,
+            place(150, MarkPlace(control, -900f, -880f), mark(RunPart.Day(6), -480f, -460f), mark(RunPart.Card(6, task), -190f, -90f),
+                mark(RunPart.Day(7), 40f, 60f), MarkPlace(last, 110f, 150f)),
+        )
+        // Day 4's separator on the screen too, the lowest: it stays, heading the run folded.
+        assertEquals(
+            below + 2 to -20,
+            place(150, mark(RunPart.Card(6, task), -190f, -90f), mark(RunPart.Day(7), -40f, -20f), MarkPlace(last, 110f, 150f)),
+        )
+        // The last line on the screen: the run folds from its edge below, at its offset (as before #122).
+        assertEquals(below + 1 to 150, place(150, mark(RunPart.Card(6, task), -300f, -200f), MarkPlace(last, -10f, 150f)))
+        // The control alone: it stays, its last line under it folded.
+        assertEquals(below + 1 to -420, place(1040, MarkPlace(control, -480f, -460f), mark(RunPart.Day(6), 100f, 120f), MarkPlace(last, 1000f, 1040f)))
+        // None on the screen (the reading among its lines alone): the nearest, the card above, comes to the top.
+        assertEquals(
+            below + 3 to -400,
+            place(640, MarkPlace(control, -900f, -880f), mark(RunPart.Card(6, task), -620f, -520f), mark(RunPart.Day(7), 300f, 320f), MarkPlace(last, 600f, 640f)),
+        )
+        // Day 2's separator heads nothing folded: not kept. No mark: the run's item, at its offset.
+        assertEquals(below + 1 to 640, place(640, mark(RunPart.Day(5), -300f, -280f)))
+        assertEquals(below + 1 to 640, place(640))
+    }
+
+    /**
+     * The keys runs keep as lines arrive: a run's key stays with the run
+     * that holds the newest line it had, so a line joining it, or an older
+     * one coming back, keeps it; split, its newer part keeps it, and the
+     * older part gets a key of its own.
+     */
+    @Test fun a_run_keeps_its_key_as_lines_join_it_and_its_newer_part_keeps_it_when_split() {
+        // New runs: keyed by their first line, as a restored screen keys them.
+        assertEquals(listOf("run-10", "run-20"), runKeys(listOf(listOf(10L, 11L), listOf(20L)), emptyMap()))
+        val first = mapOf("run-10" to 14L)
+        // A line joins it, or an older one comes back: the same key.
+        assertEquals(listOf("run-10"), runKeys(listOf(listOf(10L, 11L, 13L, 14L, 15L)), first))
+        assertEquals(listOf("run-10"), runKeys(listOf(listOf(9L, 10L, 11L, 13L, 14L)), first))
+        // Split by a reply at 12: the newer part keeps it, the older is keyed by its first and last.
+        assertEquals(listOf("run-10-11", "run-10"), runKeys(listOf(listOf(10L, 11L), listOf(13L, 14L)), first))
+        // Split again (a reply at 10.5 in the older part): its newer part keeps its key; every key differs.
+        val second = mapOf("run-10-11" to 11L, "run-10" to 14L)
+        assertEquals(listOf("run-10-10", "run-10-11", "run-10"), runKeys(listOf(listOf(10L), listOf(11L), listOf(13L, 14L)), second))
+        // Two runs joined (the line between them gone): the newer's key.
+        assertEquals(listOf("run-10"), runKeys(listOf(listOf(10L, 11L, 13L, 14L)), mapOf("run-10-11" to 11L, "run-10" to 14L)))
+        // A key never given twice: a new run whose keys are both taken gets a count; a key whose line is gone is not kept.
+        assertEquals(
+            listOf("run-5-5-2", "run-5", "run-5-5"),
+            runKeys(listOf(listOf(5L), listOf(6L), listOf(7L)), mapOf("run-5" to 6L, "run-5-5" to 7L, "run-1" to 1L)),
+        )
     }
 
     @Test fun a_run_expanded_by_another_key_stays_folded() {
