@@ -455,7 +455,11 @@ private enum class PolicyPage { Alone, Pinned, Single, Notice, Fallback }
 /** The measuring copies' slots. */
 private enum class PolicyMeasure { Bar, Details, Decisions, Notice }
 
-/** A copy measured and never placed: without semantics, so nothing reads, focuses or taps it. */
+/**
+ * A copy measured and never placed, so nothing draws, focuses or taps it, its semantics cleared, so the merged tree
+ * accessibility services read holds none of it. The unmerged tree still holds its nodes, test tags and actions
+ * included: a test reading that tree selects only placed nodes.
+ */
 @Composable
 private fun Unseen(content: @Composable () -> Unit) {
     Box(Modifier.clearAndSetSemantics { }) { content() }

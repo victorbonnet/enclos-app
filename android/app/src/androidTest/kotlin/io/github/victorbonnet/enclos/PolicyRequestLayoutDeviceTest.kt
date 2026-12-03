@@ -54,6 +54,11 @@ import kotlin.math.abs
  *   status bar at rest and, scrolled to the end of its range (zero when it fits), its last line whole in the part of
  *   its scroll viewport visible between the bars.
  *
+ * The layout also composes copies of its top bar, details, decisions and notice, only to measure them, never placed.
+ * The unmerged semantics tree this test reads holds those copies too. So every selector reads only what is placed
+ * ([nodes]), and each case first checks the copies apart from the page ([checkCopies]): they are there, none is
+ * placed, none reaches a screen reader, and the page's own Back, top bar and controls are counted without them.
+ *
  * Cases with [Case.answers] set must show that page, checked before any other, so the fallback cannot stand in for
  * a page that must answer: a decided request always answers its outcome; a short
  * window at 200% font must show the notice (with its top bar or in the fallback, as the device's bars and fonts
@@ -71,12 +76,32 @@ class PolicyRequestLayoutDeviceTest {
     private fun roots(view: View): List<RootForTest> = (if (view is RootForTest) listOf(view) else emptyList()) +
         if (view is ViewGroup) (0 until view.childCount).flatMap { roots(view.getChildAt(it)) } else emptyList()
 
-    private fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::nodes)
+    /**
+     * Every node under [node] in its tree, placed or not. The unmerged tree also holds what the layout composes only
+     * to measure ([PolicyRequestLayout]'s copies of its top bar, details, decisions and notice): never placed, and
+     * under a node clearing their semantics. Only [checkCopies] reads them.
+     */
+    private fun everything(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.flatMap(::everything)
+
+    /** Whether [node] is on the page: attached and placed. A node not placed is not drawn and takes no tap. */
+    private fun placed(node: SemanticsNode) = node.layoutInfo.isAttached && node.layoutInfo.isPlaced
+
+    /**
+     * [node] and what it displays: its placed descendants, a subtree not placed left out whole. Every selector of
+     * this test reads these alone, so a measuring copy never stands in for the page's own top bar, text or control.
+     */
+    private fun nodes(node: SemanticsNode): List<SemanticsNode> = listOf(node) + node.children.filter(::placed).flatMap(::nodes)
 
     private fun own(node: SemanticsNode): String = node.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }
         ?: node.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString(" ").orEmpty()
 
     private fun texts(node: SemanticsNode): String = nodes(node).joinToString(" ") { own(it) }
+
+    /** What [node] says or does for a screen reader: a text, a description, a click, a heading, a live region. */
+    private fun says(node: SemanticsNode) = with(node.config) {
+        contains(SemanticsProperties.Text) || contains(SemanticsProperties.ContentDescription) || contains(SemanticsActions.OnClick) ||
+            contains(SemanticsProperties.Heading) || contains(SemanticsProperties.LiveRegion)
+    }
 
     private fun SemanticsNode.whole(): Rect = Rect(positionInRoot, Size(size.width.toFloat(), size.height.toFloat()))
 
@@ -102,17 +127,22 @@ class PolicyRequestLayoutDeviceTest {
         val name get() = case.name
     }
 
-    private fun <T> read(screen: Screen, block: (List<SemanticsNode>) -> T): T {
+    /** [block] on the window's Compose root, laid out, on the main thread. */
+    private fun <T> onRoot(screen: Screen, block: (RootForTest) -> T): T {
         var result: Result<T>? = null
         runner.runOnMainSync {
             result = runCatching {
                 val root = roots(screen.activity.window.decorView).single()
                 root.measureAndLayoutForTest()
-                block(nodes(root.semanticsOwner.unmergedRootSemanticsNode))
+                block(root)
             }
         }
         return result!!.getOrThrow()
     }
+
+    /** [block] on the page's displayed nodes ([nodes]) in the unmerged tree. */
+    private fun <T> read(screen: Screen, block: (List<SemanticsNode>) -> T): T =
+        onRoot(screen) { block(nodes(it.semanticsOwner.unmergedRootSemanticsNode)) }
 
     private fun List<SemanticsNode>.tagged(tag: String) = single { it.config.getOrNull(SemanticsProperties.TestTag) == tag }
 
@@ -175,9 +205,65 @@ class PolicyRequestLayoutDeviceTest {
         return screen!!
     }
 
+    private fun SemanticsNode.tag() = config.getOrNull(SemanticsProperties.TestTag)
+
+    /**
+     * The layout's measuring copies apart from the page ([PolicyRequestLayout]); the unmerged tree holds both. The
+     * copies are there on every page with decisions, the shortest window's fallback included: the top bar with its
+     * Back, and the decisions with each of the case's controls. So the selectors' filter ([nodes]) has something to
+     * tell apart. None of the copies is placed. Each copy that says or does anything lies under a node clearing its
+     * semantics. None reaches the merged tree a screen reader reads: no node there that is not placed says or does
+     * anything. The page itself holds one Back, one top bar or none (the fallback), and each of the case's controls
+     * once when it answers, never when it shows the notice.
+     */
+    private fun checkCopies(screen: Screen) {
+        class Census(val copies: List<String>, val unshielded: List<String>, val heard: List<String>, val bars: Int, val backs: Int,
+            val answering: Boolean, val shown: List<String>)
+        val census = onRoot(screen) { root ->
+            val unmerged = root.semanticsOwner.unmergedRootSemanticsNode
+            val hidden = everything(unmerged).drop(1).filterNot(::placed)
+            val page = nodes(unmerged)
+            // A copy's words: its own and its descendants', none of them placed.
+            fun said(n: SemanticsNode) = everything(n).joinToString(" ") { own(it) }.trim()
+            fun describe(n: SemanticsNode) = "'${said(n).take(40)}' (tag ${n.tag()})"
+            Census(
+                copies = hidden.mapNotNull { n ->
+                    when {
+                        n.tag() == PolicyRequestTags.TOP_BAR -> "top bar"
+                        n.config.contains(SemanticsActions.OnClick) -> said(n)
+                        else -> null
+                    }
+                },
+                unshielded = hidden.filter(::says).filterNot { n -> generateSequence(n) { it.parent }.any { it.config.isClearingSemantics } }.map(::describe),
+                heard = everything(root.semanticsOwner.rootSemanticsNode).filter { !placed(it) && says(it) }.map(::describe),
+                bars = page.count { it.tag() == PolicyRequestTags.TOP_BAR },
+                backs = page.count { it.config.contains(SemanticsActions.OnClick) && texts(it).trim() == "Back" },
+                answering = page.any { it.tag() == PolicyRequestTags.DECISIONS },
+                shown = page.filter { it.config.contains(SemanticsActions.OnClick) }.map { texts(it).trim() },
+            )
+        }
+        Log.i("PolicyRequestLayout", "${screen.name}: copies ${census.copies}, shown ${census.shown}, bars=${census.bars}")
+        // Measured on every page with decisions: without them, the filter would have nothing to tell apart.
+        assertTrue("${screen.name}: no measuring copy of the top bar: ${census.copies}", "top bar" in census.copies)
+        assertTrue("${screen.name}: no measuring copy of Back: ${census.copies}", "Back" in census.copies)
+        for (label in screen.case.controls.keys) {
+            assertTrue("${screen.name}: no measuring copy of '$label': ${census.copies}", label in census.copies)
+        }
+        assertEquals("${screen.name}: measuring copies that say or do something without a node clearing their semantics", emptyList<String>(), census.unshielded)
+        assertEquals("${screen.name}: nodes not placed that a screen reader reads (merged tree)", emptyList<String>(), census.heard)
+        // The page's own: what a tap reaches and a screen reader reads.
+        assertEquals("${screen.name}: the page's Back controls", 1, census.backs)
+        assertTrue("${screen.name}: the page draws ${census.bars} top bars", census.bars <= 1)
+        for (label in screen.case.controls.keys) {
+            assertEquals("${screen.name}: how often the page shows '$label' (answers=${census.answering})",
+                if (census.answering) 1 else 0, census.shown.count { it == label })
+        }
+    }
+
     private fun check(screen: Screen) {
         val case = screen.case
         val dp = { v: Float -> v * screen.density }
+        checkCopies(screen)
         // The shortest window's fallback has no top bar: Back sits beside the notice.
         val barred = read(screen) { it.hasTag(PolicyRequestTags.TOP_BAR) }
         val answering = read(screen) { it.hasTag(PolicyRequestTags.DECISIONS) }
