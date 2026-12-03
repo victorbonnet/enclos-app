@@ -647,6 +647,58 @@ class HistoryPlanTest {
         assertEquals(again1.size, again1.toSet().size)
     }
 
+    /** The keys as the screen gives them, the separators above a line of no run with the runs' ([runKeysOf] given [lines]). */
+    private fun keysWithLines(lines: List<Line>, kept: RunKeys?) =
+        runKeysOf(historyPlan(lines, emptySet(), { null }, day), kept?.kept ?: KeysKept(), day, lines)
+
+    /** The keys of what the list draws, newest first, with [keys], a line's separator as the screen keys it. */
+    private fun itemsWithLines(lines: List<Line>, keys: RunKeys) =
+        historyItems(
+            lines, historyPlan(lines, emptySet(), { null }, day), emptyMap(),
+            key = { keys.runs.getValue(it.run) }, day = { keys.days.getValue(it.run) }, lineDay = { keys.lines.getValue(it.seq) },
+        ).map { it.key }
+
+    /**
+     * Tuesday's notice 10, then Wednesday's 12, 13 and 14, folded: it shows
+     * 14 under Wednesday's separator, `day-run-10`. One sync brings a reply
+     * of Wednesday (11) before all of Wednesday's notices and Thursday's
+     * notice 15 after them: Tuesday's notice is a run of its own, under
+     * Tuesday's separator; Wednesday's now heads the reply, a line of no run;
+     * Wednesday's notices fold with Thursday's under Thursday's separator.
+     * Wednesday's keeps its key, above the reply, rather than leaving it to
+     * Thursday's, though that run holds the lines it headed; the next
+     * composition keeps every key. Back the other way: a separator above a
+     * reply (Wednesday's 12, `day-12`) that a notice of that day (11) brings
+     * a run before keeps its key above that run, Tuesday's notice 10 joining
+     * it folded away, rather than the run's separator key, Tuesday's.
+     */
+    @Test fun a_separator_keeps_its_key_on_its_day_when_what_it_heads_changes_between_a_run_and_a_line() {
+        val lines = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(12, at(3, 9)), status(13, at(3, 11)), status(14, at(3, 12)))
+        val folded = keysWithLines(lines, null)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), itemsWithLines(lines, folded))
+        val filled = lines.take(2) + reply(11, at(3, 8)) + lines.drop(2) + status(15, at(4, 9))
+        val split = keysWithLines(filled, folded)
+        assertEquals(mapOf(1L to "day-1", 11L to "day-run-10"), split.lines)
+        assertEquals(mapOf(10L to "day-run-10-10", 12L to "day-run-10-2"), split.days)
+        val after = itemsWithLines(filled, split)
+        assertEquals(listOf<Any>("run-10", "day-run-10-2", 11L, "day-run-10", "run-10-10", "day-run-10-10", 1L, "day-1"), after)
+        assertEquals(after.size, after.toSet().size)
+        // The next composition, nothing changed: the same keys.
+        val again = keysWithLines(filled, split)
+        assertEquals(split.lines, again.lines)
+        assertEquals(split.days, again.days)
+
+        // Back: Wednesday's separator above the reply, then a notice of Wednesday before it, joining Tuesday's run.
+        val replied = listOf(person(1, at(1, 10)), status(10, at(2, 9)), reply(12, at(3, 9)), status(13, at(4, 9)))
+        val first = keysWithLines(replied, null)
+        assertEquals(listOf<Any>("run-13", "day-run-13", 12L, "day-12", "run-10", "day-run-10", 1L, "day-1"), itemsWithLines(replied, first))
+        val joined = replied.take(2) + status(11, at(3, 8)) + replied.drop(2)
+        val run = keysWithLines(joined, first)
+        assertEquals(mapOf(1L to "day-1"), run.lines)
+        assertEquals(mapOf(10L to "day-12", 13L to "day-run-13"), run.days)
+        assertEquals(listOf<Any>("run-13", "day-run-13", 12L, "run-10", "day-12", 1L, "day-1"), itemsWithLines(joined, run))
+    }
+
     /**
      * One day's run (Tuesday's 10, 11, 13 and 14) split by a reply (12),
      * open and folded: the separator heads the older part, the newer has

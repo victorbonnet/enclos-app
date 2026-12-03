@@ -1746,7 +1746,9 @@ internal sealed interface RunPart {
  * line's steps and separator, below it, its last line's usage and cards.
  * [key]: each run's key in the list ([StatusItem.key], or as the screen
  * keeps them, [runKeys]); [day], the key of the separator above it, when
- * it has one (`day-` and its key, or as the screen keeps them, [dayKeys]).
+ * it has one (`day-` and its key, or as the screen keeps them, [dayKeys]);
+ * [lineDay], the key of the separator above a line of no run (`day-` and
+ * its seq, or as the screen keeps them, [runKeysOf]).
  */
 internal fun historyItems(
     lines: List<Line>,
@@ -1754,6 +1756,7 @@ internal fun historyItems(
     cardsAfter: Map<Int, List<AgentTask>>,
     key: (StatusItem) -> Any = { it.key },
     day: (StatusItem) -> Any = { "day-${key(it)}" },
+    lineDay: (Line) -> Any = { "day-${it.seq}" },
 ): List<HistoryItem> = buildList {
     // Newest lowest, as the list is drawn bottom-up.
     fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { add(HistoryItem.Card(index, it)) }
@@ -1791,7 +1794,7 @@ internal fun historyItems(
         val first = lines[start]
         if (first.steps.isNotEmpty()) add(HistoryItem.Steps(start, first.seq))
         // Keyed as the item it heads, so a line arriving in that item keeps it (a run split under it too: dayKeys).
-        if (start in plan.separators) add(HistoryItem.Day(start, status?.let(day) ?: "day-${first.seq}"))
+        if (start in plan.separators) add(HistoryItem.Day(start, status?.let(day) ?: lineDay(first)))
         i = start - 1
     }
     cardsAt(-1)
@@ -1847,14 +1850,21 @@ internal fun runKeys(runs: List<List<Long>>, before: Map<String, Long>): List<St
  * and so it is when the same sync brings an older line into that part too,
  * or its first line is gone; when it splits a folded run over two days, the
  * part whose shown line is that day's, older or newer. A key whose date no
- * run of its lines shows (no date known, a line joining the run moving its
- * separator to a later day, a change of time zone) goes, as its lines do,
- * to the run holding the first of them still in a run, one with a separator
- * before one without. A run holding such lines of two (runs joined) keeps
- * the key whose separator shows its day, the one whose line is oldest when
- * both do or neither, the separator above the others. A new one is `day-`
- * and its run's key, or that with a count when taken. Returns each run's,
- * in [runs]' order.
+ * run of its lines shows, while one of its lines is still of that date
+ * ([on], a line's date by its seq, null when unknown or gone), goes to the
+ * separator that shows that date, whatever it heads now: the day being
+ * read keeps its separator when what heads it changes, a sync bringing a
+ * line of that day before its run, say, which then moves to a later day
+ * ([runKeysOf] gives the separators above a line of no run their keys
+ * here too, each as a run of that line, keyed by its seq). Any other key
+ * whose date no run of its lines shows (no date known, a line joining the
+ * run moving its separator to a later day, a change of time zone) goes, as
+ * its lines do, to the run holding the first of them still in a run, one
+ * with a separator before one without. A run holding such lines of two
+ * (runs joined) keeps the key whose separator shows its day, the one whose
+ * line is oldest when both do or neither, the separator above the others.
+ * A new one is `day-` and its run's key, or that with a count when taken.
+ * Returns each run's, in [runs]' order.
  */
 internal fun dayKeys(
     runs: List<List<Long>>,
@@ -1863,6 +1873,7 @@ internal fun dayKeys(
     separated: List<Boolean> = runs.map { true },
     dates: List<java.time.LocalDate?> = runs.map { null },
     shown: Map<String, java.time.LocalDate> = emptyMap(),
+    on: (Long) -> java.time.LocalDate? = { null },
 ): List<String> {
     val run = HashMap<Long, Int>()
     runs.forEachIndexed { r, members -> members.forEach { run[it] = r } }
@@ -1881,8 +1892,16 @@ internal fun dayKeys(
             }
         }
     }
-    // To the run whose separator shows the date the key's did, then to runs with a separator, then to any.
+    // To the run whose separator shows the date the key's did, then to the (oldest) separator showing that
+    // date when one of the key's lines is still of it, then to runs with a separator, then to any.
     give { key, r -> separated[r] && shown[key]?.let { it == dates[r] } == true }
+    for ((key, lines) in before.entries.sortedBy { (_, lines) -> lines.minOrNull() ?: Long.MAX_VALUE }) {
+        val day = shown[key]
+        if (key in taken || day == null || lines.none { on(it) == day }) continue
+        val r = runs.indices.firstOrNull { days[it] == null && separated[it] && dates[it] == day } ?: continue
+        days[r] = key
+        taken += key
+    }
     give { _, r -> separated[r] }
     give { _, _ -> true }
     return runs.indices.map { r ->
@@ -1911,17 +1930,32 @@ internal data class KeysKept(
 
 /**
  * Each run's key in the list ([runKeys]) and its separator's ([dayKeys]),
- * by the run's first line's seq ([StatusItem.run]); [kept], what the next
- * keys are given from.
+ * by the run's first line's seq ([StatusItem.run]); [lines], the key of the
+ * separator above a line of no run (a bubble, a task line), by its seq;
+ * [kept], what the next keys are given from.
  */
-internal data class RunKeys(val runs: Map<Long, String>, val days: Map<Long, String>, val kept: KeysKept)
+internal data class RunKeys(
+    val runs: Map<Long, String>,
+    val days: Map<Long, String>,
+    val kept: KeysKept,
+    val lines: Map<Long, String> = emptyMap(),
+)
 
 /**
  * The keys of [plan]'s runs and their separators, given from [kept], those
  * of the last composition applied ([RunKeys.kept]); [date], the phone's
- * calendar date of a time, as [historyPlan] dates the separators.
+ * calendar date of a time, as [historyPlan] dates the separators. Given
+ * [lines], the plan's, the separators above a line of no run are given
+ * their keys with the runs' ([dayKeys]), so a separator keeps its key when
+ * what it heads changes from a run to such a line, or back; without them,
+ * only the runs' are.
  */
-internal fun runKeysOf(plan: HistoryPlan, kept: KeysKept, date: (Long) -> java.time.LocalDate = Times::localDate): RunKeys {
+internal fun runKeysOf(
+    plan: HistoryPlan,
+    kept: KeysKept,
+    date: (Long) -> java.time.LocalDate = Times::localDate,
+    lines: List<Line> = emptyList(),
+): RunKeys {
     val items = plan.status.toSortedMap().entries.map { it.key to it.value }
     val runs = items.map { it.second.members }
     // The line each separator heads, as historyItems places it: the run's first open, its last folded (the one it shows).
@@ -1932,16 +1966,37 @@ internal fun runKeysOf(plan: HistoryPlan, kept: KeysKept, date: (Long) -> java.t
         if (!separated[r]) null else (if (item.open) item.notices.firstOrNull() else item.notices.lastOrNull())?.let { date(it.time) }
     }
     val keys = runKeys(runs, kept.runs)
-    val days = dayKeys(runs, keys, kept.days, separated, dates, kept.dates)
     val headed = items.map { (_, item) -> if (item.open) item.members else listOf(item.members.last()) + item.members.dropLast(1) }
+    // The separators above a line of no run, each as a run of that line, its seq the base of a new key ("day-" and it).
+    val own = plan.separators.filter { i -> lines.getOrNull(i)?.let { drawnAs(it) != Drawn.Status } == true }.sorted()
+    val seqs = own.map { lines[it].seq }
+    // The runs (0 until runs.size) and those lines (after), in the history's order: their separators' keys given together.
+    val order = (heads.mapIndexed { r, at -> at to r } + own.mapIndexed { l, at -> at to runs.size + l }).sortedBy { it.first }.map { it.second }
+    fun <T> both(run: List<T>, line: List<T>) = order.map { if (it < runs.size) run[it] else line[it - runs.size] }
+    val dated = lines.associate { it.seq to date(it.time) }
+    val given = dayKeys(
+        both(runs, seqs.map(::listOf)),
+        both(keys, seqs.map { "$it" }),
+        kept.days,
+        both(separated, own.map { true }),
+        both(dates, own.map { date(lines[it].time) }),
+        kept.dates,
+        dated::get,
+    )
+    // Each separator's key and what the next are given from, by run, then by line.
+    val byUnit = order.indices.associateBy { order[it] }.mapValues { (_, u) -> given[u] }
+    val days = runs.indices.map { byUnit.getValue(it) }
+    val lineDays = own.indices.map { byUnit.getValue(runs.size + it) }
     return RunKeys(
         runs.indices.associate { runs[it].first() to keys[it] },
         runs.indices.associate { runs[it].first() to days[it] },
         KeysKept(
             runs.indices.associate { keys[it] to runs[it].last() },
-            runs.indices.associate { days[it] to headed[it] },
-            runs.indices.mapNotNull { r -> dates[r]?.let { days[r] to it } }.toMap(),
+            runs.indices.associate { days[it] to headed[it] } + seqs.indices.associate { lineDays[it] to listOf(seqs[it]) },
+            runs.indices.mapNotNull { r -> dates[r]?.let { days[r] to it } }.toMap() +
+                own.indices.associate { lineDays[it] to date(lines[own[it]].time) },
         ),
+        seqs.indices.associate { seqs[it] to lineDays[it] },
     )
 }
 
@@ -1956,12 +2011,19 @@ private class KeptKeys {
  * applied, and kept only once this one is: one Compose drops, never
  * applied, leaves them as they were. [zone], the phone's time zone, which
  * dates the separators ([runKeysOf]): a change of it, the plan the same,
- * gives them again, with the dates they show now.
+ * gives them again, with the dates they show now. [lines], the plan's:
+ * the separators above a line of no run are given their keys with the
+ * runs' ([runKeysOf]).
  */
 @Composable
-internal fun rememberRunKeys(id: String, plan: HistoryPlan, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): RunKeys {
+internal fun rememberRunKeys(
+    id: String,
+    plan: HistoryPlan,
+    zone: java.time.ZoneId = java.time.ZoneId.systemDefault(),
+    lines: List<Line> = emptyList(),
+): RunKeys {
     val last = remember(id) { KeptKeys() }
-    val keys = remember(last, plan, zone) { runKeysOf(plan, last.kept) }
+    val keys = remember(last, plan, zone, lines) { runKeysOf(plan, last.kept, lines = lines) }
     SideEffect { last.kept = keys.kept }
     return keys
 }
@@ -2218,10 +2280,16 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         for (item in plan.status.values) if (item.open) for (seq in item.members) if (statusExpanded[seq] != true) statusExpanded[seq] = true
     }
     // Each run's key in the list, and its separator's, kept as lines arrive (runKeys, dayKeys).
-    val runKey = rememberRunKeys(id, plan, zone)
+    val runKey = rememberRunKeys(id, plan, zone, lines)
     // The history's items, in the list's order: what it draws, and where each is.
     val history = remember(lines, cardsAfter, plan, runKey) {
-        historyItems(lines, plan, cardsAfter, key = { runKey.runs.getValue(it.run) }, day = { runKey.days.getValue(it.run) })
+        historyItems(
+            lines, plan, cardsAfter,
+            key = { runKey.runs.getValue(it.run) },
+            day = { runKey.days.getValue(it.run) },
+            // A status line folded away with steps or usage of its own heads its separator, keyed by its seq as before.
+            lineDay = { runKey.lines[it.seq] ?: "day-${it.seq}" },
+        )
     }
     // Where the list and what folding keeps of each run's item are drawn, for the reading position saved.
     val runPlaces = remember(id) { RunPlaces() }

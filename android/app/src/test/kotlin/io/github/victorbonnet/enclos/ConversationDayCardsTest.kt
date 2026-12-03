@@ -1127,6 +1127,75 @@ class ConversationDayCardsTest {
     }
 
     /**
+     * Tuesday's notice, then Wednesday's three, folded: it shows Wednesday's
+     * last under Wednesday's separator; Tuesday shows nothing. Reading at
+     * that separator, the list's first visible item, Monday's messages above
+     * it, one sync brings a reply of Wednesday before every one of
+     * Wednesday's notices and a notice of Thursday after them: Tuesday's
+     * notice is a run of its own, shown under Tuesday's separator;
+     * Wednesday's separator now heads the reply, an ordinary row, no run's;
+     * Wednesday's notices fold with Thursday's under Thursday's separator.
+     * Wednesday's is the separator being read: it keeps its node and stays
+     * where it was, to the pixel, Tuesday's notice now just above it, rather
+     * than the list's reading moving to Thursday's separator, the one above
+     * the run whose lines it headed.
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_reply_before_the_days_notices_and_a_later_day_in_one_sync_keep_the_separator_being_read_on_its_day() {
+        val entries = long + listOf(
+            Entry(20, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(22, "agent", "status", "synthetic notice B", at(5, 9)),
+            Entry(23, "agent", "status", "synthetic notice C", at(5, 11)),
+            Entry(24, "agent", "status", "synthetic notice D", at(5, 12)),
+        )
+        val model = prepare(entries).also(::render)
+        // Folded at the newest: Wednesday's separator above its last notice; Tuesday shows nothing.
+        assertEquals(listOf("date: wed 5 mar", "fold: 4 runtime updates", "status: synthetic notice D"), reading().takeLast(3))
+        assertTrue(order().toString(), "date: tue 4 mar" !in order())
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        list.performScrollToKey("day-run-20")
+        compose.waitForIdle()
+        // Wednesday's separator at the bottom of the reading, the folded run below the screen.
+        val before = reading()
+        assertEquals(before.toString(), "date: wed 5 mar", before.last())
+        assertTrue(before.toString(), before.none { it.startsWith("status: ") || it.startsWith("fold: ") || it.startsWith("date: tue") || it.startsWith("date: thu") })
+        val top = topOf("date: wed 5 mar")
+        val node = compose.onNodeWithText("wed 5 mar").fetchSemanticsNode().id
+
+        // One sync: both lines received before the next frame, composed together.
+        arrives(model, Entry(21, "agent", "reply", "Synthetic gap reply", at(5, 8)))
+        arrives(model, Entry(25, "agent", "status", "synthetic notice E", at(6, 9)))
+        compose.waitForIdle()
+        assertEquals((1L..14L) + (20L..25L), model.lines[id].orEmpty().map { it.seq })
+        // Wednesday's separator where it was, the same node, still the bottom of the reading; Tuesday's notice now just above it.
+        val after = reading()
+        assertEquals(after.toString(), listOf("date: tue 4 mar", "status: synthetic notice A", "date: wed 5 mar"), after.takeLast(3))
+        assertEquals(top, topOf("date: wed 5 mar"), 1f)
+        assertEquals(node, compose.onNodeWithText("wed 5 mar").fetchSemanticsNode().id)
+        // Nothing below Wednesday's separator read: not the reply it heads now, not Thursday's.
+        assertTrue(after.toString(), after.none { it == "reply: Synthetic gap reply" || it.startsWith("fold: ") || it.startsWith("date: thu") })
+        // Each day's separator once.
+        assertEquals(order().toString(), 1, order().count { it == "date: tue 4 mar" })
+        assertEquals(order().toString(), 1, order().count { it == "date: wed 5 mar" })
+        // The reply at the bottom: Wednesday's separator above it, Tuesday's notice under its separator above that.
+        list.performScrollToKey(21L)
+        compose.waitForIdle()
+        val older = tokens(drawn(placedOnly = true).second)
+        assertEquals(
+            older.toString(),
+            listOf("date: tue 4 mar", "status: synthetic notice A", "date: wed 5 mar", "reply: Synthetic gap reply"),
+            older.dropWhile { it != "date: tue 4 mar" }.take(4),
+        )
+        // At the newest, Wednesday's notices and Thursday's folded under Thursday's separator, its last notice at the bottom.
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        assertEquals(reading().toString(), listOf("date: thu 6 mar", "fold: 4 runtime updates", "status: synthetic notice E"), reading().takeLast(3))
+        assertEquals(order().toString(), 1, order().count { it == "date: thu 6 mar" })
+        assertEquals(order().toString(), listOf("reply: Synthetic gap reply", "date: thu 6 mar"), order().dropWhile { !it.startsWith("reply: Synthetic gap") }.take(2))
+    }
+
+    /**
      * Two messages an hour apart around midnight UTC: one day in Paris, two
      * in UTC. A change of the phone's zone moves the separators at the next
      * composition (here, the agent starting to type), as the label itself does.
