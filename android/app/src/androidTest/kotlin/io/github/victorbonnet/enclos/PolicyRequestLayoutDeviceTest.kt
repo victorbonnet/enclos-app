@@ -51,9 +51,11 @@ import kotlin.math.abs
  *   heading, and Back is the only thing to tap. Under the glass top bar when the room between the bars holds the
  *   notice; else the shortest window's fallback: no top bar, Back beside the notice between the status and
  *   navigation bars, whole, 48 dp and taking a real tap, and the notice scrolling on its own, its start under the
- *   status bar at rest and its last line above the navigation bar scrolled to its end.
+ *   status bar at rest and, scrolled to the end of its range (zero when it fits), its last line whole in the part of
+ *   its scroll viewport visible between the bars.
  *
- * Cases with [Case.answers] set must show that page: a decided request always answers its outcome; a short
+ * Cases with [Case.answers] set must show that page, checked before any other, so the fallback cannot stand in for
+ * a page that must answer: a decided request always answers its outcome; a short
  * window at 200% font must show the notice (with its top bar or in the fallback, as the device's bars and fonts
  * give); cases with [Case.scrolls] set must show their outcome in one scroll; the short pending request at 100%
  * must answer with its controls in a
@@ -181,6 +183,8 @@ class PolicyRequestLayoutDeviceTest {
         val answering = read(screen) { it.hasTag(PolicyRequestTags.DECISIONS) }
         shot(screen, if (answering) "answers" else if (barred) "notice" else "fallback")
         val window = "%.0f × %.0f dp".format(screen.root.width / screen.density, screen.root.height / screen.density)
+        // Before either branch: a case that must answer cannot pass on the fallback's notice.
+        case.answers?.let { assertEquals("${screen.name}: whether the page answers, in this $window window", it, answering) }
         if (!barred) {
             Log.i("PolicyRequestLayout", "${screen.name}: fallback, answers=$answering navTop=${screen.navTop} sdk=${Build.VERSION.SDK_INT} frost=$CanFrost")
             // Only the notice drops the top bar: a page that answers (decisions or an outcome) keeps it.
@@ -191,7 +195,6 @@ class PolicyRequestLayoutDeviceTest {
         val top = read(screen) { it.tagged(PolicyRequestTags.TOP_BAR).whole() }
         val glassEnd = top.bottom + if (CanFrost) 0f else dp(Glass.fade.value)
         Log.i("PolicyRequestLayout", "${screen.name}: answers=$answering top=${top.bottom} navTop=${screen.navTop} sdk=${Build.VERSION.SDK_INT} frost=$CanFrost")
-        case.answers?.let { assertEquals("${screen.name}: whether the page answers, in this $window window", it, answering) }
         assertTrue("${screen.name}: the top bar ${top.show()} is under the status bar (to ${screen.statusBottom})", top.top >= screen.statusBottom - 0.5f)
 
         // ---- Back: in its bar, 48 dp, and a tap reaches it alone.
@@ -254,18 +257,20 @@ class PolicyRequestLayoutDeviceTest {
         return notice
     }
 
-    /** The bottom of [node]'s last laid-out text line, in the root's coordinates. */
-    private fun lastLineBottom(node: SemanticsNode): Float {
+    /** The top and bottom of [node]'s last laid-out text line, in the root's coordinates. */
+    private fun lastLine(node: SemanticsNode): Pair<Float, Float> {
         val layout = node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
             ?.let { get -> mutableListOf<TextLayoutResult>().also { get(it) }.firstOrNull() }
             ?: throw AssertionError("'${own(node).take(40)}' has no text layout")
-        return node.whole().top + layout.getLineBottom(layout.lineCount - 1)
+        val top = node.whole().top
+        return top + layout.getLineTop(layout.lineCount - 1) to top + layout.getLineBottom(layout.lineCount - 1)
     }
 
     /**
      * The shortest window's fallback, with no top bar: nothing but Back to tap; Back whole between the status and
      * navigation bars, 48 dp, and a real tap reaches it alone; the notice beside it, starting under the status bar at
-     * rest, and scrolled to its end, its last line above the navigation bar, Back still whole where it was.
+     * rest, and scrolled to its end (the end of its own scroll range, which is zero when the whole notice fits), its
+     * last line whole in the part of its scroll viewport visible between the bars, Back still whole where it was.
      */
     private fun checkFallback(screen: Screen) {
         val dp = { v: Float -> v * screen.density }
@@ -279,17 +284,34 @@ class PolicyRequestLayoutDeviceTest {
         tapExpecting(screen, "Back", back, "Back")
 
         // To the notice's end, as a person scrolls to read on: its own scroll, not the page's.
-        read(screen) { all ->
+        val scroller = read(screen) { all ->
             val text = all.tagged(PolicyRequestTags.NOTICE)
             val scroller = generateSequence(text.parent) { it.parent }.firstOrNull { it.config.contains(SemanticsActions.ScrollBy) }
                 ?: throw AssertionError("${screen.name}: the notice does not scroll")
+            assertTrue("${screen.name}: the notice's scroll has no vertical range", scroller.config.contains(SemanticsProperties.VerticalScrollAxisRange))
             scroller.config[SemanticsActions.ScrollBy].action!!(0f, 1_000_000f)
+            scroller.id
         }
         settle()
         shot(screen, "fallback-scrolled")
-        val (last, after) = read(screen) { all -> lastLineBottom(all.tagged(PolicyRequestTags.NOTICE)) to all.control("Back").whole() }
-        assertTrue("${screen.name}, scrolled: the notice's last line (to $last) is not above the navigation bar (${screen.navTop})", last <= screen.navTop + 0.5f)
-        assertEquals("${screen.name}, scrolled: Back ${after.show()} moved from ${back.show()}", back.top, after.top, 0.5f)
+
+        class Scrolled(val value: Float, val max: Float, val viewport: Rect, val line: Pair<Float, Float>, val back: Rect)
+        val scrolled = read(screen) { all ->
+            val node = all.single { it.id == scroller }
+            val range = node.config[SemanticsProperties.VerticalScrollAxisRange]
+            // The viewport as drawn: the scroll's own bounds, clipped by its ancestors.
+            Scrolled(range.value(), range.maxValue(), node.boundsInRoot, lastLine(all.tagged(PolicyRequestTags.NOTICE)), all.control("Back").whole())
+        }
+        // A zero range is allowed: the whole notice already fits its viewport.
+        assertTrue("${screen.name}, scrolled: the notice's scroll range is negative (${scrolled.max})", scrolled.max >= 0f)
+        assertEquals("${screen.name}, scrolled: the notice did not scroll to its end (${scrolled.value} of ${scrolled.max})", scrolled.max, scrolled.value, 1f)
+        // What can be seen of the viewport: its part between the status and navigation bars.
+        val seenTop = maxOf(scrolled.viewport.top, screen.statusBottom)
+        val seenBottom = minOf(scrolled.viewport.bottom, screen.navTop)
+        val (lineTop, lineBottom) = scrolled.line
+        assertTrue("${screen.name}, scrolled: the notice's last line ($lineTop..$lineBottom) is not whole in its visible scroll viewport " +
+            "($seenTop..$seenBottom, viewport ${scrolled.viewport.show()}, $band)", lineTop >= seenTop - 0.5f && lineBottom <= seenBottom + 0.5f)
+        assertEquals("${screen.name}, scrolled: Back ${scrolled.back.show()} moved from ${back.show()}", back.top, scrolled.back.top, 0.5f)
     }
 
     /** The page's navigation an outcome of the probe offers: Back, and Open conversation when the request is long (a known conversation). */
