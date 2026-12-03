@@ -557,7 +557,7 @@ class HistoryPlanTest {
      * folding a part, and a line joining it, keep every key.
      */
     @Test fun a_folded_run_split_over_two_days_keeps_its_separator_key_above_the_line_it_showed() {
-        fun keysOf(lines: List<Line>, expanded: Set<Long>, kept: RunKeys?) = runKeysOf(plan(lines, expanded), kept?.kept ?: (emptyMap<String, Long>() to emptyMap()))
+        fun keysOf(lines: List<Line>, expanded: Set<Long>, kept: RunKeys?) = runKeysOf(plan(lines, expanded), kept?.kept ?: KeysKept(), day)
         fun items(lines: List<Line>, expanded: Set<Long>, keys: RunKeys) =
             historyItems(lines, plan(lines, expanded), emptyMap(), key = { keys.runs.getValue(it.run) }, day = { keys.days.getValue(it.run) }).map { it.key }
         // Tuesday's 10 and 11, Wednesday's 13 and 14; then Tuesday's older notice 9 and reply 12 in one sync.
@@ -593,6 +593,117 @@ class HistoryPlanTest {
         assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), items(lines, all, open))
         val openSplit = keysOf(filled, all, open)
         assertEquals(listOf<Any>("run-10", "day-run-10-2", 12L, "run-9", "day-run-10", 1L, "day-1"), items(filled, all, openSplit))
+    }
+
+    /** The keys as the screen gives them ([runKeysOf]), each composition given the last one's, days as [date] dates them. */
+    private fun keysOf(lines: List<Line>, expanded: Set<Long>, kept: RunKeys?, date: (Long) -> LocalDate = day) =
+        runKeysOf(historyPlan(lines, expanded, { null }, date), kept?.kept ?: KeysKept(), date)
+
+    /** The keys of what the list draws, newest first, with [keys]. */
+    private fun items(lines: List<Line>, expanded: Set<Long>, keys: RunKeys, date: (Long) -> LocalDate = day) =
+        historyItems(lines, historyPlan(lines, expanded, { null }, date), emptyMap(), key = { keys.runs.getValue(it.run) }, day = { keys.days.getValue(it.run) }).map { it.key }
+
+    /**
+     * Tuesday's notice 10, then Wednesday's 11, 13 and 14, folded: it shows
+     * 14 under Wednesday's separator, `day-run-10`. One sync brings a reply
+     * of Wednesday (12) inside the run and Thursday's notice 15 after it: the
+     * older part shows 11 under Wednesday's separator, the newer 15 under
+     * Thursday's. Wednesday's keeps its key, though the line it showed is the
+     * newer part's and the run's key goes there too ([runKeys]); Thursday's
+     * gets one of its own. Opening the older part (its separator then heads
+     * Tuesday's 10) and folding it back keep every key. The reply gone, the
+     * parts join, folded under Thursday's separator, which keeps its key;
+     * the reply back, it stays above Thursday's, and Wednesday's gets one.
+     */
+    @Test fun a_folded_run_split_with_a_later_day_keeps_its_separator_key_on_the_day_it_showed() {
+        val lines = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(3, 9)), status(13, at(3, 11)), status(14, at(3, 12)))
+        val filled = lines.take(3) + reply(12, at(3, 10)) + lines.drop(3) + status(15, at(4, 9))
+        val folded = keysOf(lines, emptySet(), null)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), items(lines, emptySet(), folded))
+        assertEquals(mapOf("day-run-10" to LocalDate.ofEpochDay(3)), folded.kept.dates)
+
+        val split = keysOf(filled, emptySet(), folded)
+        assertEquals(mapOf(10L to "run-10-11", 13L to "run-10"), split.runs)
+        assertEquals(mapOf(10L to "day-run-10", 13L to "day-run-10-2"), split.days)
+        assertEquals(listOf<Any>("run-10", "day-run-10-2", 12L, "run-10-11", "day-run-10", 1L, "day-1"), items(filled, emptySet(), split))
+        assertEquals(mapOf("day-run-10" to LocalDate.ofEpochDay(3), "day-run-10-2" to LocalDate.ofEpochDay(4)), split.kept.dates)
+
+        // Opening the older part, then folding it back: the same keys.
+        val opened = keysOf(filled, setOf(10L, 11L), split)
+        assertEquals(split.days, opened.days)
+        assertEquals(split.runs, opened.runs)
+        val refolded = keysOf(filled, emptySet(), opened)
+        assertEquals(split.days, refolded.days)
+        assertEquals(split.runs, refolded.runs)
+
+        // Joined (the reply gone): one run folded under Thursday's separator, keyed as Thursday's was.
+        val joinedLines = filled.filter { it.seq != 12L }
+        val joined = keysOf(joinedLines, emptySet(), refolded)
+        assertEquals(listOf<Any>("run-10", "day-run-10-2", 1L, "day-1"), items(joinedLines, emptySet(), joined))
+        // Split again: Thursday's separator keeps it, Wednesday's a new key, never one given twice.
+        val again = keysOf(filled, emptySet(), joined)
+        val again1 = items(filled, emptySet(), again)
+        assertEquals(listOf<Any>("run-10", "day-run-10-2", 12L, "run-10-11", "day-run-10-11", 1L, "day-1"), again1)
+        assertEquals(again1.size, again1.toSet().size)
+    }
+
+    /**
+     * One day's run (Tuesday's 10, 11, 13 and 14) split by a reply (12),
+     * open and folded: the separator heads the older part, the newer has
+     * none. The reply gone, the parts join, under the same separator, with
+     * the same key; the reply back, it heads the older part again, keyed as
+     * at first, the newer under none.
+     */
+    @Test fun a_run_of_one_day_split_joined_and_split_again_keeps_its_separator_key_above_the_older_part() {
+        val split = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(2, 10)), reply(12, at(2, 11)), status(13, at(2, 12)), status(14, at(2, 13)))
+        val joinedLines = split.filter { it.seq != 12L }
+        for (expanded in listOf(emptySet(), setOf(10L, 11L, 13L, 14L))) {
+            val first = keysOf(split, expanded, null)
+            assertEquals(expanded.toString(), listOf<Any>("run-13", 12L, "run-10", "day-run-10", 1L, "day-1"), items(split, expanded, first))
+            val joined = keysOf(joinedLines, expanded, first)
+            assertEquals(expanded.toString(), listOf<Any>("run-13", "day-run-10", 1L, "day-1"), items(joinedLines, expanded, joined))
+            val again = keysOf(split, expanded, joined)
+            assertEquals(expanded.toString(), listOf<Any>("run-13", 12L, "run-10", "day-run-10", 1L, "day-1"), items(split, expanded, again))
+        }
+    }
+
+    /**
+     * Days are the phone's dates in its zone. Tuesday's notice 10, then 11,
+     * 13 and 14 around midnight UTC, folded, then a reply (12) inside and a
+     * notice (15) the next morning: in UTC, 13 and 14 are Wednesday's, so
+     * the run showed 14 under Wednesday's separator, and after the split the
+     * newer part, showing 15 on Wednesday too, keeps its key. Three hours
+     * behind UTC, 11 to 14 are all Tuesday's: the older part, showing 11 on
+     * Tuesday, keeps it. A change of zone alone keeps every key; one with the
+     * split in the same composition gives the key to the separator showing
+     * the date it showed.
+     */
+    @Test fun a_separator_key_follows_the_date_it_shows_in_the_phones_zone() {
+        fun zoned(hours: Int): (Long) -> LocalDate = { java.time.Instant.ofEpochSecond(it).atOffset(ZoneOffset.ofHours(hours)).toLocalDate() }
+        val utc = zoned(0)
+        val behind = zoned(-3)
+        val lines = listOf(person(1, at(1, 10)), status(10, at(2, 12)), status(11, at(2, 23)), status(13, at(3, 0)), status(14, at(3, 1)))
+        val filled = lines.take(3) + reply(12, at(2, 23) + 1_800) + lines.drop(3) + status(15, at(3, 10))
+
+        // In UTC: the newer part, its separator Wednesday's, keeps day-run-10.
+        val inUtc = keysOf(lines, emptySet(), null, utc)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), items(lines, emptySet(), inUtc, utc))
+        assertEquals(mapOf(10L to "day-run-10-11", 13L to "day-run-10"), keysOf(filled, emptySet(), inUtc, utc).days)
+
+        // Three hours behind: the older part, its separator Tuesday's, keeps it.
+        val inBehind = keysOf(lines, emptySet(), null, behind)
+        assertEquals(mapOf("day-run-10" to LocalDate.ofEpochDay(2)), inBehind.kept.dates)
+        val splitBehind = keysOf(filled, emptySet(), inBehind, behind)
+        assertEquals(mapOf(10L to "day-run-10", 13L to "day-run-10-2"), splitBehind.days)
+        assertEquals(listOf<Any>("run-10", "day-run-10-2", 12L, "run-10-11", "day-run-10", 1L, "day-1"), items(filled, emptySet(), splitBehind, behind))
+
+        // The zone changed alone: the same keys, the dates now shown kept; then the split as in that zone.
+        val moved = keysOf(lines, emptySet(), inUtc, behind)
+        assertEquals(inUtc.days, moved.days)
+        assertEquals(inBehind.kept.dates, moved.kept.dates)
+        assertEquals(splitBehind.days, keysOf(filled, emptySet(), moved, behind).days)
+        // The zone changed with the split: the key to the separator showing Wednesday, the date it showed.
+        assertEquals(mapOf(10L to "day-run-10-11", 13L to "day-run-10"), keysOf(filled, emptySet(), inUtc, behind).days)
     }
 
     @Test fun a_run_expanded_by_another_key_stays_folded() {
