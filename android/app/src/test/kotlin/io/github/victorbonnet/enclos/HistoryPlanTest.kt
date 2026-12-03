@@ -545,6 +545,56 @@ class HistoryPlanTest {
         )
     }
 
+    /**
+     * The keys as the screen gives them, composition after composition
+     * ([runKeysOf]). A folded run over two days shows its last line, under
+     * its last day's separator: when one sync brings an older notice and a
+     * reply of its first day, it splits in two folded parts, and that
+     * separator keeps its key above the line it showed, the newer part's,
+     * not the older part's, which now has its first day's separator. Folded
+     * over one day, the separator, now above the older part, keeps it; open,
+     * it heads the run's first line, so the older part keeps it. Opening and
+     * folding a part, and a line joining it, keep every key.
+     */
+    @Test fun a_folded_run_split_over_two_days_keeps_its_separator_key_above_the_line_it_showed() {
+        fun keysOf(lines: List<Line>, expanded: Set<Long>, kept: RunKeys?) = runKeysOf(plan(lines, expanded), kept?.kept ?: (emptyMap<String, Long>() to emptyMap()))
+        fun items(lines: List<Line>, expanded: Set<Long>, keys: RunKeys) =
+            historyItems(lines, plan(lines, expanded), emptyMap(), key = { keys.runs.getValue(it.run) }, day = { keys.days.getValue(it.run) }).map { it.key }
+        // Tuesday's 10 and 11, Wednesday's 13 and 14; then Tuesday's older notice 9 and reply 12 in one sync.
+        val lines = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(2, 10)), status(13, at(3, 9)), status(14, at(3, 10)))
+        val filled = lines.take(1) + status(9, at(2, 8)) + lines.subList(1, 3) + reply(12, at(2, 11)) + lines.drop(3)
+
+        // Folded: Wednesday's separator above 14 is day-run-10; after the sync, still above 14, Tuesday's above 11 a new key.
+        val folded = keysOf(lines, emptySet(), null)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), items(lines, emptySet(), folded))
+        val split = keysOf(filled, emptySet(), folded)
+        assertEquals(mapOf(9L to "day-run-9", 13L to "day-run-10"), split.days)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 12L, "run-9", "day-run-9", 1L, "day-1"), items(filled, emptySet(), split))
+        // Opening the newer part, folding it back, then a line of Wednesday joining it: the same keys.
+        val opened = keysOf(filled, setOf(13L, 14L), split)
+        assertEquals(split.days, opened.days)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 12L, "run-9", "day-run-9", 1L, "day-1"), items(filled, setOf(13L, 14L), opened))
+        val refolded = keysOf(filled, emptySet(), opened)
+        assertEquals(split.days, refolded.days)
+        val joined = filled + status(15, at(3, 11))
+        assertEquals(mapOf(9L to "day-run-9", 13L to "day-run-10"), keysOf(joined, emptySet(), refolded).days)
+
+        // Folded over one day (Tuesday's four): the separator, now above the older part, keeps it; the newer part has none.
+        val tuesday = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(2, 10)), status(13, at(2, 12)), status(14, at(2, 13)))
+        val tuesdayFilled = tuesday.take(1) + status(9, at(2, 8)) + tuesday.subList(1, 3) + reply(12, at(2, 11)) + tuesday.drop(3)
+        val oneDay = keysOf(tuesday, emptySet(), null)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), items(tuesday, emptySet(), oneDay))
+        val oneDaySplit = keysOf(tuesdayFilled, emptySet(), oneDay)
+        assertEquals(listOf<Any>("run-10", 12L, "run-9", "day-run-10", 1L, "day-1"), items(tuesdayFilled, emptySet(), oneDaySplit))
+
+        // Open over two days: Tuesday's separator heads the run's first line, so the older part keeps it; Wednesday's gets one.
+        val all = setOf(9L, 10L, 11L, 13L, 14L)
+        val open = keysOf(lines, all, null)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), items(lines, all, open))
+        val openSplit = keysOf(filled, all, open)
+        assertEquals(listOf<Any>("run-10", "day-run-10-2", 12L, "run-9", "day-run-10", 1L, "day-1"), items(filled, all, openSplit))
+    }
+
     @Test fun a_run_expanded_by_another_key_stays_folded() {
         val lines = listOf(status(1, at(1, 9)), status(2, at(2, 9)), person(3, at(2, 10)), status(4, at(3, 9)), status(5, at(3, 10)))
         val plan = plan(lines, expanded = setOf(5L))
