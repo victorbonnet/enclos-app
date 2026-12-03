@@ -76,6 +76,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
@@ -85,11 +86,9 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -1589,29 +1588,30 @@ internal fun drawnAs(line: Line): Drawn = when {
 }
 
 /**
- * The status lines one line's item draws: [notices], in order, of a run of
- * status lines ([statusRuns]) whose lines are [members] (by seq), [open]
- * when expanded. [first] when it is the run's first item (folded, its only
- * one), which has the run's fold control when the run has more than one line.
+ * The status lines a run of them ([statusRuns]) draws in its one item, at its
+ * last line: [notices], in order, of the run whose lines are [members] (by
+ * seq), [open] when expanded. Folded, its last line; open, all of them, in
+ * the same item, as before #122: the run grows and shrinks in place in the
+ * list, which keeps what is below it where it was (the list is anchored at
+ * the newest), and its control stays the same node.
  */
-internal data class StatusItem(val notices: List<Line>, val members: List<Long>, val first: Boolean, val open: Boolean) {
-    /**
-     * The run, by its first line's seq: what a line arriving after it leaves
-     * as it is, so the run stays open, and its control's item the same node.
-     */
+internal data class StatusItem(val notices: List<Line>, val members: List<Long>, val open: Boolean) {
+    /** The run, by its first line's seq: what a line arriving after it leaves as it is, so the run stays open. */
     val run: Long get() = members.first()
     val count: Int get() = members.size
-    val control: Boolean get() = first && count > 1
+    val control: Boolean get() = count > 1
 
-    /** Its key in the list: the run's for its first item, else its own first line's, both kept as lines arrive. */
-    val key: String get() = if (first) "run-$run" else "status-${notices.first().seq}"
+    /** Its key in the list, the run's, folded or open, kept as lines arrive. */
+    val key: String get() = "run-$run"
 }
 
 /**
  * How a conversation's history is drawn, by the index of each line in it:
- * [status], the status lines each item draws (a status line missing from it
- * draws nothing of its own: folded away, or drawn in a later line's item);
- * [separators], the lines whose place starts with their day's separator.
+ * [status], the status lines each run's item draws, at the run's last line
+ * (a status line missing from it is folded away, or drawn in its open run's
+ * item); [separators], the lines that start their day: the separator is
+ * above the first of what the line shows (inside its open run's item when
+ * the line is one of that run's, but its first).
  */
 internal data class HistoryPlan(val status: Map<Int, StatusItem>, val separators: Set<Int>)
 
@@ -1620,12 +1620,14 @@ internal data class HistoryPlan(val status: Map<Int, StatusItem>, val separators
  *
  * A run of status lines ([statusRuns]) folded shows its last line under the
  * count; one open, any of its lines' seqs in [expanded] (the screen puts all
- * of them there, so a line arriving in the run, or before it, leaves it open,
- * and one that splits it in two leaves both open), shows every line, the control above
- * the first, in items of the same day with nothing else of the history in
- * between: a day, steps above a line, its usage or a task card after it
- * ([cardAfter], the time the first of them was placed, null for none) each
- * start a new one. The run stays one fold, with one count and one control.
+ * of them there, and each line that joins it while open, so a line arriving
+ * in the run, or before it, leaves it open, and one that splits it in two
+ * leaves both open), shows every line, the control above the first, in one
+ * item, with what the list draws between its lines when it is folded (a
+ * day's separator, steps above a line, its usage or a task card after it,
+ * [cardAfter] the time the first of them was placed, null for none) in that
+ * item too, in the same order ([historyItems]). The run stays one fold, with
+ * one count and one control.
  *
  * A day has a separator only when something of that day is shown: a bubble,
  * a task line, a status line drawn, a line's steps or usage, or the task
@@ -1647,42 +1649,28 @@ internal fun historyPlan(
     val index = lines.withIndex().associate { (i, line) -> line.seq to i }
     val dates = lines.map { date(it.time) }
     val status = mutableMapOf<Int, StatusItem>()
-    // A status line drawn in a later line's item: by its index, that line's.
-    val drawnIn = mutableMapOf<Int, Int>()
+    // The lines of open runs: each drawn, in its run's item.
+    val open = mutableSetOf<Int>()
     for ((key, run) in statusRuns(lines)) {
         val end = index.getValue(key)
-        val start = end - run.size + 1
         val members = run.map { it.seq }
-        if (members.none { it in expanded }) {
-            status[end] = StatusItem(listOf(lines[end]), members, first = true, open = false)
-            continue
-        }
-        var from = start
-        for (j in start..end) {
-            val last = j == end ||
-                dates[j + 1] != dates[j] ||
-                lines[j + 1].steps.isNotEmpty() ||
-                lines[j].usage != null ||
-                cardAfter(j) != null
-            if (!last) continue
-            status[j] = StatusItem(lines.subList(from, j + 1).toList(), members, first = from == start, open = true)
-            for (k in from until j) drawnIn[k] = j
-            from = j + 1
-        }
+        val opened = members.any { it in expanded }
+        status[end] = StatusItem(if (opened) run else listOf(lines[end]), members, opened)
+        if (opened) open += (end - run.size + 1)..end
     }
     val separators = mutableSetOf<Int>()
     var shown: java.time.LocalDate? = null
     lines.forEachIndexed { i, line ->
         val d = dates[i]
-        // Where the first of what this line shows is drawn: its own place
-        // (its steps, its item, its usage, the cards after it placed on its
-        // day), or the later item it is in. Cards placed on another day keep
-        // their place but date nothing: the line's day is not theirs.
-        val own = drawnAs(line) != Drawn.Status || i in status
+        // Whether this line shows anything: its own item or its open run's,
+        // its steps, its usage, or the cards after it placed on its day.
+        // Cards placed on another day keep their place but date nothing: the
+        // line's day is not theirs.
+        val own = drawnAs(line) != Drawn.Status || i in status || i in open
         val dayCard = cardAfter(i)?.let { date(it) == d } == true
-        val at = if (own || line.steps.isNotEmpty() || line.usage != null || dayCard) i else drawnIn[i] ?: return@forEachIndexed
+        if (!own && line.steps.isEmpty() && line.usage == null && !dayCard) return@forEachIndexed
         if (d != shown) {
-            separators += at
+            separators += i
             shown = d
         }
     }
@@ -1708,8 +1696,11 @@ internal sealed interface HistoryItem {
         override val key: Any get() = "usage-$seq"
     }
 
-    /** The line itself: a bubble, a task line, or the status lines it draws ([status]). */
-    data class Entry(override val line: Int, override val key: Any, val status: StatusItem?) : HistoryItem
+    /**
+     * The line itself: a bubble, a task line, or the status lines its run
+     * draws ([status]), with [parts], what that run's item draws, top to bottom.
+     */
+    data class Entry(override val line: Int, override val key: Any, val status: StatusItem?, val parts: List<RunPart> = emptyList()) : HistoryItem
 
     /** The steps that led to the line's answer, folded above it. */
     data class Steps(override val line: Int, val seq: Long) : HistoryItem {
@@ -1721,89 +1712,103 @@ internal sealed interface HistoryItem {
 }
 
 /**
+ * What a run's item draws, top to bottom: its status lines, and, open, what
+ * the list draws as items of their own between its lines when it is folded,
+ * each by the index of the line it is about.
+ */
+internal sealed interface RunPart {
+    /** Lines of the run, one after the other; the first part, the run's control above them. */
+    data class Notices(val lines: List<Line>) : RunPart
+
+    /** A day's separator, above the run's line that starts it. */
+    data class Day(val line: Int) : RunPart
+
+    /** The steps that led to a line's answer, above it. */
+    data class Steps(val line: Int) : RunPart
+
+    /** What a line's answer used, after it. */
+    data class Usage(val line: Int) : RunPart
+
+    /** A live task card after the line it follows in time. */
+    data class Card(val line: Int, val task: AgentTask) : RunPart
+}
+
+/**
  * The items [lines] are drawn in, as [plan] says, with the task cards after
  * each line ([cardsAfter], by its index; -1, before the first), in the list's
- * order: what the list draws, and where each of them is, by its index.
+ * order: what the list draws, and where each of them is, by its index. An
+ * open run is one item, at its last line ([RunPart]); above it, its first
+ * line's steps and separator, below it, its last line's usage and cards.
  */
 internal fun historyItems(lines: List<Line>, plan: HistoryPlan, cardsAfter: Map<Int, List<AgentTask>>): List<HistoryItem> = buildList {
     // Newest lowest, as the list is drawn bottom-up.
     fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { add(HistoryItem.Card(index, it)) }
-    for (i in lines.indices.reversed()) {
+    // An open run's item, from its first line to its last, in reading order.
+    fun parts(start: Int, end: Int): List<RunPart> = buildList {
+        var notices = mutableListOf<Line>()
+        fun part(next: RunPart?) {
+            if (notices.isNotEmpty()) add(RunPart.Notices(notices))
+            notices = mutableListOf()
+            next?.let(::add)
+        }
+        for (j in start..end) {
+            if (j > start && j in plan.separators) part(RunPart.Day(j))
+            if (j > start && lines[j].steps.isNotEmpty()) part(RunPart.Steps(j))
+            notices += lines[j]
+            if (j == end) continue
+            if (lines[j].usage != null) part(RunPart.Usage(j))
+            cardsAfter[j].orEmpty().forEach { part(RunPart.Card(j, it)) }
+        }
+        part(null)
+    }
+    var i = lines.lastIndex
+    while (i >= 0) {
         val line = lines[i]
         cardsAt(i)
         if (line.usage != null) add(HistoryItem.Usage(i, line.seq))
-        // A status line folded away, or drawn in a later line's item, has none.
+        // A status line folded away, or drawn in its open run's item, has none.
         val status = plan.status[i]
-        if (drawnAs(line) != Drawn.Status || status != null) add(HistoryItem.Entry(i, status?.key ?: line.seq, status))
-        if (line.steps.isNotEmpty()) add(HistoryItem.Steps(i, line.seq))
+        val start = if (status?.open == true) i - status.count + 1 else i
+        when {
+            status == null -> if (drawnAs(line) != Drawn.Status) add(HistoryItem.Entry(i, line.seq, null))
+            status.open -> add(HistoryItem.Entry(i, status.key, status, parts(start, i)))
+            else -> add(HistoryItem.Entry(i, status.key, status, listOf(RunPart.Notices(status.notices))))
+        }
+        val first = lines[start]
+        if (first.steps.isNotEmpty()) add(HistoryItem.Steps(start, first.seq))
         // Keyed as the item it heads, so a line arriving in that item keeps it.
-        if (i in plan.separators) add(HistoryItem.Day(i, status?.let { "day-${it.key}" } ?: "day-${line.seq}"))
+        if (start in plan.separators) add(HistoryItem.Day(start, status?.let { "day-${it.key}" } ?: "day-${first.seq}"))
+        i = start - 1
     }
     cardsAt(-1)
-}
-
-/**
- * The index in [list] of [history]'s item keyed [key], null when it has
- * none. The history is the list's last items, after what is below it (the
- * bridge's notices, the working bubble, held cards no message introduces):
- * where it starts is read from one of its items the list has placed, or,
- * with none placed, from the list's end.
- */
-private fun indexIn(list: LazyListState, history: List<HistoryItem>, key: Any): Int? {
-    val at = history.indexOfFirst { it.key == key }.takeIf { it >= 0 } ?: return null
-    val layout = list.layoutInfo
-    val start = layout.visibleItemsInfo.firstNotNullOfOrNull { info ->
-        history.indexOfFirst { it.key == info.key }.takeIf { it >= 0 }?.let { info.index - it }
-    } ?: (layout.totalItemsCount - history.size)
-    return (start + at).takeIf { it in 0 until layout.totalItemsCount }
 }
 
 /**
  * Where a restored screen shows what the list shows now, its first visible
  * item at [index] and [offset], keyed [key]: in [folded], the history as a
  * restored screen draws it (every run folded: which are open is not saved),
- * rather than in [history], as it is drawn now. An open run's later days
- * are items that fold away, so the index of what is older than it changes.
- * Within an open run, the reading goes to the run's folded item, from its
- * edge. Anything not of the history is below it, where no run changes it.
+ * rather than in [history], as it is drawn now. Folded, an open run's days,
+ * cards, steps and usage between its lines are items of their own above the
+ * run's item, so the index of what is older than it changes. The same item
+ * keeps its offset: an open run's own item folds from its edge below, as
+ * the list keeps it (as before #122), and what is older or newer than it
+ * stays where it was. The separator above an open run that, folded, heads
+ * nothing (the run's day is shown by something folded above it) gives its
+ * place to the run's topmost item folded, so what is older stays in place.
+ * Anything not of the history is below it, where no run changes it.
  */
 internal fun restoredPlace(index: Int, offset: Int, key: Any?, history: List<HistoryItem>, folded: List<HistoryItem>, lines: List<Line>): Pair<Int, Int> {
     val now = history.indexOfFirst { it.key == key }
     if (key == null || now < 0) return index to offset
     val start = index - now
-    val item = history[now]
-    val open = (item as? HistoryItem.Entry)?.status?.open == true
     val same = folded.indexOfFirst { it.key == key }
-    if (same >= 0 && !open) return start + same to offset
-    val seq = lines.getOrNull(item.line)?.seq ?: return index to offset
-    val run = folded.indexOfFirst { it is HistoryItem.Entry && it.status?.members?.contains(seq) == true }
-    return if (run >= 0) start + run to 0 else index to offset
-}
-
-/**
- * Where a run's control was when tapped: its item's [key], and that item's
- * far edge ([far], its top in the reversed list, where the control is) from
- * the list's start.
- */
-private class RunAnchor(val key: Any, val far: Int)
-
-/**
- * Scrolls [list] so the run's control is back where [anchor] says it was
- * tapped. The list keeps its first visible item in place: opening a run
- * below newer lines adds its later days between them and the control, which
- * they push up the screen, maybe far off it; closing one being read from its
- * middle can leave the control below the screen. Off screen, the list goes
- * straight to the control's item by its index ([index], null when the item
- * is gone), however far it is; at either end of the list, the control stays
- * as near as the list goes.
- */
-private suspend fun keepInPlace(list: LazyListState, anchor: RunAnchor, index: () -> Int?) {
-    fun placed() = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchor.key }
-    if (placed() == null) list.scrollToItem(index() ?: return)
-    list.scroll {
-        val info = placed() ?: return@scroll
-        scrollBy((info.offset + info.size - anchor.far).toFloat())
-    }
+    if (same >= 0) return start + same to offset
+    val seq = lines.getOrNull(history[now].line)?.seq ?: return index to offset
+    val run = folded.firstNotNullOfOrNull { item -> (item as? HistoryItem.Entry)?.takeIf { it.status?.members?.contains(seq) == true } }
+        ?: return index to offset
+    val count = run.status?.count ?: return index to offset
+    val span = (run.line - count + 1)..run.line
+    return start + folded.indexOfLast { it.line in span } to offset
 }
 
 /**
@@ -1880,9 +1885,14 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     val zone = java.time.ZoneId.systemDefault()
     val cardAfter: (Int) -> Long? = { cardsAfter[it]?.firstOrNull()?.placed }
     val plan = remember(lines, cardsAfter, openRuns, zone) { historyPlan(lines, openRuns, cardAfter) }
+    // A status line shown in an open run, one that joined it since it was
+    // opened too, keeps it open: a line a later sync brings inside the run
+    // splits it, and each part, with a line of it shown, stays open.
+    SideEffect {
+        for (item in plan.status.values) if (item.open) for (seq in item.members) if (statusExpanded[seq] != true) statusExpanded[seq] = true
+    }
     // The history's items, in the list's order: what it draws, and where each is.
     val history = remember(lines, cardsAfter, plan) { historyItems(lines, plan, cardsAfter) }
-    val currentHistory by rememberUpdatedState(history)
     // What the person writes, kept when they leave and come back.
     val draft = model.unsent[id].orEmpty()
     // Why the last message could not go (too long, say): the draft stays.
@@ -1930,19 +1940,6 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 if (count == items && !list.isScrollInProgress) atNewest = index == 0 && offset <= 4
                 items = count
             }
-    }
-    // The run whose control was just tapped, and where that control was.
-    var toggled by remember { mutableStateOf<RunAnchor?>(null) }
-    // Opening or closing a run keeps its control where it was tapped, which
-    // can take the newest off screen (or bring it back): once the list has
-    // laid the run out, the next frame, put the control back there, and read
-    // again whether the newest is in view, so what arrives then leaves the
-    // run being read in place.
-    LaunchedEffect(list, openRuns) {
-        withFrameNanos {}
-        toggled?.let { anchor -> keepInPlace(list, anchor) { indexIn(list, currentHistory, anchor.key) } }
-        toggled = null
-        atNewest = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4
     }
     LaunchedEffect(lines.size, working) {
         model.markRead(id)
@@ -2065,22 +2062,35 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 val line = lines[entry.line]
                 val drawn = drawnAs(line)
                 val statusItem = entry.status
-                // The item with a run's control is the run's, folded or expanded
-                // (its first day's then), and keeps its key as lines arrive: the
-                // control stays the same node where the person tapped it.
-                val itemKey: Any = entry.key
-                item(key = itemKey) {
+                // A run's item, folded or open, is one, keyed as the run, and
+                // keeps its key as lines arrive: opening or closing it, the
+                // list keeps what is below it in place, as it keeps any item
+                // that grows, and its control stays the same node.
+                item(key = entry.key) {
                     if (statusItem != null) {
                         Arriving {
-                            Column {
-                                if (statusItem.control) TextLink("${statusItem.count} runtime updates") {
-                                    toggled = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
-                                        ?.let { RunAnchor(itemKey, it.offset + it.size) }
-                                    // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
-                                    // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
-                                    if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusItem.members.forEach { statusExpanded[it] = true }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                entry.parts.forEachIndexed { n, part ->
+                                    when (part) {
+                                        is RunPart.Notices -> Column {
+                                            if (n == 0 && statusItem.control) TextLink("${statusItem.count} runtime updates") {
+                                                // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
+                                                // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
+                                                if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusItem.members.forEach { statusExpanded[it] = true }
+                                            }
+                                            part.lines.forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                        }
+                                        is RunPart.Day -> DaySeparator(Times.day(lines[part.line].time))
+                                        is RunPart.Steps -> {
+                                            val stepped = lines[part.line]
+                                            ToolSteps(stepped.steps, live = false, expanded = opened[stepped.seq] == true) {
+                                                opened[stepped.seq] = opened[stepped.seq] != true
+                                            }
+                                        }
+                                        is RunPart.Usage -> lines[part.line].usage?.let { used -> UsageNote(usageLine(used)) }
+                                        is RunPart.Card -> TaskCard(part.task, model.agentLabel(part.task.assigneeAddress), now) { model.taskDetails.show(part.task.key) }
+                                    }
                                 }
-                                statusItem.notices.forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
                             }
                         }
                         return@item

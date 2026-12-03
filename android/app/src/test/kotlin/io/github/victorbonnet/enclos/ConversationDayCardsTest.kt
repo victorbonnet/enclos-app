@@ -14,10 +14,12 @@ import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.json.JSONObject
 import org.junit.After
@@ -419,6 +421,53 @@ class ConversationDayCardsTest {
         assertEquals(top, topOf("status: synthetic notice C"), 1f)
     }
 
+    /**
+     * The run opened while it had only Tuesday's notices (10 and 11);
+     * Wednesday's (13 and 14) arrive after it and join it, shown open. A
+     * reply a later sync brings between them (12) splits the run: both parts
+     * stay open, Wednesday's too, though none of its notices was there when
+     * the run was tapped open.
+     */
+    @Test fun notices_that_joined_an_open_run_stay_open_when_a_later_sync_splits_it() {
+        val entries = listOf(
+            Entry(1, "person", "message", "Synthetic hello", at(3, 10)),
+            Entry(10, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(11, "agent", "status", "synthetic notice B", at(4, 10)),
+        )
+        val model = prepare(entries).also(::render)
+        compose.onNodeWithText("2 runtime updates").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            listOf("date: mon 3 mar", "message: Synthetic hello", "date: tue 4 mar", "fold: 2 runtime updates", "status: synthetic notice A", "status: synthetic notice B"),
+            order(),
+        )
+
+        arrives(model, Entry(13, "agent", "status", "synthetic notice C", at(5, 9)))
+        arrives(model, Entry(14, "agent", "status", "synthetic notice D", at(5, 10)))
+        compose.waitForIdle()
+        assertEquals(
+            listOf(
+                "date: mon 3 mar", "message: Synthetic hello",
+                "date: tue 4 mar", "fold: 4 runtime updates", "status: synthetic notice A", "status: synthetic notice B",
+                "date: wed 5 mar", "status: synthetic notice C", "status: synthetic notice D",
+            ),
+            order(),
+        )
+
+        arrives(model, Entry(12, "agent", "reply", "Synthetic gap reply", at(5, 8)))
+        compose.waitForIdle()
+        assertEquals(listOf(1L, 10L, 11L, 12L, 13L, 14L), model.lines[id].orEmpty().map { it.seq })
+        assertEquals(
+            listOf(
+                "date: mon 3 mar", "message: Synthetic hello",
+                "date: tue 4 mar", "fold: 2 runtime updates", "status: synthetic notice A", "status: synthetic notice B",
+                "date: wed 5 mar", "reply: Synthetic gap reply",
+                "fold: 2 runtime updates", "status: synthetic notice C", "status: synthetic notice D",
+            ),
+            order(),
+        )
+    }
+
     /** Offline, then connected again with the same history sent again: the reading, expanded, is the same throughout. */
     @Test fun a_reconnection_and_its_sync_change_no_separator_or_order() {
         val model = prepare(history).also(::render)
@@ -526,6 +575,75 @@ class ConversationDayCardsTest {
     }
 
     /**
+     * A screen restored while reading an open run over Tuesday to Thursday,
+     * a live task card placed on Wednesday after Wednesday's notice: open,
+     * the run is one item, Wednesday's separator, the card and Thursday's
+     * separator in it, in order. Read in that item (its last notice just
+     * below the screen), then restored: the run folds from its edge below,
+     * as the list keeps any item that shrinks (as before #122), so its last
+     * notice is where it was. Wednesday still shows its card, so its
+     * separator stays, once, above the card; Tuesday shows nothing and has
+     * none.
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h480dp")
+    fun a_restored_screen_folds_a_run_read_open_from_its_edge_and_a_dated_card_keeps_its_day() {
+        val entries = long + listOf(
+            Entry(15, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(16, "agent", "status", "synthetic notice B", at(5, 9)),
+            Entry(17, "agent", "status", "synthetic notice C", at(6, 9)),
+            Entry(18, "agent", "reply", "Synthetic reply", at(6, 10)),
+        )
+        val model = prepare(entries, home = true, before = { task(it, "t_live", "Synthetic live task", "running", at(5, 12)) })
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { EnclosTheme(dark = false) { ConversationScreen(model, id) {} } }
+        compose.waitForIdle()
+        val reply = topOf("reply: Synthetic reply")
+        compose.onNodeWithText("3 runtime updates").performClick()
+        compose.waitForIdle()
+        // Opened at the newest: it grows upward, the reply where it was, the run's last notice above it.
+        assertEquals(reply, topOf("reply: Synthetic reply"), 1f)
+        assertEquals(listOf("date: thu 6 mar", "status: synthetic notice C", "reply: Synthetic reply"), reading().takeLast(3))
+        val open = order()
+        assertEquals(
+            open.toString(),
+            listOf(
+                "status: synthetic notice A", "date: wed 5 mar", "status: synthetic notice B", "task card: Synthetic live task",
+                "date: thu 6 mar", "status: synthetic notice C", "reply: Synthetic reply",
+            ),
+            open.dropWhile { it != "status: synthetic notice A" },
+        )
+        // The run's item the first visible, then a drag: its last notice partly below the screen.
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        list.performScrollToKey("run-15")
+        compose.waitForIdle()
+        list.performTouchInput { swipeDown(startY = centerY - 15f, endY = centerY + 15f) }
+        compose.waitForIdle()
+        assertTrue(reading().toString(), "reply: Synthetic reply" !in visible())
+        val last = topOf("status: synthetic notice C")
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        // Folded from its edge: its last notice where it was, under the fold and Thursday's separator, the card and Wednesday's above.
+        assertEquals(last, topOf("status: synthetic notice C"), 1f)
+        val after = reading()
+        assertEquals(
+            after.toString(),
+            listOf("date: wed 5 mar", "task card: Synthetic live task", "date: thu 6 mar", "fold: 3 runtime updates", "status: synthetic notice C"),
+            after.takeLast(5),
+        )
+        assertEquals(after.toString(), 1, after.count { it == "date: wed 5 mar" })
+        assertTrue(after.toString(), after.none { it == "date: tue 4 mar" || it == "status: synthetic notice A" || it == "status: synthetic notice B" })
+        // At the newest, the run folded under Thursday's separator.
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        assertEquals(
+            listOf("date: thu 6 mar", "fold: 3 runtime updates", "status: synthetic notice C", "reply: Synthetic reply"),
+            reading().takeLast(4),
+        )
+    }
+
+    /**
      * Two messages an hour apart around midnight UTC: one day in Paris, two
      * in UTC. A change of the phone's zone moves the separators at the next
      * composition (here, the agent starting to type), as the label itself does.
@@ -624,77 +742,90 @@ class ConversationDayCardsTest {
         receive(model, e)
     }
 
-    /** Where the control with [label] is: the top of its bounds. */
-    private fun controlTop(label: String) = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot.top
-
     /** Where what reads as [token] (one of [visible]'s) is drawn: the top of its bounds. */
     private fun topOf(token: String) = drawn(placedOnly = true).second.first { token(it.second, it.third) == token }.first.top
 
+    /** The semantics node of the fold control reading [label]: the same id is the same node, where a screen reader's focus stays. */
+    private fun control(label: String) = compose.onNodeWithText(label).fetchSemanticsNode().id
+
+    /**
+     * Scrolls up to the fold control reading [label] (the list scrolls by
+     * what it takes to show it), then checks the run reads from it: its
+     * first notice under it, the only control.
+     */
+    private fun scrollToControl(label: String, first: String) {
+        compose.onNodeWithText(label).performScrollTo()
+        compose.waitForIdle()
+        val shown = visible()
+        val at = shown.indexOf("fold: $label")
+        assertTrue(shown.toString(), at >= 0)
+        assertEquals(shown.toString(), first, shown.getOrNull(at + 1))
+        assertEquals(1, order().count { it.startsWith("fold: ") })
+    }
+
     /**
      * A run at the newest, over three days, with enough of the middle day to
-     * fill a short window: expanded and folded again from where it was tapped,
-     * its one control stays on screen and is the same node (what a screen
-     * reader's focus is on); expanded, the run's first notice reads under it,
-     * under its own day; folded again, the reading is the one before.
+     * fill a short window: opened, it grows upward from where it was (as
+     * before #122): its last notice stays where it was, at the newest, under
+     * Thursday's separator, and its control goes up off the screen, still the
+     * same node (what a screen reader's focus is on). Scrolled up to it, the
+     * run's first notice reads under it; folded from there, the one control
+     * folds the run, and at the newest the screen is the one before.
      */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h360dp")
-    fun a_cross_day_run_opens_and_closes_from_its_one_control_in_place_in_a_short_window() {
+    fun a_cross_day_run_opened_at_the_newest_grows_upward_and_folds_from_its_one_control() {
         prepare(crossDayRun).also(::render)
         val fold = "22 runtime updates"
         compose.onNodeWithText(fold).assertIsDisplayed()
-        val control = compose.onNodeWithText(fold).fetchSemanticsNode().id
+        val control = control(fold)
         val before = visible()
         assertEquals(before.toString(), listOf("fold: $fold", "status: synthetic notice Z"), before.takeLast(2))
+        val last = topOf("status: synthetic notice Z")
 
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(fold).fetchSemanticsNode().id)
         val open = visible()
-        val top = open.indexOf("fold: $fold")
-        assertEquals(open.toString(), "status: synthetic notice A", open.getOrNull(top + 1))
-        assertEquals(open.toString(), "date: tue 4 mar", open.getOrNull(top - 1))
-        assertEquals(open.toString(), 1, open.count { it == "fold: $fold" })
+        assertEquals(open.toString(), listOf("date: thu 6 mar", "status: synthetic notice Z"), open.takeLast(2))
+        assertEquals(last, topOf("status: synthetic notice Z"), 1f)
+        assertTrue(open.toString(), "fold: $fold" !in open)
+        assertEquals("the control is the node that was tapped", control, control(fold))
 
-        compose.onNodeWithText(fold).performClick()
+        scrollToControl(fold, "status: synthetic notice A")
+        compose.onNodeWithText(fold).assertIsDisplayed().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(fold).fetchSemanticsNode().id)
+        assertEquals("the control is the node that was tapped", control, control(fold))
+        compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToIndex(0)
+        compose.waitForIdle()
         assertEquals(before, visible())
     }
 
     /**
-     * Opened at the newest in a short window, the run is read from its
-     * control, the newest off screen below: a reply that arrives then leaves
-     * the reading and the control in place, so the run folds again from the
-     * one control where it was tapped; the reply is at the newest, once,
-     * after the run's last notice, under Thursday's separator.
+     * Opened at the newest, the run leaves the newest in view, so what
+     * arrives is followed (as before #122): a reply shows at the bottom,
+     * once, after the run's last notice. Scrolled up to, the one control,
+     * the same node, folds the run; at the newest, the reply is after it,
+     * under Thursday's separator.
      */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h360dp")
-    fun reading_an_opened_run_what_arrives_leaves_its_control_in_place() {
+    fun a_run_opened_at_the_newest_follows_what_arrives() {
         val model = prepare(crossDayRun).also(::render)
         val fold = "22 runtime updates"
-        val before = visible()
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        val control = compose.onNodeWithText(fold).fetchSemanticsNode().id
-        val open = visible()
-        assertEquals(open.toString(), listOf("date: tue 4 mar", "fold: $fold", "status: synthetic notice A"), open.takeLast(3))
+        val control = control(fold)
 
         replyAfterRun(model)
         compose.waitForIdle()
-        assertEquals(open, visible())
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(fold).fetchSemanticsNode().id)
+        val followed = visible()
+        assertEquals(followed.toString(), listOf("status: synthetic notice Z", "reply: Synthetic late reply"), followed.takeLast(2))
+        assertEquals(followed.toString(), 1, followed.count { it == "reply: Synthetic late reply" })
 
+        scrollToControl(fold, "status: synthetic notice A")
+        assertEquals("the control is the node that was tapped", control, control(fold))
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(fold).fetchSemanticsNode().id)
-        assertEquals(before, visible())
-
         compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToIndex(0)
         compose.waitForIdle()
         val newest = visible()
@@ -703,81 +834,72 @@ class ConversationDayCardsTest {
             listOf("date: thu 6 mar", "fold: $fold", "status: synthetic notice Z", "reply: Synthetic late reply"),
             newest.takeLast(4),
         )
-        assertEquals(newest.toString(), 1, newest.count { it == "fold: $fold" })
-        assertEquals(newest.toString(), 1, newest.count { it == "reply: Synthetic late reply" })
+        assertEquals(1, order().count { it.startsWith("fold: ") })
     }
 
     /**
-     * The run opened, then the person back at the newest: a reply that
-     * arrives is followed, the run's control off screen above. Scrolled back
-     * up to it, the one control folds the run in place, under Thursday's
-     * separator, with no second control anywhere.
+     * The run opened, then the person scrolled up to read (a drag): a reply
+     * that arrives leaves the reading in place. Back at the newest, it is
+     * there, once, after the run's last notice, and what arrives next is
+     * followed again.
      */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h360dp")
-    fun back_at_the_newest_with_a_run_open_what_arrives_is_followed_and_the_one_control_still_folds_it() {
+    fun with_a_run_open_reading_older_keeps_the_reading_and_back_at_the_newest_what_arrives_is_followed() {
         val model = prepare(crossDayRun).also(::render)
-        val fold = "22 runtime updates"
         val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        compose.onNodeWithText("22 runtime updates").performClick()
+        compose.waitForIdle()
+        list.performTouchInput { swipeDown(startY = centerY - 60f, endY = centerY + 60f) }
+        compose.waitForIdle()
         val before = visible()
-        compose.onNodeWithText(fold).performClick()
-        compose.waitForIdle()
-        list.performScrollToIndex(0)
-        compose.waitForIdle()
-        assertEquals("status: synthetic notice Z", visible().last())
+        assertTrue(before.toString(), before.isNotEmpty() && "status: synthetic notice Z" !in before)
 
         replyAfterRun(model)
         compose.waitForIdle()
-        val followed = visible()
-        assertEquals(followed.toString(), listOf("status: synthetic notice Z", "reply: Synthetic late reply"), followed.takeLast(2))
-        assertTrue(followed.toString(), "fold: $fold" !in followed)
-
-        // The run's item, by its key (the run's): its control heads it.
-        list.performScrollToKey("run-2")
-        compose.waitForIdle()
-        val open = visible()
-        assertEquals(open.toString(), listOf("date: tue 4 mar", "fold: $fold", "status: synthetic notice A"), open.takeLast(3))
-        compose.onNodeWithText(fold).assertIsDisplayed().performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
         assertEquals(before, visible())
-        assertEquals(1, order().count { it == "fold: $fold" })
+
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        val newest = visible()
+        assertEquals(newest.toString(), listOf("status: synthetic notice Z", "reply: Synthetic late reply"), newest.takeLast(2))
+        assertEquals(newest.toString(), 1, newest.count { it == "reply: Synthetic late reply" })
+        arrives(model, Entry(25, "agent", "reply", "Synthetic newer reply", at(6, 11)))
+        compose.waitForIdle()
+        assertEquals(listOf("reply: Synthetic late reply", "reply: Synthetic newer reply"), visible().takeLast(2))
     }
 
     /**
-     * Reading an opened run from its control, a status line that arrives in
-     * the run (Thursday, after its last) keeps it open: the reading stays as
-     * it was, the one control the same node in the same place, its count
-     * grown. Folded from there, it folds in place; at the newest, the folded
-     * run shows the line that arrived, under Thursday's separator.
+     * Opened at the newest, a status line that arrives in the run (Thursday,
+     * after its last) joins it, still open, its count grown, and is followed:
+     * it shows at the bottom after the run's last notice, under Thursday's
+     * one separator, and the one control is the same node. Folded from it,
+     * at the newest the folded run shows the line that arrived.
      */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h360dp")
-    fun reading_an_opened_run_a_status_line_arriving_in_it_keeps_it_open_in_place() {
+    fun at_the_newest_a_status_line_arriving_in_an_opened_run_is_followed_and_keeps_it_open() {
         val model = prepare(crossDayRun).also(::render)
         val fold = "22 runtime updates"
         val grown = "23 runtime updates"
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        val control = compose.onNodeWithText(fold).fetchSemanticsNode().id
-        val top = controlTop(fold)
-        val open = visible()
-        assertEquals(open.toString(), listOf("date: tue 4 mar", "fold: $fold", "status: synthetic notice A"), open.takeLast(3))
+        val control = control(fold)
 
         statusInRun(model)
         compose.waitForIdle()
-        assertEquals(open.map { if (it == "fold: $fold") "fold: $grown" else it }, visible())
-        compose.onNodeWithText(grown).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(grown).fetchSemanticsNode().id)
-        assertEquals(top, controlTop(grown), 1f)
-        assertEquals(1, order().count { it.startsWith("fold: ") })
+        val followed = visible()
+        assertEquals(
+            followed.toString(),
+            listOf("date: thu 6 mar", "status: synthetic notice Z", "status: synthetic later notice"),
+            followed.takeLast(3),
+        )
+        assertEquals(followed.toString(), 1, followed.count { it == "date: thu 6 mar" })
+        assertEquals("the control is the node that was tapped", control, control(grown))
 
+        scrollToControl(grown, "status: synthetic notice A")
         compose.onNodeWithText(grown).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(grown).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(grown).fetchSemanticsNode().id)
-        assertEquals(top, controlTop(grown), 1f)
-
         compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToIndex(0)
         compose.waitForIdle()
         val newest = visible()
@@ -786,49 +908,16 @@ class ConversationDayCardsTest {
     }
 
     /**
-     * The run opened, then the person back at the newest: a status line that
-     * arrives in the run is followed, shows after the run's last, and the
-     * run stays open, with its one control, its count grown.
+     * A run with a newer reply below it, at the newest, in a short window:
+     * opened, it grows upward from where it was (as before #122): the reply
+     * stays where it was, in view, the run's last notice above it, and the
+     * control goes up off the screen, the same node. What arrives then is
+     * followed. Scrolled up to, the one control folds the run; at the
+     * newest, both replies are there, once each.
      */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h360dp")
-    fun back_at_the_newest_a_status_line_arriving_in_the_opened_run_is_followed_and_it_stays_open() {
-        val model = prepare(crossDayRun).also(::render)
-        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
-        compose.onNodeWithText("22 runtime updates").performClick()
-        compose.waitForIdle()
-        list.performScrollToIndex(0)
-        compose.waitForIdle()
-        assertEquals("status: synthetic notice Z", visible().last())
-
-        statusInRun(model)
-        compose.waitForIdle()
-        val followed = visible()
-        // In Thursday's item, under its one separator, after the run's last.
-        assertEquals(
-            followed.toString(),
-            listOf("date: thu 6 mar", "status: synthetic notice Z", "status: synthetic later notice"),
-            followed.takeLast(3),
-        )
-        assertEquals(followed.toString(), 1, followed.count { it == "date: thu 6 mar" })
-
-        list.performScrollToKey("run-2")
-        compose.waitForIdle()
-        val open = visible()
-        assertEquals(open.toString(), listOf("date: tue 4 mar", "fold: 23 runtime updates", "status: synthetic notice A"), open.takeLast(3))
-        assertEquals(1, order().count { it.startsWith("fold: ") })
-    }
-
-    /**
-     * A run with a newer reply below it, in a short window: opened, its
-     * control stays where it was tapped, on screen, the same node, the run's
-     * first notice under it under its own day, though the run's later days
-     * now lie between it and the reply. What arrives then is not followed;
-     * folded again from the same control, the screen is the one before.
-     */
-    @Test
-    @Config(qualifiers = "en-rUS-w411dp-h360dp")
-    fun with_newer_lines_below_a_run_its_control_stays_where_it_was_tapped() {
+    fun with_newer_lines_below_a_run_opening_it_keeps_them_in_place_and_what_arrives_is_followed() {
         val model = prepare(crossDayRun + Entry(24, "agent", "reply", "Synthetic late reply", at(6, 10))).also(::render)
         val fold = "22 runtime updates"
         val before = visible()
@@ -838,50 +927,49 @@ class ConversationDayCardsTest {
             before.takeLast(4),
         )
         compose.onNodeWithText(fold).assertIsDisplayed()
-        val top = controlTop(fold)
-        val control = compose.onNodeWithText(fold).fetchSemanticsNode().id
+        val control = control(fold)
+        val reply = topOf("reply: Synthetic late reply")
 
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(fold).fetchSemanticsNode().id)
-        assertEquals(top, controlTop(fold), 1f)
         val open = visible()
-        val shown = open.indexOf("fold: $fold")
-        assertEquals(open.toString(), "status: synthetic notice A", open.getOrNull(shown + 1))
-        assertEquals(open.toString(), "date: tue 4 mar", open.getOrNull(shown - 1))
-        assertEquals(open.toString(), 1, open.count { it == "fold: $fold" })
-        assertTrue(open.toString(), "reply: Synthetic late reply" !in open)
+        assertEquals(open.toString(), listOf("status: synthetic notice Z", "reply: Synthetic late reply"), open.takeLast(2))
+        assertEquals(reply, topOf("reply: Synthetic late reply"), 1f)
+        assertTrue(open.toString(), "fold: $fold" !in open)
+        assertEquals("the control is the node that was tapped", control, control(fold))
 
         arrives(model, Entry(25, "agent", "reply", "Synthetic newer reply", at(6, 11)))
         compose.waitForIdle()
-        assertEquals(open, visible())
+        val followed = visible()
+        assertEquals(followed.toString(), listOf("reply: Synthetic late reply", "reply: Synthetic newer reply"), followed.takeLast(2))
 
+        scrollToControl(fold, "status: synthetic notice A")
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals("the control is the node that was tapped", control, compose.onNodeWithText(fold).fetchSemanticsNode().id)
-        assertEquals(top, controlTop(fold), 1f)
-        assertEquals(before, visible())
-
         compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToIndex(0)
         compose.waitForIdle()
         val newest = visible()
-        assertEquals(newest.toString(), listOf("reply: Synthetic late reply", "reply: Synthetic newer reply"), newest.takeLast(2))
+        // The run folded again (its last notice alone above the replies), its control just above the short window.
+        assertEquals(
+            newest.toString(),
+            listOf("status: synthetic notice Z", "reply: Synthetic late reply", "reply: Synthetic newer reply"),
+            newest.takeLast(3),
+        )
         assertEquals(1, order().count { it.startsWith("fold: ") })
+        assertTrue(order().toString(), order().none { it == "status: synthetic notice A" })
     }
 
     /**
      * A run of one notice a day for 600 days, a reply after it, in a short
-     * window: opened from the newest, its later days put far more than 64
-     * screens between the reply and its control. The list goes to the
-     * control's item by its index, however far: the control is where it was
-     * tapped, the run's first notice under it under its own day; folded
-     * again from there, the screen is the one before.
+     * window: opened from the newest, it grows upward from where it was, the
+     * reply where it was and the run's last notice above it, under its own
+     * day. Its control, hundreds of screens up, is reached by scrolling, the
+     * run's first notice under it; folded from there, at the newest the
+     * screen is the one before.
      */
     @Test
     @Config(qualifiers = "en-rUS-w411dp-h360dp")
-    fun a_run_far_longer_than_the_window_opens_and_closes_with_its_control_where_it_was_tapped() {
+    fun a_run_far_longer_than_the_window_grows_upward_from_the_newest_and_folds_from_its_control() {
         val days = 600
         // Monday 1 January 2024, 09:00 in Paris.
         val first = ZonedDateTime.of(2024, 1, 1, 9, 0, 0, 0, zone)
@@ -892,23 +980,23 @@ class ConversationDayCardsTest {
         val fold = "$days runtime updates"
         val before = visible()
         assertEquals(before.toString(), listOf("fold: $fold", "status: synthetic notice 599", "reply: Synthetic late reply"), before.takeLast(3))
-        val top = controlTop(fold)
+        val control = control(fold)
+        val reply = topOf("reply: Synthetic late reply")
 
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals(top, controlTop(fold), 1f)
         val open = visible()
-        val shown = open.indexOf("fold: $fold")
-        assertEquals(open.toString(), "status: synthetic notice 000", open.getOrNull(shown + 1))
-        assertEquals(open.toString(), "date: mon 1 jan", open.getOrNull(shown - 1))
-        assertEquals(open.toString(), 1, open.count { it == "fold: $fold" })
-        assertTrue(open.toString(), "reply: Synthetic late reply" !in open)
+        assertEquals(open.toString(), listOf("status: synthetic notice 599", "reply: Synthetic late reply"), open.takeLast(2))
+        assertTrue(open.toString(), open.getOrNull(open.size - 3)?.startsWith("date: ") == true)
+        assertEquals(reply, topOf("reply: Synthetic late reply"), 1f)
+        assertTrue(open.toString(), "fold: $fold" !in open)
+        assertEquals("the control is the node that was tapped", control, control(fold))
 
+        scrollToControl(fold, "status: synthetic notice 000")
         compose.onNodeWithText(fold).performClick()
         compose.waitForIdle()
-        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
-        assertEquals(top, controlTop(fold), 1f)
+        compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToIndex(0)
+        compose.waitForIdle()
         assertEquals(before, visible())
     }
 
@@ -1030,5 +1118,21 @@ class ConversationDayCardsTest {
     private fun visible(): List<String> {
         val (frame, found) = drawn(placedOnly = true)
         return tokens(found.filter { (bounds) -> bounds.height > 0f && bounds.top < frame.bottom && bounds.bottom > frame.top })
+    }
+
+    /**
+     * What the person reads of the list, top to bottom: [visible], less what
+     * shows only in its content padding (8dp at the top, 12dp at the bottom,
+     * the list's own). Scrolled to an item, the list puts it at the bottom of
+     * its content, and the next newer item, below it, shows in the padding
+     * as a sliver of a few pixels: drawn, but not read (in a 360dp window, a
+     * notice drawn at 284..286 under a separator ending at 272, the list's
+     * frame ending at 286).
+     */
+    private fun reading(): List<String> {
+        val (frame, found) = drawn(placedOnly = true)
+        val top = frame.top + with(compose.density) { 8.dp.toPx() }
+        val bottom = frame.bottom - with(compose.density) { 12.dp.toPx() }
+        return tokens(found.filter { (bounds) -> bounds.height > 0f && bounds.top < bottom && bounds.bottom > top })
     }
 }
