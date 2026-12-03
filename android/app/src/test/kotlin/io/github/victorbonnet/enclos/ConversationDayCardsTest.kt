@@ -797,6 +797,60 @@ class ConversationDayCardsTest {
     }
 
     /**
+     * Reading at the separator above an open run of one day (Tuesday's four
+     * notices), the list's first visible item, Monday's messages above it.
+     * A reply a sync brings between its second and third notices, the same
+     * day, splits the run, both parts open: the separator still heads
+     * Tuesday, now above the older part, and stays where it was, to the
+     * pixel, what is older above it as it was, rather than the list's
+     * reading moving to what took its place (the reply).
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_reply_splitting_an_open_run_of_one_day_keeps_its_separator_being_read_in_place() {
+        val entries = long + listOf(
+            Entry(20, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(21, "agent", "status", "synthetic notice B", at(4, 10)),
+            Entry(23, "agent", "status", "synthetic notice C", at(4, 12)),
+            Entry(24, "agent", "status", "synthetic notice D", at(4, 13)),
+        )
+        val model = prepare(entries).also(::render)
+        compose.onNodeWithText("4 runtime updates").performClick()
+        compose.waitForIdle()
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        list.performScrollToKey("day-run-20")
+        compose.waitForIdle()
+        // Tuesday's separator at the bottom of the reading, the open run below the screen.
+        val before = reading()
+        assertEquals(before.toString(), "date: tue 4 mar", before.last())
+        assertTrue(before.toString(), before.none { it.startsWith("status: ") || it.startsWith("fold: ") })
+        val top = topOf("date: tue 4 mar")
+
+        arrives(model, Entry(22, "agent", "reply", "Synthetic gap reply", at(4, 11)))
+        compose.waitForIdle()
+        assertEquals((1L..14L) + listOf(20L, 21L, 22L, 23L, 24L), model.lines[id].orEmpty().map { it.seq })
+        assertEquals(before, reading())
+        assertEquals(top, topOf("date: tue 4 mar"), 1f)
+        // Just below it, the older part, open, under its control; each part with its own; Tuesday's separator once.
+        compose.onNodeWithText("synthetic notice A", substring = true).performScrollTo()
+        compose.waitForIdle()
+        assertEquals(
+            reading().toString(),
+            listOf("date: tue 4 mar", "fold: 2 runtime updates", "status: synthetic notice A"),
+            reading().takeLast(3),
+        )
+        assertEquals(order().toString(), 1, order().count { it == "date: tue 4 mar" })
+        // At the newest, the reply, then the newer part, open, under its own control.
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        assertEquals(
+            reading().toString(),
+            listOf("reply: Synthetic gap reply", "fold: 2 runtime updates", "status: synthetic notice C", "status: synthetic notice D"),
+            reading().takeLast(4),
+        )
+    }
+
+    /**
      * Two messages an hour apart around midnight UTC: one day in Paris, two
      * in UTC. A change of the phone's zone moves the separators at the next
      * composition (here, the agent starting to type), as the label itself does.

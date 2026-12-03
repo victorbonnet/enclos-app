@@ -1,6 +1,7 @@
 package io.github.victorbonnet.enclos
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -456,6 +457,41 @@ class HistoryPlanTest {
         assertEquals(
             listOf("run-5-5-2", "run-5", "run-5-5"),
             runKeys(listOf(listOf(5L), listOf(6L), listOf(7L)), mapOf("run-5" to 6L, "run-5-5" to 7L, "run-1" to 1L)),
+        )
+    }
+
+    /**
+     * The keys of the separators above runs, kept as lines arrive: a
+     * separator keeps its key above the run that starts at the same line, so
+     * when a sync splits a run of one day, the separator heading that day,
+     * above the older part, keeps it, though the run's key went to the
+     * newer part. A new one is `day-` and its run's key, one never given twice.
+     */
+    @Test fun a_separator_keeps_its_key_above_the_line_it_heads_when_its_run_splits() {
+        assertEquals(listOf("day-run-10", "day-run-20"), dayKeys(listOf(listOf(10L, 11L), listOf(20L)), listOf("run-10", "run-20"), emptyMap()))
+        val first = mapOf("day-run-10" to 10L)
+        // A line joins the run, or an older one comes back (its first line another): as its run's key.
+        assertEquals(listOf("day-run-10"), dayKeys(listOf(listOf(10L, 11L, 13L, 14L, 15L)), listOf("run-10"), first))
+        assertEquals(listOf("day-run-10"), dayKeys(listOf(listOf(9L, 10L, 11L, 13L, 14L)), listOf("run-10"), first))
+        // Split by a reply at 12 (runKeys: the newer part keeps run-10): the older part, from line 10, keeps day-run-10.
+        val split = dayKeys(listOf(listOf(10L, 11L), listOf(13L, 14L)), listOf("run-10-11", "run-10"), first)
+        assertEquals("day-run-10", split[0])
+        assertTrue(split.toString(), split[1] != "day-run-10" && split[1].startsWith("day-run-10"))
+        // Two runs joined: the separator above the older's first line keeps its key.
+        assertEquals(
+            listOf("day-run-10-11"),
+            dayKeys(listOf(listOf(10L, 11L, 13L, 14L)), listOf("run-10"), mapOf("day-run-10-11" to 10L, "day-run-10" to 13L)),
+        )
+        // In the screen's items, split on one day: the separator above the older part, as before the split.
+        val lines = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(2, 10)), status(13, at(2, 12)), status(14, at(2, 13)))
+        val opened = setOf(10L, 11L, 13L, 14L)
+        assertEquals(listOf<Any>("run-10", "day-run-10", 1L, "day-1"), historyItems(lines, plan(lines, expanded = opened), emptyMap()).map { it.key })
+        val filled = lines.take(3) + reply(12, at(2, 11)) + lines.drop(3)
+        val keys = mapOf(10L to "run-10-11", 13L to "run-10")
+        val days = dayKeys(listOf(listOf(10L, 11L), listOf(13L, 14L)), listOf("run-10-11", "run-10"), first).let { mapOf(10L to it[0], 13L to it[1]) }
+        assertEquals(
+            listOf<Any>("run-10", 12L, "run-10-11", "day-run-10", 1L, "day-1"),
+            historyItems(filled, plan(filled, expanded = opened), emptyMap(), key = { keys.getValue(it.run) }, day = { days.getValue(it.run) }).map { it.key },
         )
     }
 

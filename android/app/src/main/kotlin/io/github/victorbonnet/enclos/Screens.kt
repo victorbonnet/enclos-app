@@ -1745,13 +1745,15 @@ internal sealed interface RunPart {
  * open run is one item, at its last line ([RunPart]); above it, its first
  * line's steps and separator, below it, its last line's usage and cards.
  * [key]: each run's key in the list ([StatusItem.key], or as the screen
- * keeps them, [runKeys]).
+ * keeps them, [runKeys]); [day], the key of the separator above it, when
+ * it has one (`day-` and its key, or as the screen keeps them, [dayKeys]).
  */
 internal fun historyItems(
     lines: List<Line>,
     plan: HistoryPlan,
     cardsAfter: Map<Int, List<AgentTask>>,
     key: (StatusItem) -> Any = { it.key },
+    day: (StatusItem) -> Any = { "day-${key(it)}" },
 ): List<HistoryItem> = buildList {
     // Newest lowest, as the list is drawn bottom-up.
     fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { add(HistoryItem.Card(index, it)) }
@@ -1788,8 +1790,8 @@ internal fun historyItems(
         }
         val first = lines[start]
         if (first.steps.isNotEmpty()) add(HistoryItem.Steps(start, first.seq))
-        // Keyed as the item it heads, so a line arriving in that item keeps it.
-        if (start in plan.separators) add(HistoryItem.Day(start, status?.let { "day-${key(it)}" } ?: "day-${first.seq}"))
+        // Keyed as the item it heads, so a line arriving in that item keeps it (a run split under it too: dayKeys).
+        if (start in plan.separators) add(HistoryItem.Day(start, status?.let(day) ?: "day-${first.seq}"))
         i = start - 1
     }
     cardsAt(-1)
@@ -1828,6 +1830,117 @@ internal fun runKeys(runs: List<List<Long>>, before: Map<String, Long>): List<St
             key
         }
     }
+}
+
+/**
+ * The keys of the separators above [runs] (each run's lines by seq, oldest
+ * first, keyed [keys], [runKeys]), kept as lines arrive: [before], each key
+ * given before with the first line of the run it was above. A separator
+ * above a run that starts at that line keeps the key: when a sync splits a
+ * run of one day, the separator heading the day stays above the older part
+ * though the run's key goes to the newer part ([runKeys]), so a screen read
+ * at that separator stays where it was (#122). A new one is `day-` and its
+ * run's key, or that with a count when taken. Returns each run's, in
+ * [runs]' order.
+ */
+internal fun dayKeys(runs: List<List<Long>>, keys: List<String>, before: Map<String, Long>): List<String> {
+    val run = HashMap<Long, Int>()
+    runs.forEachIndexed { r, members -> run[members.first()] = r }
+    val days = arrayOfNulls<String>(runs.size)
+    val taken = mutableSetOf<String>()
+    for ((key, first) in before) {
+        val r = run[first] ?: continue
+        if (days[r] == null && taken.add(key)) days[r] = key
+    }
+    return runs.indices.map { r ->
+        days[r] ?: run {
+            val base = "day-${keys[r]}"
+            var key = base
+            var n = 2
+            while (key in taken) key = "$base-${n++}"
+            taken += key
+            key
+        }
+    }
+}
+
+/**
+ * Each run's key in the list ([runKeys]) and its separator's ([dayKeys]),
+ * by the run's first line's seq ([StatusItem.run]); [kept], what the next
+ * keys are given from: each run's key with its newest line, each
+ * separator's with the run's first.
+ */
+internal data class RunKeys(val runs: Map<Long, String>, val days: Map<Long, String>, val kept: Pair<Map<String, Long>, Map<String, Long>>)
+
+/** The keys given last, by a composition applied ([rememberRunKeys]). Not state: written only once it is applied. */
+private class KeptKeys {
+    var kept: Pair<Map<String, Long>, Map<String, Long>> = emptyMap<String, Long>() to emptyMap()
+}
+
+/**
+ * The keys of [plan]'s runs and their separators in conversation [id]'s
+ * list, kept as lines arrive. Given from the keys of the last composition
+ * applied, and kept only once this one is: one Compose drops, never
+ * applied, leaves them as they were.
+ */
+@Composable
+internal fun rememberRunKeys(id: String, plan: HistoryPlan): RunKeys {
+    val last = remember(id) { KeptKeys() }
+    val keys = remember(last, plan) {
+        val runs = plan.status.toSortedMap().values.map { it.members }
+        val (runsBefore, daysBefore) = last.kept
+        val keys = runKeys(runs, runsBefore)
+        val days = dayKeys(runs, keys, daysBefore)
+        RunKeys(
+            runs.indices.associate { runs[it].first() to keys[it] },
+            runs.indices.associate { runs[it].first() to days[it] },
+            runs.indices.associate { keys[it] to runs[it].last() } to runs.indices.associate { days[it] to runs[it].first() },
+        )
+    }
+    SideEffect { last.kept = keys.kept }
+    return keys
+}
+
+/**
+ * What of a run's item folding keeps, by its mark, and where each is drawn
+ * ([RunPlaces]): only what the item draws now, each mark kept while the
+ * node drawing it is ([MarkedBox]).
+ */
+internal class RunMarks {
+    val placed = mutableMapOf<RunMark, MarkAt>()
+}
+
+/** Where a node of a run's item was last placed, whichever mark it draws now. */
+internal class MarkAt {
+    var coordinates: LayoutCoordinates? = null
+}
+
+/** The marks of the run keyed [key], kept in [places] while its item is composed. */
+@Composable
+internal fun rememberRunMarks(places: RunPlaces, key: Any): RunMarks {
+    val marks = remember { RunMarks() }
+    DisposableEffect(places, key) {
+        places.runs[key] = marks
+        onDispose { if (places.runs[key] === marks) places.runs.remove(key) }
+    }
+    return marks
+}
+
+/**
+ * [content], in a box whose place is kept in [marks] as [mark]'s, when it
+ * is one. The place is the box's own, kept as it is placed: a mark that
+ * changes on it (a task card's task, a line's index, a notice becoming the
+ * last) is where the box is, placed again or not. The mark is kept once
+ * the composition is applied, and goes with the box or when it changes.
+ */
+@Composable
+internal fun MarkedBox(marks: RunMarks, mark: RunMark?, content: @Composable () -> Unit) {
+    val at = remember { MarkAt() }
+    DisposableEffect(marks, mark) {
+        if (mark != null) marks.placed[mark] = at
+        onDispose { if (mark != null && marks.placed[mark] === at) marks.placed.remove(mark) }
+    }
+    Box(remember(at) { Modifier.onPlaced { at.coordinates = it } }) { content() }
 }
 
 /** What of an open run's item a restored screen, the run folded, still draws ([restoredPlace]). */
@@ -1940,7 +2053,7 @@ internal fun restoredPlace(
  */
 internal class RunPlaces {
     var list: LayoutCoordinates? = null
-    val runs = mutableMapOf<Any, MutableMap<RunMark, LayoutCoordinates>>()
+    val runs = mutableMapOf<Any, RunMarks>()
 
     /**
      * Where the marks of the run keyed [key] are drawn ([MarkPlace]), and the
@@ -1950,8 +2063,8 @@ internal class RunPlaces {
     fun marks(key: Any?, top: Float, bottom: Float): Pair<List<MarkPlace>, Float> {
         val list = list?.takeIf { it.isAttached } ?: return emptyList<MarkPlace>() to 0f
         val edge = list.size.height - bottom
-        val marks = runs[key].orEmpty().mapNotNull { (mark, at) ->
-            if (!at.isAttached) return@mapNotNull null
+        val marks = runs[key]?.placed.orEmpty().mapNotNull { (mark, placed) ->
+            val at = placed.coordinates?.takeIf { it.isAttached } ?: return@mapNotNull null
             val drawn = list.localBoundingBoxOf(at, clipBounds = false)
             MarkPlace(mark, drawn.top - edge, drawn.bottom - edge)
         }
@@ -2039,17 +2152,12 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     SideEffect {
         for (item in plan.status.values) if (item.open) for (seq in item.members) if (statusExpanded[seq] != true) statusExpanded[seq] = true
     }
-    // Each run's key in the list, kept as lines arrive (runKeys): each key, with the newest line its run has.
-    val keptKeys = remember(id) { mutableMapOf<String, Long>() }
-    val runKey = remember(plan) {
-        val runs = plan.status.toSortedMap().values.map { it.members }
-        val keys = runKeys(runs, keptKeys)
-        keptKeys.clear()
-        runs.zip(keys).forEach { (members, key) -> keptKeys[key] = members.last() }
-        runs.zip(keys).associate { (members, key) -> members.first() to key }
-    }
+    // Each run's key in the list, and its separator's, kept as lines arrive (runKeys, dayKeys).
+    val runKey = rememberRunKeys(id, plan)
     // The history's items, in the list's order: what it draws, and where each is.
-    val history = remember(lines, cardsAfter, plan, runKey) { historyItems(lines, plan, cardsAfter) { runKey.getValue(it.run) } }
+    val history = remember(lines, cardsAfter, plan, runKey) {
+        historyItems(lines, plan, cardsAfter, key = { runKey.runs.getValue(it.run) }, day = { runKey.days.getValue(it.run) })
+    }
     // Where the list and what folding keeps of each run's item are drawn, for the reading position saved.
     val runPlaces = remember(id) { RunPlaces() }
     val density = LocalDensity.current
@@ -2233,19 +2341,14 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 item(key = entry.key) {
                     if (statusItem != null) {
                         // Where what folding keeps of it is drawn, read when the screen is saved (RunPlaces).
-                        val marks = remember { mutableMapOf<RunMark, LayoutCoordinates>() }
-                        DisposableEffect(entry.key) {
-                            runPlaces.runs[entry.key] = marks
-                            onDispose { if (runPlaces.runs[entry.key] === marks) runPlaces.runs.remove(entry.key) }
-                        }
-                        fun marked(mark: RunMark) = Modifier.onPlaced { marks[mark] = it }
+                        val marks = rememberRunMarks(runPlaces, entry.key)
                         val last = statusItem.members.last()
                         Arriving {
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 entry.parts.forEachIndexed { n, part ->
                                     when (part) {
                                         is RunPart.Notices -> Column {
-                                            if (n == 0 && statusItem.control) Box(marked(RunMark.Control)) {
+                                            if (n == 0 && statusItem.control) MarkedBox(marks, RunMark.Control) {
                                                 TextLink("${statusItem.count} runtime updates") {
                                                     // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
                                                     // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
@@ -2253,18 +2356,18 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                                                 }
                                             }
                                             part.lines.forEach { notice ->
-                                                Box(if (notice.seq == last) marked(RunMark.Last) else Modifier) { StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                                MarkedBox(marks, RunMark.Last.takeIf { notice.seq == last }) { StatusLine(runtime, notice.text, Times.clock(notice.time)) }
                                             }
                                         }
-                                        is RunPart.Day -> Box(marked(RunMark.Part(part))) { DaySeparator(Times.day(lines[part.line].time)) }
-                                        is RunPart.Steps -> Box(marked(RunMark.Part(part))) {
+                                        is RunPart.Day -> MarkedBox(marks, RunMark.Part(part)) { DaySeparator(Times.day(lines[part.line].time)) }
+                                        is RunPart.Steps -> MarkedBox(marks, RunMark.Part(part)) {
                                             val stepped = lines[part.line]
                                             ToolSteps(stepped.steps, live = false, expanded = opened[stepped.seq] == true) {
                                                 opened[stepped.seq] = opened[stepped.seq] != true
                                             }
                                         }
-                                        is RunPart.Usage -> lines[part.line].usage?.let { used -> Box(marked(RunMark.Part(part))) { UsageNote(usageLine(used)) } }
-                                        is RunPart.Card -> Box(marked(RunMark.Part(part))) {
+                                        is RunPart.Usage -> lines[part.line].usage?.let { used -> MarkedBox(marks, RunMark.Part(part)) { UsageNote(usageLine(used)) } }
+                                        is RunPart.Card -> MarkedBox(marks, RunMark.Part(part)) {
                                             TaskCard(part.task, model.agentLabel(part.task.assigneeAddress), now) { model.taskDetails.show(part.task.key) }
                                         }
                                     }
