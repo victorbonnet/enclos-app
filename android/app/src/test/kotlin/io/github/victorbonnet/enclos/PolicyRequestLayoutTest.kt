@@ -81,6 +81,10 @@ import kotlin.math.roundToInt
  *
  * Not device proof: fonts, bars and line breaks on a phone may differ by a few dp.
  */
+/** The device window the device test's must-answer case needs (412 dp wide), and the room it keeps spare in it. */
+private const val PROBE_FIT_HEIGHT_DP = 915
+private const val PROBE_FIT_SPARE_DP = 48
+
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w420dp-h2600dp-xxhdpi")
 // Real text layout: Robolectric's legacy graphics measure text the same at any font scale.
@@ -195,6 +199,10 @@ class PolicyRequestLayoutTest {
     private var height by mutableIntStateOf(2400)
     private var font by mutableFloatStateOf(1f)
     private var nav = 48
+    /** A navigation bar on the window's right side (landscape, three-button), dp; 0: none. */
+    private var sideNav = 0
+    /** A display cutout on the window's left side (landscape), dp; 0: none. */
+    private var cutout = 0
     private val calls = mutableListOf<String>()
 
     private val window = "test.window"
@@ -214,7 +222,8 @@ class PolicyRequestLayoutTest {
 
     /**
      * Gives the activity's content a 24 dp status bar and a [nav] dp navigation bar as its window insets, so the
-     * page's own `WindowInsets.statusBars` and `navigationBars` read them.
+     * page's own `WindowInsets.statusBars` and `navigationBars` read them; [sideNav] puts a navigation bar on the
+     * right side too, and [cutout] a display cutout on the left.
      */
     private fun bars() {
         val activity = compose.activity
@@ -222,7 +231,8 @@ class PolicyRequestLayoutTest {
         val d = activity.resources.displayMetrics.density
         val ours = WindowInsetsCompat.Builder()
             .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, (24 * d).roundToInt(), 0, 0))
-            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, (nav * d).roundToInt()))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, (sideNav * d).roundToInt(), (nav * d).roundToInt()))
+            .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of((cutout * d).roundToInt(), 0, 0, 0))
             .setVisible(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars(), true)
             .build().toWindowInsets()!!
         val content = activity.findViewById<ViewGroup>(android.R.id.content)
@@ -266,6 +276,19 @@ class PolicyRequestLayoutTest {
     private fun glassEnd() = bounds(PolicyRequestTags.TOP_BAR).bottom + if (CanFrost) 0f else px(Glass.fade.value)
 
     private fun navTop() = bounds(window).bottom - px(nav.toFloat())
+
+    /** The safe band's sides: right of the cutout, left of the side navigation bar. */
+    private fun safeLeft() = bounds(window).left + px(cutout.toFloat())
+
+    private fun safeRight() = bounds(window).right - px(sideNav.toFloat())
+
+    private fun Rect.beside() = left >= safeLeft() - 0.5f && right <= safeRight() + 0.5f
+
+    /** Back, whole between the side insets. */
+    private fun assertBackBeside(where: String) {
+        val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().whole()
+        assertTrue("$where: Back [left=${back.left} right=${back.right}] is under a side inset (${safeLeft()}..${safeRight()})", back.beside())
+    }
 
     private fun within(tag: String) = hasAnyAncestor(hasTestTag(tag))
 
@@ -341,6 +364,7 @@ class PolicyRequestLayoutTest {
                 val label = "$where: '${n.text().take(48)}' ${r.show()}"
                 assertTrue("$label is cut: shown ${shown.show()}", kotlin.math.abs(shown.height - r.height) < 0.5f)
                 assertTrue("$label is not between $top and $bottom", r.top >= top - 0.5f && r.bottom <= bottom + 0.5f)
+                assertTrue("$label [left=${r.left} right=${r.right}] is under a side inset (${safeLeft()}..${safeRight()})", r.beside())
                 n.layout()?.let { l ->
                     assertFalse("$label: text clipped (${l.lineCount} lines, needs ${l.multiParagraph.height})",
                         l.didOverflowHeight || (0 until l.lineCount).any(l::isLineEllipsized))
@@ -353,6 +377,7 @@ class PolicyRequestLayoutTest {
             }
         }
         assertTrue("$where: the details show $lines lines of text, under $POLICY_DETAILS_LINES", lines >= POLICY_DETAILS_LINES)
+        assertBackBeside(where)
         assertEquals("$where: the controls offered, and whether each is enabled", v.controls, offered())
         val details = nodesIn(PolicyRequestTags.DETAILS).joinToString("\n") { it.text() }
         for (f in v.fields) assertTrue("$where: '$f' not in the details", f in details)
@@ -376,8 +401,10 @@ class PolicyRequestLayoutTest {
         assertEquals("$where: the notice is not a polite live region", LiveRegionMode.Polite, notice.config.getOrNull(SemanticsProperties.LiveRegion))
         val r = notice.whole()
         if (whole) assertTrue("$where: the notice ${r.show()} is not whole between the bars", r.top >= glassEnd() - 0.5f && r.bottom <= navTop() + 0.5f)
+        assertTrue("$where: the notice [left=${r.left} right=${r.right}] is under a side inset (${safeLeft()}..${safeRight()})", r.beside())
         val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().whole()
         assertTrue("$where: Back is under 48 dp", back.height >= px(48f) - 0.5f)
+        assertBackBeside(where)
     }
 
     private fun checkBoundary(v: Variant): Need {
@@ -774,6 +801,31 @@ class PolicyRequestLayoutTest {
         assertTrue("the network request does not answer on 412 × 915 at 100%", answers(network, 1f))
     }
 
+    /**
+     * The device test's decision-bearing case that must answer (`PolicyRequestLayoutDeviceTest`,
+     * [PolicyRequestProbeActivity]'s short pending request at 100%): at 412 dp wide, with these simulated bars, it
+     * answers whole, offering Approve, Deny and Close request enabled, in a layout of [PROBE_FIT_HEIGHT_DP] dp
+     * less [PROBE_FIT_SPARE_DP] dp (room for a device's taller status bar), and only shows the notice one dp below its
+     * own threshold. The device test requires a window at least 412 × [PROBE_FIT_HEIGHT_DP] dp for it.
+     */
+    @Test fun the_probe_case_that_must_answer_fits_a_412_by_915_window_with_room_to_spare() {
+        val r = probeRequest(long = false, state = "pending")
+        val v = Variant("probe short pending", r, width = 412, asked = worker, controls = pending(r), notes = listOf(closeNote),
+            fields = required(r) + "Ask Worker why →")
+        width = 412
+        show {
+            PolicyRequestLayout(back = { calls += "Back" }, answers = decisionControlsDrawn(r, null), decisions = {
+                PolicyDecisions(r, null, live = true, closable = true, error = null,
+                    decide = { calls += if (it) "Approve" else "Deny" }, close = { calls += "Close request" })
+            }) {
+                PolicyRequestDetails(r, agentLabel = { "Worker" }, asked = worker, askedWrote = true, ask = { calls += "Ask" }, openConversation = null)
+            }
+        }
+        val t = checkBoundary(v).heightDp
+        assertTrue("the probe's short pending request needs $t dp: over $PROBE_FIT_HEIGHT_DP − $PROBE_FIT_SPARE_DP dp",
+            t <= PROBE_FIT_HEIGHT_DP - PROBE_FIT_SPARE_DP)
+    }
+
     // ---- scrolling the notice -------------------------------------------------------------------------------
 
     /** A window shorter than the notice: it scrolls, and Back stays whole. */
@@ -847,9 +899,18 @@ class PolicyRequestLayoutTest {
         assertEquals(listOf("Back"), calls)
     }
 
+    /** At the threshold, scrolls the details by all they can move (their bottom padding, when they are whole). */
+    private fun scrollTheDetails(where: String) {
+        compose.onNodeWithTag(PolicyRequestTags.DETAILS).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_000_000f) }
+        compose.waitForIdle()
+        val title = compose.onNodeWithTag(PolicyRequestTags.TITLE).fetchSemanticsNode().whole()
+        assertTrue("$where: the details did not scroll (title ${title.show()})", title.top < glassEnd() + px(20f) - 1f)
+    }
+
     /**
-     * The details' place is not kept across the notice: scrolled (by their bottom padding, all they can move when
-     * they are whole), then gated, then restored, they are back at their top.
+     * The details' place is not kept across the notice, nor across the shortest window's fallback (Back beside the
+     * notice, no glass bar), reached straight from the decisions: scrolled, then gated, then restored, they are back
+     * at their top.
      */
     @Test fun restored_the_details_are_at_their_top() {
         val select = showVariants()
@@ -857,14 +918,96 @@ class PolicyRequestLayoutTest {
         select(v)
         val t = need().heightDp
         at(t)
-        compose.onNodeWithTag(PolicyRequestTags.DETAILS).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 1_000_000f) }
-        compose.waitForIdle()
-        val title = compose.onNodeWithTag(PolicyRequestTags.TITLE).fetchSemanticsNode().whole()
-        assertTrue("the details did not scroll at the threshold (title ${title.show()})", title.top < glassEnd() + px(20f) - 1f)
+        scrollTheDetails("${v.name} at $t dp")
         at(t - 1)
         assertNotice("${v.name} at ${t - 1} dp")
         at(t)
         assertAnswersWhole("${v.name} restored at $t dp", v)
+
+        // Straight from the decisions to the shortest window, and straight back.
+        scrollTheDetails("${v.name} at $t dp, again")
+        at(120)
+        assertFalse("at 120 dp: the glass bar is drawn over a notice it cannot hold", exists(PolicyRequestTags.TOP_BAR))
+        assertNotice("${v.name} at 120 dp", whole = false)
+        at(t)
+        assertAnswersWhole("${v.name} restored at $t dp from 120 dp", v)
         assertEquals(emptyList<String>(), calls)
+    }
+
+    // ---- side insets: a landscape window ---------------------------------------------------------------------
+
+    /**
+     * A landscape window (440 dp wide: split screen) with a navigation bar on its right side and a display cutout on
+     * its left: the page measures its details and decisions at the width between them and draws them there. At the
+     * threshold measured on the page every text and control is whole between the side insets (and Back too), one dp
+     * below it the notice shows, and in the shortest window Back and the notice stay between the side insets.
+     */
+    @Test
+    @Config(qualifiers = "w480dp-h2600dp-xxhdpi")
+    fun side_insets_narrow_what_the_gate_measures_and_what_the_page_draws() {
+        sideNav = 48
+        cutout = 32
+        val select = showVariants()
+        // Not the long request at 200%: between these sides it needs more than the 2400 dp the test measures in.
+        for (v in listOf(variants()[0], variants()[1], variants()[4], variants()[6])) {
+            val landscape = v.copy(name = "${v.name}, landscape", width = 440, nav = 0)
+            select(landscape)
+            checkBoundary(landscape)
+            at(120)
+            assertFalse("${landscape.name} at 120 dp: the glass bar is drawn", exists(PolicyRequestTags.TOP_BAR))
+            assertNotice("${landscape.name} at 120 dp", whole = false)
+        }
+    }
+
+    // ---- live changes on the same page -----------------------------------------------------------------------
+
+    /**
+     * The same page, in a window that does not change, while what it displays changes under it: the conversation
+     * becomes known (Open conversation), the host goes offline, an error shows. Each change that no longer fits
+     * gates the page at once (the notice and Back only); in a window that holds the grown page it answers whole; when
+     * the change is undone, the decisions return in the first window, whole, the details at their top. Nothing is
+     * called by the changes.
+     */
+    @Test fun a_live_change_on_the_same_page_gates_and_recovers() {
+        var live by mutableStateOf(true)
+        var error by mutableStateOf<String?>(null)
+        var conversation by mutableStateOf(false)
+        font = 1.3f
+        show {
+            // One page, never recreated: no key on what changes.
+            PolicyRequestLayout(back = { calls += "Back" }, answers = decisionControlsDrawn(writeRestart, null), decisions = {
+                PolicyDecisions(writeRestart, null, live, closable = true, error = error,
+                    decide = { calls += if (it) "Approve" else "Deny" }, close = { calls += "Close request" })
+            }) {
+                PolicyRequestDetails(writeRestart, agentLabel = { "Worker" }, asked = worker, askedWrote = true, ask = { calls += "Ask" },
+                    openConversation = if (conversation) ({ calls += "Open conversation" }) else null)
+            }
+        }
+        val v = Variant("live", writeRestart, font = 1.3f, asked = worker, controls = pending(writeRestart), notes = listOf(closeNote),
+            fields = required(writeRestart) + "Ask Worker why →")
+        val t = need().heightDp
+        at(t)
+        assertAnswersWhole("${v.name} at $t dp", v)
+        val changes = listOf(
+            Triple("the conversation becomes known", { conversation = true }, v.copy(fields = v.fields + "Open conversation →")),
+            Triple("the host goes offline", { live = false },
+                v.copy(controls = pending(writeRestart).mapValues { false }, notes = listOf(closeNote, offlineNote))),
+            Triple("an error shows", { error = errorNote }, v.copy(notes = listOf(closeNote, errorNote))),
+        )
+        for ((what, change, grown) in changes) {
+            compose.runOnIdle { change() }
+            compose.waitForIdle()
+            assertNotice("$what, at $t dp")
+            val g = need().heightDp
+            assertTrue("$what: the page needs $g dp, not more than $t dp", g > t)
+            at(g)
+            assertAnswersWhole("$what, at $g dp", grown)
+            at(t)
+            assertNotice("$what, back at $t dp")
+            compose.runOnIdle { live = true; error = null; conversation = false }
+            compose.waitForIdle()
+            assertAnswersWhole("$what, undone at $t dp", v)
+        }
+        assertEquals("called without a tap", emptyList<String>(), calls)
     }
 }

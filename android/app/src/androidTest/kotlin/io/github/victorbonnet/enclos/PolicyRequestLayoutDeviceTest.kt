@@ -36,18 +36,24 @@ import kotlin.math.abs
  * bars, through [PolicyRequestProbeActivity] (a synthetic request only: no model, host, store or network; its
  * controls only record a tap, nothing is decided).
  *
- * Each case shows one of two pages, and the test checks the one shown:
+ * Each case shows one of three pages, and the test checks the one shown:
  *
- * - Answering: the decisions are there, and every text and control of the details and the decisions is whole
- *   between the real bars at rest, no text clipped; the decisions offer exactly the case's controls, each enabled or
- *   not as the state allows, and a real tap at a control's centre reaches an enabled one alone, a disabled one not
- *   at all.
+ * - Answering, with decision controls: the decisions are there, and every text and control of the details and the
+ *   decisions is whole between the real bars at rest, no text clipped; the decisions offer exactly the case's
+ *   controls, each enabled or not as the state allows, and a real tap at a control's centre reaches an enabled one
+ *   alone, a disabled one not at all.
+ * - An outcome (a decided request, never gated): no control besides Back, the details at their top at rest. Pinned
+ *   below the details, the outcome is whole between the real bars at rest; when the page is one scroll (the details
+ *   then the outcome), scrolled to its end the outcome is whole between the real bars, so it can be reached.
  * - The notice: no decision control exists; "Make the window taller to answer this request" is a polite live
  *   heading, and Back is the only thing to tap.
  *
  * Cases with [Case.answers] set must show that page: a decided request always answers its outcome; a short
- * window at 200% font must show the notice. Whole-window cases record which page the device's own bars and fonts
- * give. Screenshots of each case go to the target's external files `policy-layout/`, for `adb pull`.
+ * window at 200% font must show the notice; the short pending request at 100% must answer with its controls in a
+ * window at least 412 × 915 dp (the JVM test `PolicyRequestLayoutTest` measures it needing 749 dp of layout at
+ * 412 dp wide, under a 24 dp status and a 48 dp navigation bar), so native taps reach real decision controls.
+ * Other whole-window cases record which page the device's own bars and fonts give. Screenshots of each case go to
+ * the target's external files `policy-layout/`, for `adb pull`.
  */
 @RunWith(AndroidJUnit4::class)
 class PolicyRequestLayoutDeviceTest {
@@ -166,7 +172,8 @@ class PolicyRequestLayoutDeviceTest {
         val answering = read(screen) { it.hasTag(PolicyRequestTags.DECISIONS) }
         shot(screen, if (answering) "answers" else "notice")
         Log.i("PolicyRequestLayout", "${screen.name}: answers=$answering top=${top.bottom} navTop=${screen.navTop} sdk=${Build.VERSION.SDK_INT} frost=$CanFrost")
-        case.answers?.let { assertEquals("${screen.name}: whether the page answers", it, answering) }
+        val window = "%.0f × %.0f dp".format(screen.root.width / screen.density, screen.root.height / screen.density)
+        case.answers?.let { assertEquals("${screen.name}: whether the page answers, in this $window window", it, answering) }
         assertTrue("${screen.name}: the top bar ${top.show()} is under the status bar (to ${screen.statusBottom})", top.top >= screen.statusBottom - 0.5f)
 
         // ---- Back: in its bar, 48 dp, and a tap reaches it alone.
@@ -187,6 +194,10 @@ class PolicyRequestLayoutDeviceTest {
                 val r = notice.whole()
                 assertTrue("${screen.name}: the notice ${r.show()} is not whole between the bars", r.top >= glassEnd - 0.5f && r.bottom <= screen.navTop + 0.5f)
             }
+            return
+        }
+        if (case.controls.isEmpty()) {
+            checkOutcome(screen, glassEnd)
             return
         }
 
@@ -219,6 +230,49 @@ class PolicyRequestLayoutDeviceTest {
         }
     }
 
+    /** The outcome's own text for the case's state. */
+    private fun outcome(state: String) = when (state) { "approved" -> "Approved · policy updated"; "denied" -> "Denied · policy unchanged"; else -> state }
+
+    /**
+     * An outcome, never gated: nothing but Back to tap, the details at their top at rest, and the outcome whole between
+     * the real bars, at rest when it is pinned below the details, scrolled to the page's end when the page is one scroll.
+     */
+    private fun checkOutcome(screen: Screen, glassEnd: Float) {
+        val dp = { v: Float -> v * screen.density }
+        val (labels, notice) = read(screen) { all ->
+            all.filter { it.config.contains(SemanticsActions.OnClick) }.map { texts(it).trim() } to all.hasTag(PolicyRequestTags.NOTICE)
+        }
+        assertTrue("${screen.name}: the notice shows for a decided request", !notice)
+        assertEquals("${screen.name}: an outcome offers a control", listOf("Back"), labels)
+        val title = read(screen) { it.tagged(PolicyRequestTags.TITLE).whole() }
+        assertEquals("${screen.name}: the details are not at their top at rest", glassEnd + dp(20f), title.top, 1f)
+        val oneScroll = read(screen) { it.tagged(PolicyRequestTags.PAGE).config.contains(SemanticsProperties.VerticalScrollAxisRange) }
+        Log.i("PolicyRequestLayout", "${screen.name}: outcome ${if (oneScroll) "in one scroll" else "pinned"}")
+        if (oneScroll) {
+            // To the page's end, as a person scrolls to read on.
+            read(screen) { all -> all.tagged(PolicyRequestTags.PAGE).config[SemanticsActions.ScrollBy].action!!(0f, 1_000_000f) }
+            settle()
+            val (value, max) = read(screen) { all ->
+                val range = all.tagged(PolicyRequestTags.PAGE).config[SemanticsProperties.VerticalScrollAxisRange]
+                range.value() to range.maxValue()
+            }
+            assertTrue("${screen.name}: the page did not scroll ($value of $max)", max > 0f)
+            assertEquals("${screen.name}: the page did not scroll to its end", max, value, 1f)
+            shot(screen, "scrolled")
+        }
+        val cut = read(screen) { all ->
+            val decisions = all.tagged(PolicyRequestTags.DECISIONS)
+            val words = texts(decisions)
+            assertTrue("${screen.name}: the outcome '${outcome(screen.case.state)}' is not in '$words'", outcome(screen.case.state) in words)
+            nodes(decisions).mapNotNull { n ->
+                val r = n.whole()
+                val outside = r.top < glassEnd - 0.5f || r.bottom > screen.navTop + 0.5f || abs(n.boundsInRoot.height - r.height) >= 0.5f
+                if (outside) "'${own(n).take(40)}' ${r.show()} (band $glassEnd..${screen.navTop})" else null
+            }
+        }
+        assertTrue("${screen.name}: the outcome cannot be reached whole${if (oneScroll) ", scrolled to the end" else " at rest"}: $cut", cut.isEmpty())
+    }
+
     private fun run(cases: List<Case>) {
         for (case in cases) {
             val screen = open(case)
@@ -242,6 +296,14 @@ class PolicyRequestLayoutDeviceTest {
         listOf(false, true).flatMap { dark -> listOf(1f, 1.3f, 2f).flatMap { font -> listOf(false, true).map { long ->
             Case(name(dark, font, long, "pending"), dark, font, long, controls = pending(long))
         } } })
+
+    /**
+     * A decision page that fits: the short pending request at 100%, in the whole window of a device at least
+     * 412 × 915 dp, must answer, and a real tap at each control's centre reaches it (see the class's notes).
+     */
+    @Test fun a_decision_page_that_fits_answers_and_takes_real_taps() = run(listOf(
+        Case(name(false, 1f, false, "pending") + "-fits", controls = pending(false), answers = true),
+    ))
 
     /** Every other state, in the whole window. A decided request draws no control and is never gated. */
     @Test fun every_state_answers_whole_or_shows_only_the_notice() = run(listOf(

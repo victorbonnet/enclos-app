@@ -477,15 +477,17 @@ private fun TallerNotice() {
  * bottom of their last element) and the whole decisions block, and leaves [POLICY_DETAILS_LINES] lines of the
  * details' own text below their top padding ([DetailText] reports them; never less than that many lines of body
  * text). The bars and both blocks are measured each layout pass from copies
- * of the same top bar, [details] and [decisions], at the window's width and font scale, never placed. The details
+ * of the same top bar, [details] and [decisions], at the font scale and the width the page draws them in (the window's,
+ * less the sides a navigation bar or a display cutout takes, which the page and Back keep clear), never placed. The details
  * then sit under the top bar at their top, and the decisions below them, above the navigation bar ([insets]), at
  * their own height. Below that room no decision control is composed: the page shows only [POLICY_TALLER_NOTICE] (a
  * heading and a polite live region) and the top bar's Back. When the room between the bars cannot hold the notice
  * either, the glass bar goes too: Back sits beside the notice, between the status and navigation bars, and the
  * notice scrolls on its own (Back is whole down to the status bar, 48 dp and the navigation bar). The change is made
  * in the layout pass of the resize: nothing is decided, closed or confirmed by it, and an operation in flight goes
- * on; when the room returns, so do the same details and decisions, the details at their top, the controls enabled
- * as their state allows.
+ * on; when the room returns, so do the same details and decisions, the details at their top (from the notice or its
+ * fallback alike), the controls enabled as their state allows. What the page displays changing in place (a
+ * conversation, the host's freshness, an error) is measured the same way, in the next layout pass.
  *
  * Decisions that draw no control (an outcome) are never replaced: they are pinned below the details while the
  * room leaves those lines of the details' own text in view, else the page is one scroll, the details then the
@@ -505,24 +507,31 @@ internal fun PolicyRequestLayout(
     val page = rememberScrollState()
     val text = rememberTextMeasurer()
     val detailsLines = remember { DetailsLines() }
+    // The window's sides a navigation bar or a display cutout takes (landscape): the page's content, and Back in its
+    // bar, are measured and drawn between them; the glass and the page's ground still reach the edges.
+    val sides = WindowInsets.safeDrawing.union(insets).only(WindowInsetsSides.Horizontal)
     val bar: @Composable () -> Unit = {
         Box(Modifier.testTag(PolicyRequestTags.TOP_BAR)) {
-            AppBar {
-                IconButton(Glyphs.back, "Back", back)
-                Text("Sandbox policy", style = Type.name, color = p.text)
+            Box(Modifier.windowInsetsPadding(sides)) {
+                AppBar {
+                    IconButton(Glyphs.back, "Back", back)
+                    Text("Sandbox policy", style = Type.name, color = p.text)
+                }
             }
         }
     }
     SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
         val width = constraints.maxWidth
         val height = constraints.maxHeight
-        val loose = Constraints(maxWidth = width)
-        fun measured(slot: PolicyMeasure, content: @Composable () -> Unit) =
-            subcompose(slot) { Unseen(content) }.sumOf { it.measure(loose).height }
+        // The width the page draws its content in: the window's, less its sides.
+        val inner = (width - sides.getLeft(this, layoutDirection) - sides.getRight(this, layoutDirection)).coerceAtLeast(0)
+        val loose = Constraints(maxWidth = inner)
+        fun measured(slot: PolicyMeasure, at: Constraints = loose, content: @Composable () -> Unit) =
+            subcompose(slot) { Unseen(content) }.sumOf { it.measure(at).height }
         val shown = if (decisions == null) PolicyPage.Alone else {
             // The room between the bars, as GlassScaffold leaves it: below the top bar (the status bar's room, and the
-            // veil's fade where the phone cannot blur) and above the navigation bar.
-            val top = measured(PolicyMeasure.Bar) { Box(Modifier.windowInsetsPadding(WindowInsets.statusBars)) { bar() } } +
+            // veil's fade where the phone cannot blur) and above the navigation bar. The bar spans the whole window.
+            val top = measured(PolicyMeasure.Bar, Constraints(maxWidth = width)) { Box(Modifier.windowInsetsPadding(WindowInsets.statusBars)) { bar() } } +
                 if (CanFrost) 0 else Glass.fade.roundToPx()
             val between = (height - top - insets.getBottom(this)).coerceAtLeast(0)
             val held = measured(PolicyMeasure.Decisions) { Column(Modifier.fillMaxWidth().padding(DecisionsPadding), content = decisions) }
@@ -555,9 +564,12 @@ internal fun PolicyRequestLayout(
         }
         // One slot per page: the slot left behind is disposed, and with it every decision control it held.
         val placeables = subcompose(shown) {
+            // Gated, by the notice or by its fallback, the details' place goes with the page: restored, they are at
+            // their top.
+            if (shown == PolicyPage.Notice || shown == PolicyPage.Fallback) LaunchedEffect(Unit) { page.scrollTo(0) }
             if (shown == PolicyPage.Fallback) {
                 Row(Modifier.fillMaxSize().background(p.bg).testTag(PolicyRequestTags.PAGE).windowInsetsPadding(WindowInsets.statusBars)
-                    .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom))) {
+                    .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom)).windowInsetsPadding(sides)) {
                     IconButton(Glyphs.back, "Back", back)
                     Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(top = 12.dp, end = 16.dp, bottom = 12.dp)) {
                         TallerNotice()
@@ -565,27 +577,27 @@ internal fun PolicyRequestLayout(
                 }
                 return@subcompose
             }
-            // Gated, the details' place goes with the page: restored, they are at their top.
-            if (shown == PolicyPage.Notice) LaunchedEffect(Unit) { page.scrollTo(0) }
             GlassScaffold(insets = insets, top = bar) { room ->
                 val top = room.calculateTopPadding()
                 val bottom = room.calculateBottomPadding()
+                // Between the sides, at the width the gate measured.
+                val area = Modifier.fillMaxSize().testTag(PolicyRequestTags.PAGE).windowInsetsPadding(sides)
                 when (shown) {
-                    PolicyPage.Alone -> Column(Modifier.fillMaxSize().testTag(PolicyRequestTags.PAGE)) {
+                    PolicyPage.Alone -> Column(area) {
                         Column(Modifier.weight(1f).fillMaxWidth().testTag(PolicyRequestTags.DETAILS).verticalScroll(page)
                             .padding(top = top, bottom = bottom).padding(DetailsPadding), content = details)
                     }
-                    PolicyPage.Pinned -> Column(Modifier.fillMaxSize().testTag(PolicyRequestTags.PAGE)) {
+                    PolicyPage.Pinned -> Column(area) {
                         Column(Modifier.weight(1f).fillMaxWidth().testTag(PolicyRequestTags.DETAILS).verticalScroll(page)
                             .padding(top = top).padding(DetailsPadding), content = details)
                         Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.DECISIONS).padding(DecisionsPadding), content = decisions!!)
                         Spacer(Modifier.height(bottom))
                     }
-                    PolicyPage.Single -> Column(Modifier.fillMaxSize().testTag(PolicyRequestTags.PAGE).verticalScroll(page).padding(top = top, bottom = bottom)) {
+                    PolicyPage.Single -> Column(area.verticalScroll(page).padding(top = top, bottom = bottom)) {
                         Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.DETAILS).padding(DetailsPadding), content = details)
                         Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.DECISIONS).padding(DecisionsPadding), content = decisions!!)
                     }
-                    else -> Column(Modifier.fillMaxSize().testTag(PolicyRequestTags.PAGE).verticalScroll(rememberScrollState())
+                    else -> Column(area.verticalScroll(rememberScrollState())
                         .padding(top = top, bottom = bottom).padding(DetailsPadding)) { TallerNotice() }
                 }
             }
