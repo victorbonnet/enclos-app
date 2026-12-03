@@ -729,8 +729,9 @@ class ConversationDayCardsTest {
             ),
             tokens(drawn(placedOnly = true).second).dropWhile { it != "fold: 3 runtime updates" },
         )
-        // Tuesday's separator, above the open run's item, the first visible: at the bottom of the reading.
-        compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToKey("day-run-15")
+        // Tuesday's separator, above the open run's item, the first visible: at the bottom of the reading. Keyed as
+        // it was folded, above the card after notice A folded away (day-15): opening the run keeps its key.
+        compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true).performScrollToKey("day-15")
         compose.waitForIdle()
         val before = reading()
         assertEquals(before.toString(), "date: tue 4 mar", before.last())
@@ -1193,6 +1194,72 @@ class ConversationDayCardsTest {
         assertEquals(reading().toString(), listOf("date: thu 6 mar", "fold: 4 runtime updates", "status: synthetic notice E"), reading().takeLast(3))
         assertEquals(order().toString(), 1, order().count { it == "date: thu 6 mar" })
         assertEquals(order().toString(), listOf("reply: Synthetic gap reply", "date: thu 6 mar"), order().dropWhile { !it.startsWith("reply: Synthetic gap") }.take(2))
+    }
+
+    /**
+     * As above, but what arrives before Wednesday's notices is a notice of
+     * Wednesday, with a live task card placed on Wednesday after it: the run
+     * stays one, folded under Thursday's separator, and the new notice,
+     * folded away, shows only the card. Wednesday's separator now heads that
+     * card, above a status line folded away, no run's item. It is the
+     * separator being read: it keeps its node and stays where it was, to the
+     * pixel, what is older above it as it was, rather than its key following
+     * the run to Thursday's separator. Each key is given once.
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_card_after_a_notice_folded_away_before_the_days_notices_keeps_the_separator_being_read_on_its_day() {
+        val entries = long + listOf(
+            Entry(20, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(22, "agent", "status", "synthetic notice B", at(5, 9)),
+            Entry(23, "agent", "status", "synthetic notice C", at(5, 11)),
+            Entry(24, "agent", "status", "synthetic notice D", at(5, 12)),
+        )
+        val model = prepare(entries, home = true).also(::render)
+        // Folded at the newest: Wednesday's separator above its last notice; Tuesday shows nothing.
+        assertEquals(listOf("date: wed 5 mar", "fold: 4 runtime updates", "status: synthetic notice D"), reading().takeLast(3))
+        assertTrue(order().toString(), "date: tue 4 mar" !in order())
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        list.performScrollToKey("day-run-20")
+        compose.waitForIdle()
+        // Wednesday's separator at the bottom of the reading, the folded run below the screen.
+        val before = reading()
+        assertEquals(before.toString(), "date: wed 5 mar", before.last())
+        assertTrue(before.toString(), before.none { it.startsWith("status: ") || it.startsWith("fold: ") || it.startsWith("date: tue") || it.startsWith("date: thu") })
+        val top = topOf("date: wed 5 mar")
+        val node = compose.onNodeWithText("wed 5 mar").fetchSemanticsNode().id
+
+        // One sync: a notice of Wednesday before the day's others, a card placed after it on Wednesday, and Thursday's notice.
+        arrives(model, Entry(21, "agent", "status", "synthetic notice W", at(5, 8)))
+        task(model, "t_live", "Synthetic live task", "running", at(5, 8, 30))
+        arrives(model, Entry(25, "agent", "status", "synthetic notice E", at(6, 9)))
+        compose.waitForIdle()
+        assertEquals((1L..14L) + (20L..25L), model.lines[id].orEmpty().map { it.seq })
+        assertEquals(1, model.taskCards(model.conversations.single { it.id == id }).size)
+        // Wednesday's separator where it was, the same node, still the bottom of the reading; nothing below it read.
+        val after = reading()
+        assertEquals(before, after)
+        assertEquals(top, topOf("date: wed 5 mar"), 1f)
+        assertEquals(node, compose.onNodeWithText("wed 5 mar").fetchSemanticsNode().id)
+        // Each day's separator once; Tuesday's and Wednesday's notices folded away.
+        assertEquals(order().toString(), 1, order().count { it == "date: wed 5 mar" })
+        assertEquals(order().toString(), 1, order().count { it == "date: thu 6 mar" })
+        assertTrue(order().toString(), "date: tue 4 mar" !in order())
+        // At the newest: the card, then the run folded under Thursday's separator.
+        list.performScrollToIndex(0)
+        compose.waitForIdle()
+        assertEquals(
+            reading().toString(),
+            listOf("task card: Synthetic live task", "date: thu 6 mar", "fold: 6 runtime updates", "status: synthetic notice E"),
+            reading().takeLast(4),
+        )
+        compose.onNode(hasContentDescription("Synthetic live task", substring = true), useUnmergedTree = true).assertHasClickAction()
+        // The separator's key still Wednesday's, the card just below it.
+        list.performScrollToKey("day-run-20")
+        compose.waitForIdle()
+        assertEquals(reading().toString(), "date: wed 5 mar", reading().last())
+        val placed = tokens(drawn(placedOnly = true).second)
+        assertEquals(placed.toString(), listOf("date: wed 5 mar", "task card: Synthetic live task"), placed.dropWhile { it != "date: wed 5 mar" }.take(2))
     }
 
     /**

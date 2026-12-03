@@ -700,6 +700,38 @@ class HistoryPlanTest {
     }
 
     /**
+     * As above, but what one sync brings before Wednesday's notices is a
+     * notice of Wednesday (21), a live task card placed on Wednesday after
+     * it, and Thursday's notice 25: the run stays one, folded under
+     * Thursday's separator; 21, folded away, shows the card, so Wednesday's
+     * separator heads it, above a status line no run's item draws. It keeps
+     * its key there rather than leaving it to Thursday's; every key once,
+     * and the next composition keeps them.
+     */
+    @Test fun a_separator_keeps_its_key_on_its_day_above_a_card_after_a_status_line_folded_away() {
+        val lines = listOf(person(1, at(1, 10)), status(20, at(2, 9)), status(22, at(3, 9)), status(23, at(3, 11)), status(24, at(3, 12)))
+        val folded = keysWithLines(lines, null)
+        assertEquals(listOf<Any>("run-20", "day-run-20", 1L, "day-1"), itemsWithLines(lines, folded))
+        val filled = lines.take(2) + status(21, at(3, 8)) + lines.drop(2) + status(25, at(4, 9))
+        val task = AgentTask("synthetic-host", "t_synthetic", "Synthetic task", "box/agent", null, "synthetic-conversation", TaskState.Running, at(3, 8) + 1_800, null)
+        val cards = mapOf(2 to listOf(task))
+        val plan = historyPlan(filled, emptySet(), { cards[it]?.firstOrNull()?.placed }, day)
+        assertEquals(setOf(0, 2, 6), plan.separators)
+        val split = runKeysOf(plan, folded.kept, day, filled)
+        assertEquals(mapOf(1L to "day-1", 21L to "day-run-20"), split.lines)
+        assertEquals(mapOf(20L to "day-run-20-2"), split.days)
+        val items = historyItems(
+            filled, plan, cards,
+            key = { split.runs.getValue(it.run) }, day = { split.days.getValue(it.run) }, lineDay = { split.lines.getValue(it.seq) },
+        ).map { it.key }
+        assertEquals(listOf<Any>("run-20", "day-run-20-2", HistoryItem.Card(2, task).key, "day-run-20", 1L, "day-1"), items)
+        assertEquals(items.size, items.toSet().size)
+        val again = runKeysOf(plan, split.kept, day, filled)
+        assertEquals(split.lines, again.lines)
+        assertEquals(split.days, again.days)
+    }
+
+    /**
      * One day's run (Tuesday's 10, 11, 13 and 14) split by a reply (12),
      * open and folded: the separator heads the older part, the newer has
      * none. The reply gone, the parts join, under the same separator, with

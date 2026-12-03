@@ -1931,7 +1931,8 @@ internal data class KeysKept(
 /**
  * Each run's key in the list ([runKeys]) and its separator's ([dayKeys]),
  * by the run's first line's seq ([StatusItem.run]); [lines], the key of the
- * separator above a line of no run (a bubble, a task line), by its seq;
+ * separator above a line of no run's item (a bubble, a task line, a status
+ * line folded away showing its steps, usage or a card), by its seq;
  * [kept], what the next keys are given from.
  */
 internal data class RunKeys(
@@ -1967,8 +1968,11 @@ internal fun runKeysOf(
     }
     val keys = runKeys(runs, kept.runs)
     val headed = items.map { (_, item) -> if (item.open) item.members else listOf(item.members.last()) + item.members.dropLast(1) }
-    // The separators above a line of no run, each as a run of that line, its seq the base of a new key ("day-" and it).
-    val own = plan.separators.filter { i -> lines.getOrNull(i)?.let { drawnAs(it) != Drawn.Status } == true }.sorted()
+    // The separators above a line of no run's item (a bubble, a task line, a status line folded away showing its
+    // steps, usage or a card of its day), each as a run of that line, its seq the base of a new key ("day-" and it):
+    // every one historyItems draws but those heading a run's item, or inside an open one's.
+    val inRuns = items.flatMap { (end, item) -> if (item.open) (end - item.count + 1)..end else end..end }.toSet()
+    val own = plan.separators.filter { i -> i !in inRuns && lines.getOrNull(i) != null }.sorted()
     val seqs = own.map { lines[it].seq }
     // The runs (0 until runs.size) and those lines (after), in the history's order: their separators' keys given together.
     val order = (heads.mapIndexed { r, at -> at to r } + own.mapIndexed { l, at -> at to runs.size + l }).sortedBy { it.first }.map { it.second }
@@ -2287,7 +2291,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             lines, plan, cardsAfter,
             key = { runKey.runs.getValue(it.run) },
             day = { runKey.days.getValue(it.run) },
-            // A status line folded away with steps or usage of its own heads its separator, keyed by its seq as before.
+            // Each separator above a line of no run's item (a status line folded away showing a card of its day too) is given with the runs'.
             lineDay = { runKey.lines[it.seq] ?: "day-${it.seq}" },
         )
     }
