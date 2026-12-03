@@ -162,7 +162,7 @@ class HistoryPlanTest {
 
     @Test fun a_status_line_arriving_in_an_open_run_keeps_it_open_and_its_items_keys() {
         val lines = listOf(person(1, at(1, 10)), status(2, at(2, 9)), status(3, at(3, 9)))
-        // Opened by its first line, as the screen does.
+        // Opened by its first line alone (the screen puts every line of it there: below).
         val before = plan(lines, expanded = setOf(2L))
         assertEquals(mapOf(1 to (listOf(2L) to true), 2 to (listOf(3L) to false)), before.drawn())
         // A line on day 3 joins the last day's item; one on day 4 starts its own. The run stays open, one control, its count grown.
@@ -177,6 +177,85 @@ class HistoryPlanTest {
         assertEquals(listOf("run-2"), plan(lines + status(4, at(3, 10))).status.values.map { it.key })
         // Opened by any of its lines (one that was its first before an older one came back): still open.
         assertEquals(setOf(true), plan(lines + status(4, at(3, 10)), expanded = setOf(3L)).status.values.map { it.open }.toSet())
+    }
+
+    /**
+     * A reply a sync brings into an open run (seq 12, between 11 and 13)
+     * splits it in two: opened as the screen opens it, every line of it in
+     * the expanded set, both parts stay open, each with its own control.
+     * Opened by its first line only, the part after the reply would fold
+     * away the notice being read.
+     */
+    @Test fun a_reply_splitting_an_open_run_leaves_both_parts_open() {
+        val lines = listOf(person(1, at(1, 10)), status(10, at(2, 9)), status(11, at(2, 10)), status(13, at(3, 9)), status(14, at(3, 10)))
+        val opened = setOf(10L, 11L, 13L, 14L)
+        assertEquals(mapOf(2 to (listOf(10L, 11L) to true), 4 to (listOf(13L, 14L) to false)), plan(lines, expanded = opened).drawn())
+        val filled = lines.take(3) + reply(12, at(3, 8)) + lines.drop(3)
+        val split = plan(filled, expanded = opened)
+        assertEquals(mapOf(2 to (listOf(10L, 11L) to true), 5 to (listOf(13L, 14L) to true)), split.drawn())
+        assertEquals(setOf(true), split.status.values.map { it.open }.toSet())
+        assertEquals(listOf("run-10", "run-13"), split.status.toSortedMap().values.map { it.key })
+        // Day 2 heads the item that draws its notices; day 3 the reply, its first line shown, once.
+        assertEquals(setOf(0, 2, 3), split.separators)
+        // Opened by the first line alone, the later part folds: notice 13 is no longer drawn.
+        assertEquals(mapOf(2 to (listOf(10L, 11L) to true), 5 to (listOf(14L) to true)), plan(filled, expanded = setOf(10L)).drawn())
+    }
+
+    /**
+     * Five messages on day 1, a run over days 2 to 4 with nothing else on
+     * them, a reply on day 4: the run open adds four items (two later days,
+     * each with its separator) between the reply and what is older.
+     */
+    private val readingLines = (1L..5L).map { person(it, at(1, it.toInt())) } +
+        listOf(status(6, at(2, 9)), status(7, at(3, 9)), status(8, at(4, 9)), reply(9, at(4, 10)))
+
+    private fun items(lines: List<Line>, expanded: Set<Long> = emptySet()) = historyItems(lines, plan(lines, expanded), emptyMap())
+
+    @Test fun history_items_are_in_the_lists_order_newest_first_each_line_with_its_separator_above() {
+        assertEquals(
+            listOf<Any>(9L, "run-6", "day-run-6", 5L, 4L, 3L, 2L, 1L, "day-1"),
+            items(readingLines).map { it.key },
+        )
+        assertEquals(
+            listOf<Any>(9L, "status-8", "day-status-8", "status-7", "day-status-7", "run-6", "day-run-6", 5L, 4L, 3L, 2L, 1L, "day-1"),
+            items(readingLines, expanded = setOf(6L, 7L, 8L)).map { it.key },
+        )
+        // Steps above their line, usage below it.
+        val stepped = readingLines.map {
+            when (it.seq) {
+                9L -> it.copy(steps = listOf(Step("c1", "ls", null, done = true)), usage = UsageTotal(calls = 1))
+                else -> it
+            }
+        }
+        assertEquals(listOf<Any>("usage-9", 9L, "steps-9", "run-6"), items(stepped).map { it.key }.take(4))
+    }
+
+    /**
+     * The reading position a restored screen gets (its runs folded, which
+     * are open not being saved): what is older than an open run keeps its
+     * item and offset, four items nearer the newest; what is within the run
+     * goes to its folded item; what is below the history keeps its place.
+     */
+    @Test fun a_restored_place_is_the_same_item_in_the_history_folded() {
+        val open = items(readingLines, expanded = setOf(6L, 7L, 8L))
+        val folded = items(readingLines)
+        // Two items below the history (a bridge's notice, the working bubble, say).
+        val below = 2
+        fun place(key: Any?, offset: Int = 17) = restoredPlace(below + open.indexOfFirst { it.key == key }.coerceAtLeast(0), offset, key, open, folded, readingLines)
+        // Message 3, older than the run: the same message, at the same offset.
+        assertEquals(below + 5 to 17, place(3L))
+        assertEquals(3L, folded[place(3L).first - below].key)
+        assertEquals(below + 8 to 17, place("day-1"))
+        // Within the run: its folded item, from its edge.
+        assertEquals(below + 1 to 0, place("status-7"))
+        assertEquals(below + 1 to 0, place("day-status-8"))
+        assertEquals(below + 1 to 0, place("run-6"))
+        // The separator above the run's control, and the newest: the same item.
+        assertEquals(below + 2 to 17, place("day-run-6"))
+        assertEquals(below to 17, place(9L))
+        // Not of the history: where it was.
+        assertEquals(1 to 17, restoredPlace(1, 17, "working", open, folded, readingLines))
+        assertEquals(1 to 17, restoredPlace(1, 17, null, open, folded, readingLines))
     }
 
     @Test fun a_run_expanded_by_another_key_stays_folded() {

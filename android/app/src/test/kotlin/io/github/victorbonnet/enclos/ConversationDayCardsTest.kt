@@ -373,6 +373,52 @@ class ConversationDayCardsTest {
         )
     }
 
+    /**
+     * Reading an open run, a reply a sync brings into a gap within it (seq
+     * 12, between Tuesday's notices 10 and 11 and Wednesday's 13 and 14)
+     * splits it in two: both parts stay open, each with its own control (a
+     * run of its own), every notice still shown, Wednesday's where they were,
+     * the reply in order under Wednesday's separator.
+     */
+    @Test fun a_reply_filling_a_gap_in_an_open_run_leaves_every_notice_shown_in_place() {
+        val entries = listOf(
+            Entry(1, "person", "message", "Synthetic hello", at(3, 10)),
+            Entry(10, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(11, "agent", "status", "synthetic notice B", at(4, 10)),
+            Entry(13, "agent", "status", "synthetic notice C", at(5, 9)),
+            Entry(14, "agent", "status", "synthetic notice D", at(5, 10)),
+            Entry(15, "agent", "reply", "Synthetic reply", at(5, 11)),
+        )
+        val model = prepare(entries).also(::render)
+        compose.onNodeWithText("4 runtime updates").performClick()
+        compose.waitForIdle()
+        assertEquals(
+            listOf(
+                "date: mon 3 mar", "message: Synthetic hello",
+                "date: tue 4 mar", "fold: 4 runtime updates", "status: synthetic notice A", "status: synthetic notice B",
+                "date: wed 5 mar", "status: synthetic notice C", "status: synthetic notice D", "reply: Synthetic reply",
+            ),
+            order(),
+        )
+        val top = topOf("status: synthetic notice C")
+
+        val gap = Entry(12, "agent", "reply", "Synthetic gap reply", at(5, 8))
+        known = known + gap
+        receive(model, gap)
+        compose.waitForIdle()
+        assertEquals(listOf(1L, 10L, 11L, 12L, 13L, 14L, 15L), model.lines[id].orEmpty().map { it.seq })
+        assertEquals(
+            listOf(
+                "date: mon 3 mar", "message: Synthetic hello",
+                "date: tue 4 mar", "fold: 2 runtime updates", "status: synthetic notice A", "status: synthetic notice B",
+                "date: wed 5 mar", "reply: Synthetic gap reply",
+                "fold: 2 runtime updates", "status: synthetic notice C", "status: synthetic notice D", "reply: Synthetic reply",
+            ),
+            order(),
+        )
+        assertEquals(top, topOf("status: synthetic notice C"), 1f)
+    }
+
     /** Offline, then connected again with the same history sent again: the reading, expanded, is the same throughout. */
     @Test fun a_reconnection_and_its_sync_change_no_separator_or_order() {
         val model = prepare(history).also(::render)
@@ -430,6 +476,53 @@ class ConversationDayCardsTest {
         restoration.emulateSavedInstanceStateRestore()
         compose.waitForIdle()
         assertEquals(historyFolded, order())
+    }
+
+    /**
+     * A screen restored while reading older than a run that was open, in a
+     * short window: the run reads folded again (which runs are open is not
+     * saved), and the reading is where it was, the same messages at the same
+     * place, not four items further into the history (the run's two later
+     * days, each with its separator, that folded away).
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_restored_screen_keeps_the_reading_older_than_a_run_that_was_open() {
+        // Monday's fourteen messages; the run over Tuesday to Thursday, nothing else on Tuesday or Wednesday; a reply on Thursday.
+        val entries = long + listOf(
+            Entry(15, "agent", "status", "synthetic notice A", at(4, 9)),
+            Entry(16, "agent", "status", "synthetic notice B", at(5, 9)),
+            Entry(17, "agent", "status", "synthetic notice C", at(6, 9)),
+            Entry(18, "agent", "reply", "Synthetic reply", at(6, 10)),
+        )
+        val model = prepare(entries)
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent { EnclosTheme(dark = false) { ConversationScreen(model, id) {} } }
+        compose.waitForIdle()
+        compose.onNodeWithText("3 runtime updates").performClick()
+        compose.waitForIdle()
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        list.performScrollToKey(8L)
+        compose.waitForIdle()
+        // A drag, as the person scrolls up to read.
+        list.performTouchInput { swipeDown(startY = centerY - 60f, endY = centerY + 60f) }
+        compose.waitForIdle()
+        val before = visible()
+        // Older than the run: none of it on screen.
+        assertTrue(before.toString(), before.isNotEmpty() && before.none { it.startsWith("status: ") || it.startsWith("fold: ") })
+        val anchor = before.last { it.startsWith("message: ") || it.startsWith("reply: ") }
+        val top = topOf(anchor)
+
+        restoration.emulateSavedInstanceStateRestore()
+        compose.waitForIdle()
+        assertEquals(before, visible())
+        assertEquals(top, topOf(anchor), 1f)
+        // The run, folded: its control and its last notice.
+        list.performScrollToKey("run-15")
+        compose.waitForIdle()
+        val run = visible()
+        assertTrue(run.toString(), "fold: 3 runtime updates" in run && "status: synthetic notice C" in run)
+        assertTrue(run.toString(), "status: synthetic notice A" !in order() && "status: synthetic notice B" !in order())
     }
 
     /**
@@ -533,6 +626,9 @@ class ConversationDayCardsTest {
 
     /** Where the control with [label] is: the top of its bounds. */
     private fun controlTop(label: String) = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot.top
+
+    /** Where what reads as [token] (one of [visible]'s) is drawn: the top of its bounds. */
+    private fun topOf(token: String) = drawn(placedOnly = true).second.first { token(it.second, it.third) == token }.first.top
 
     /**
      * A run at the newest, over three days, with enough of the middle day to
@@ -773,6 +869,47 @@ class ConversationDayCardsTest {
         val newest = visible()
         assertEquals(newest.toString(), listOf("reply: Synthetic late reply", "reply: Synthetic newer reply"), newest.takeLast(2))
         assertEquals(1, order().count { it.startsWith("fold: ") })
+    }
+
+    /**
+     * A run of one notice a day for 600 days, a reply after it, in a short
+     * window: opened from the newest, its later days put far more than 64
+     * screens between the reply and its control. The list goes to the
+     * control's item by its index, however far: the control is where it was
+     * tapped, the run's first notice under it under its own day; folded
+     * again from there, the screen is the one before.
+     */
+    @Test
+    @Config(qualifiers = "en-rUS-w411dp-h360dp")
+    fun a_run_far_longer_than_the_window_opens_and_closes_with_its_control_where_it_was_tapped() {
+        val days = 600
+        // Monday 1 January 2024, 09:00 in Paris.
+        val first = ZonedDateTime.of(2024, 1, 1, 9, 0, 0, 0, zone)
+        val entries = listOf(Entry(1, "person", "message", "Synthetic hello", first.minusDays(1).toEpochSecond())) +
+            (0 until days).map { n -> Entry(2L + n, "agent", "status", "synthetic notice %03d".format(n), first.plusDays(n.toLong()).toEpochSecond()) } +
+            Entry(2L + days, "agent", "reply", "Synthetic late reply", first.plusDays(days - 1L).plusHours(1).toEpochSecond())
+        prepare(entries).also(::render)
+        val fold = "$days runtime updates"
+        val before = visible()
+        assertEquals(before.toString(), listOf("fold: $fold", "status: synthetic notice 599", "reply: Synthetic late reply"), before.takeLast(3))
+        val top = controlTop(fold)
+
+        compose.onNodeWithText(fold).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
+        assertEquals(top, controlTop(fold), 1f)
+        val open = visible()
+        val shown = open.indexOf("fold: $fold")
+        assertEquals(open.toString(), "status: synthetic notice 000", open.getOrNull(shown + 1))
+        assertEquals(open.toString(), "date: mon 1 jan", open.getOrNull(shown - 1))
+        assertEquals(open.toString(), 1, open.count { it == "fold: $fold" })
+        assertTrue(open.toString(), "reply: Synthetic late reply" !in open)
+
+        compose.onNodeWithText(fold).performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText(fold).assertIsDisplayed().assertHasClickAction()
+        assertEquals(top, controlTop(fold), 1f)
+        assertEquals(before, visible())
     }
 
     // ---------- Fixture ----------

@@ -64,6 +64,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -84,8 +85,10 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -1616,8 +1619,9 @@ internal data class HistoryPlan(val status: Map<Int, StatusItem>, val separators
  * Where [lines] draw their status lines and their day separators (issue #122).
  *
  * A run of status lines ([statusRuns]) folded shows its last line under the
- * count; one open, any of its lines' seqs in [expanded] (so a line arriving
- * in the run, or before it, leaves it open), shows every line, the control above
+ * count; one open, any of its lines' seqs in [expanded] (the screen puts all
+ * of them there, so a line arriving in the run, or before it, leaves it open,
+ * and one that splits it in two leaves both open), shows every line, the control above
  * the first, in items of the same day with nothing else of the history in
  * between: a day, steps above a line, its usage or a task card after it
  * ([cardAfter], the time the first of them was placed, null for none) each
@@ -1686,30 +1690,119 @@ internal fun historyPlan(
 }
 
 /**
- * Where a run's control was when tapped: its item's [key], that item's far
- * edge ([far], its top in the reversed list, where the control is) from the
- * list's start, and whether the tap [opening] the run.
+ * One item of a conversation's history in its list, in the list's order,
+ * newest first (it is drawn bottom-up): its [key] in the list, and [line],
+ * the index of the line it is about (-1: task cards placed before the first).
  */
-private class RunAnchor(val key: Any, val far: Int, val opening: Boolean)
+internal sealed interface HistoryItem {
+    val key: Any
+    val line: Int
+
+    /** A live task card, after the line it follows in time. */
+    data class Card(override val line: Int, val task: AgentTask) : HistoryItem {
+        override val key: Any get() = "task-${task.sandbox}/${task.id}"
+    }
+
+    /** What the line's answer used. */
+    data class Usage(override val line: Int, val seq: Long) : HistoryItem {
+        override val key: Any get() = "usage-$seq"
+    }
+
+    /** The line itself: a bubble, a task line, or the status lines it draws ([status]). */
+    data class Entry(override val line: Int, override val key: Any, val status: StatusItem?) : HistoryItem
+
+    /** The steps that led to the line's answer, folded above it. */
+    data class Steps(override val line: Int, val seq: Long) : HistoryItem {
+        override val key: Any get() = "steps-$seq"
+    }
+
+    /** The day's separator, above the first thing of that day shown. */
+    data class Day(override val line: Int, override val key: Any) : HistoryItem
+}
+
+/**
+ * The items [lines] are drawn in, as [plan] says, with the task cards after
+ * each line ([cardsAfter], by its index; -1, before the first), in the list's
+ * order: what the list draws, and where each of them is, by its index.
+ */
+internal fun historyItems(lines: List<Line>, plan: HistoryPlan, cardsAfter: Map<Int, List<AgentTask>>): List<HistoryItem> = buildList {
+    // Newest lowest, as the list is drawn bottom-up.
+    fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { add(HistoryItem.Card(index, it)) }
+    for (i in lines.indices.reversed()) {
+        val line = lines[i]
+        cardsAt(i)
+        if (line.usage != null) add(HistoryItem.Usage(i, line.seq))
+        // A status line folded away, or drawn in a later line's item, has none.
+        val status = plan.status[i]
+        if (drawnAs(line) != Drawn.Status || status != null) add(HistoryItem.Entry(i, status?.key ?: line.seq, status))
+        if (line.steps.isNotEmpty()) add(HistoryItem.Steps(i, line.seq))
+        // Keyed as the item it heads, so a line arriving in that item keeps it.
+        if (i in plan.separators) add(HistoryItem.Day(i, status?.let { "day-${it.key}" } ?: "day-${line.seq}"))
+    }
+    cardsAt(-1)
+}
+
+/**
+ * The index in [list] of [history]'s item keyed [key], null when it has
+ * none. The history is the list's last items, after what is below it (the
+ * bridge's notices, the working bubble, held cards no message introduces):
+ * where it starts is read from one of its items the list has placed, or,
+ * with none placed, from the list's end.
+ */
+private fun indexIn(list: LazyListState, history: List<HistoryItem>, key: Any): Int? {
+    val at = history.indexOfFirst { it.key == key }.takeIf { it >= 0 } ?: return null
+    val layout = list.layoutInfo
+    val start = layout.visibleItemsInfo.firstNotNullOfOrNull { info ->
+        history.indexOfFirst { it.key == info.key }.takeIf { it >= 0 }?.let { info.index - it }
+    } ?: (layout.totalItemsCount - history.size)
+    return (start + at).takeIf { it in 0 until layout.totalItemsCount }
+}
+
+/**
+ * Where a restored screen shows what the list shows now, its first visible
+ * item at [index] and [offset], keyed [key]: in [folded], the history as a
+ * restored screen draws it (every run folded: which are open is not saved),
+ * rather than in [history], as it is drawn now. An open run's later days
+ * are items that fold away, so the index of what is older than it changes.
+ * Within an open run, the reading goes to the run's folded item, from its
+ * edge. Anything not of the history is below it, where no run changes it.
+ */
+internal fun restoredPlace(index: Int, offset: Int, key: Any?, history: List<HistoryItem>, folded: List<HistoryItem>, lines: List<Line>): Pair<Int, Int> {
+    val now = history.indexOfFirst { it.key == key }
+    if (key == null || now < 0) return index to offset
+    val start = index - now
+    val item = history[now]
+    val open = (item as? HistoryItem.Entry)?.status?.open == true
+    val same = folded.indexOfFirst { it.key == key }
+    if (same >= 0 && !open) return start + same to offset
+    val seq = lines.getOrNull(item.line)?.seq ?: return index to offset
+    val run = folded.indexOfFirst { it is HistoryItem.Entry && it.status?.members?.contains(seq) == true }
+    return if (run >= 0) start + run to 0 else index to offset
+}
+
+/**
+ * Where a run's control was when tapped: its item's [key], and that item's
+ * far edge ([far], its top in the reversed list, where the control is) from
+ * the list's start.
+ */
+private class RunAnchor(val key: Any, val far: Int)
 
 /**
  * Scrolls [list] so the run's control is back where [anchor] says it was
  * tapped. The list keeps its first visible item in place: opening a run
  * below newer lines adds its later days between them and the control, which
- * they push up the screen, maybe off it; closing one being read from its
- * middle can leave the control below the screen. Off screen, the control's
- * item is looked for a screen at a time, up the history when opening, down
- * when closing; at either end of the list, it stays as near as the list goes.
+ * they push up the screen, maybe far off it; closing one being read from its
+ * middle can leave the control below the screen. Off screen, the list goes
+ * straight to the control's item by its index ([index], null when the item
+ * is gone), however far it is; at either end of the list, the control stays
+ * as near as the list goes.
  */
-private suspend fun keepInPlace(list: LazyListState, anchor: RunAnchor) = list.scroll {
-    repeat(64) {
-        val info = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchor.key }
-        if (info != null) {
-            scrollBy((info.offset + info.size - anchor.far).toFloat())
-            return@scroll
-        }
-        val screen = (list.layoutInfo.viewportEndOffset - list.layoutInfo.viewportStartOffset).toFloat()
-        if (scrollBy(if (anchor.opening) screen else -screen) == 0f) return@scroll
+private suspend fun keepInPlace(list: LazyListState, anchor: RunAnchor, index: () -> Int?) {
+    fun placed() = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == anchor.key }
+    if (placed() == null) list.scrollToItem(index() ?: return)
+    list.scroll {
+        val info = placed() ?: return@scroll
+        scrollBy((info.offset + info.size - anchor.far).toFloat())
     }
 }
 
@@ -1785,17 +1878,41 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     val openRuns = statusExpanded.filterValues { it }.keys
     // Days are the phone's calendar dates (Times.localDate): a change of its time zone moves them at the next composition.
     val zone = java.time.ZoneId.systemDefault()
-    val plan = remember(lines, cardsAfter, openRuns, zone) { historyPlan(lines, openRuns, { cardsAfter[it]?.firstOrNull()?.placed }) }
+    val cardAfter: (Int) -> Long? = { cardsAfter[it]?.firstOrNull()?.placed }
+    val plan = remember(lines, cardsAfter, openRuns, zone) { historyPlan(lines, openRuns, cardAfter) }
+    // The history's items, in the list's order: what it draws, and where each is.
+    val history = remember(lines, cardsAfter, plan) { historyItems(lines, plan, cardsAfter) }
+    val currentHistory by rememberUpdatedState(history)
     // What the person writes, kept when they leave and come back.
     val draft = model.unsent[id].orEmpty()
     // Why the last message could not go (too long, say): the draft stays.
     var unsent by remember { mutableStateOf<String?>(null) }
-    val list = rememberLazyListState()
+    // The reading position, saved as the list's own is (its first visible
+    // item and offset), but as a restored screen draws the history: with
+    // every run folded, since which are open is not saved.
+    val list = rememberSaveable(
+        saver = listSaver<LazyListState, Int>(
+            save = { state ->
+                val index = state.firstVisibleItemIndex
+                val offset = state.firstVisibleItemScrollOffset
+                val (restored, from) = if (openRuns.isEmpty()) index to offset else {
+                    val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+                    val folded = historyItems(lines, historyPlan(lines, emptySet(), cardAfter), cardsAfter)
+                    restoredPlace(index, offset, key, history, folded, lines)
+                }
+                listOf(restored, from)
+            },
+            restore = { LazyListState(it[0], it[1]) },
+        ),
+    ) { LazyListState() }
     // Whether the person is at the newest: the first item (the list is
     // reversed) at its very end. Read when a scroll ends, theirs or the
     // list's own, not when a message arrives, which shifts the first
     // visible item; within a long message, the offset says they scrolled up.
-    var atNewest by remember { mutableStateOf(true) }
+    // A screen restored reading older starts where it was, not at the newest.
+    var atNewest by remember {
+        mutableStateOf(Snapshot.withoutReadObservation { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4 })
+    }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
             if (!scrolling) atNewest = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4
@@ -1823,7 +1940,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     // run being read in place.
     LaunchedEffect(list, openRuns) {
         withFrameNanos {}
-        toggled?.let { keepInPlace(list, it) }
+        toggled?.let { anchor -> keepInPlace(list, anchor) { indexIn(list, currentHistory, anchor.key) } }
         toggled = null
         atNewest = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4
     }
@@ -1942,34 +2059,26 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 }
             }
             val runtime = model.statusSource(conversation)
-            // A task card after the message it follows in time, newest lowest, as the list is drawn bottom-up.
-            fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { task ->
-                item(key = "task-${task.sandbox}/${task.id}") {
-                    Arriving { TaskCard(task, model.agentLabel(task.assigneeAddress), now) { model.taskDetails.show(task.key) } }
-                }
-            }
-            for (i in lines.indices.reversed()) {
-                val line = lines[i]
-                cardsAt(i)
-                line.usage?.let { used -> item(key = "usage-${line.seq}") { Arriving { UsageNote(usageLine(used)) } } }
-                // The runtime about itself: a quiet line, not a bubble. One
-                // with files is drawn as a message, so they show. A status
-                // line folded away, or drawn in a later line's item, has none.
+            // A line's own item. The runtime about itself: a quiet line, not a
+            // bubble. One with files is drawn as a message, so they show.
+            fun lineItem(entry: HistoryItem.Entry) {
+                val line = lines[entry.line]
                 val drawn = drawnAs(line)
-                val statusItem = plan.status[i]
+                val statusItem = entry.status
                 // The item with a run's control is the run's, folded or expanded
                 // (its first day's then), and keeps its key as lines arrive: the
                 // control stays the same node where the person tapped it.
-                val itemKey: Any = statusItem?.key ?: line.seq
-                if (drawn != Drawn.Status || statusItem != null) item(key = itemKey) {
+                val itemKey: Any = entry.key
+                item(key = itemKey) {
                     if (statusItem != null) {
                         Arriving {
                             Column {
                                 if (statusItem.control) TextLink("${statusItem.count} runtime updates") {
                                     toggled = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == itemKey }
-                                        ?.let { RunAnchor(itemKey, it.offset + it.size, opening = !statusItem.open) }
-                                    // Closed, none of its lines keeps it open, whichever opened it.
-                                    if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusExpanded[statusItem.run] = true
+                                        ?.let { RunAnchor(itemKey, it.offset + it.size) }
+                                    // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
+                                    // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
+                                    if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusItem.members.forEach { statusExpanded[it] = true }
                                 }
                                 statusItem.notices.forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
                             }
@@ -2012,21 +2121,33 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                     }
                 }
+            }
+            // The history, newest lowest, as the list is drawn bottom-up (historyItems).
+            for (entry in history) when (entry) {
+                // A task card after the message it follows in time.
+                is HistoryItem.Card -> item(key = entry.key) {
+                    val task = entry.task
+                    Arriving { TaskCard(task, model.agentLabel(task.assigneeAddress), now) { model.taskDetails.show(task.key) } }
+                }
+                is HistoryItem.Usage -> lines[entry.line].usage?.let { used -> item(key = entry.key) { Arriving { UsageNote(usageLine(used)) } } }
+                is HistoryItem.Entry -> lineItem(entry)
                 // The steps that led to an answer, folded above it.
-                line.steps.takeIf { it.isNotEmpty() }?.let { done ->
-                    item(key = "steps-${line.seq}") {
+                is HistoryItem.Steps -> {
+                    val line = lines[entry.line]
+                    item(key = entry.key) {
                         Arriving {
-                            ToolSteps(done, live = false, expanded = opened[line.seq] == true) {
+                            ToolSteps(line.steps, live = false, expanded = opened[line.seq] == true) {
                                 opened[line.seq] = opened[line.seq] != true
                             }
                         }
                     }
                 }
                 // A day's separator heads the first thing of that day shown, never a line folded away.
-                // Keyed as the item it heads, so a line arriving in that item keeps it.
-                if (i in plan.separators) item(key = plan.status[i]?.let { "day-${it.key}" } ?: "day-${line.seq}") { Arriving { DaySeparator(Times.day(line.time)) } }
+                is HistoryItem.Day -> {
+                    val time = lines[entry.line].time
+                    item(key = entry.key) { Arriving { DaySeparator(Times.day(time)) } }
+                }
             }
-            cardsAt(-1)
         }
         if (conversation.group) {
             // Members to address, as the person types `@`.
