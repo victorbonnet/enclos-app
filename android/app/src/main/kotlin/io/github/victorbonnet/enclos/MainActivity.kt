@@ -77,6 +77,8 @@ internal sealed interface Route {
     data class RoutinesPage(val address: String, val fromAgent: Boolean = false, val inSandbox: Boolean = false) : Route
     /** An agent's model, opened from its page. */
     data class ModelPage(val address: String, val inSandbox: Boolean = false) : Route
+    /** An agent's feature progress, opened from its page. */
+    data class FeaturePage(val address: String, val inSandbox: Boolean = false) : Route
 
     /** A sandbox's page: `host/sandbox`. */
     data class SandboxPage(val address: String) : Route
@@ -93,6 +95,7 @@ internal sealed interface Route {
         this is Chat && about != null -> ApprovalPage(about)
         this is RoutinesPage && fromAgent -> AgentPage(address, inSandbox)
         this is ModelPage -> AgentPage(address, inSandbox)
+        this is FeaturePage -> AgentPage(address, inSandbox)
         this is AgentPage && inSandbox -> SandboxPage(address.substringBeforeLast('/'))
         else -> Tabs
     }
@@ -115,6 +118,7 @@ internal sealed interface Route {
         is AgentPage -> if (inSandbox) "sandbox-agent:$address" else "agent:$address"
         is RoutinesPage -> (if (inSandbox) "sandbox-agent-routines:" else if (fromAgent) "agent-routines:" else "routines:") + address
         is ModelPage -> (if (inSandbox) "sandbox-agent-model:" else "agent-model:") + address
+        is FeaturePage -> (if (inSandbox) "sandbox-agent-features:" else "agent-features:") + address
         is SandboxPage -> "sandbox:$address"
         is HostPage -> if (fromSettings) "settings-host:$name" else "host:$name"
         is PolicyPage -> "policy:$address"
@@ -144,6 +148,8 @@ internal sealed interface Route {
             saved.startsWith("routines:") -> RoutinesPage(saved.removePrefix("routines:"))
             saved.startsWith("sandbox-agent-model:") -> ModelPage(saved.removePrefix("sandbox-agent-model:"), inSandbox = true)
             saved.startsWith("agent-model:") -> ModelPage(saved.removePrefix("agent-model:"))
+            saved.startsWith("sandbox-agent-features:") -> FeaturePage(saved.removePrefix("sandbox-agent-features:"), inSandbox = true)
+            saved.startsWith("agent-features:") -> FeaturePage(saved.removePrefix("agent-features:"))
             saved.startsWith("policy:") -> PolicyPage(saved.removePrefix("policy:"))
             saved.startsWith("sandbox:") -> SandboxPage(saved.removePrefix("sandbox:"))
             saved.startsWith("create-sandbox:") -> CreateSandbox(saved.removePrefix("create-sandbox:"))
@@ -200,6 +206,10 @@ class MainActivity : ComponentActivity() {
             val host = intent.getStringExtra(Notifier.EXTRA_HOST) ?: return
             val conversation = intent.getStringExtra(Notifier.EXTRA_CONVERSATION) ?: return
             model.openFromNotification(host, conversation)
+            return
+        }
+        if (intent?.action == Notifier.OPEN_NEEDS_YOU) {
+            model.openNeedsYou(intent.getStringExtra(Notifier.EXTRA_HOST) ?: return)
             return
         }
         val link = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "enclos" } ?: return
@@ -359,6 +369,14 @@ internal fun Screens(model: AppModel, ask: Ask) {
     LaunchedEffect(notified, held) {
         if (notified != null && held) go(Route.Chat(notified.id))
     }
+    // A decision reminder tapped: the first screen, where Needs you leads the conversations.
+    val reminded = model.openedNeedsYou.value
+    LaunchedEffect(reminded) {
+        if (reminded != null) {
+            go(Route.Tabs)
+            model.openedNeedsYou.value = null
+        }
+    }
 
     // A conversation shown: its notification goes, from its own host.
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -418,7 +436,8 @@ internal fun Screens(model: AppModel, ask: Ask) {
                         SettingsScreen(model, pair = { go(Route.Pair) }, ask = ask, openHost = { go(Route.HostPage(it, fromSettings = true)) })
                     }
                     Route.NewChat -> NewChatScreen(model, back = { go(Route.Tabs) }, opened = { go(Route.Chat(it)) })
-                    is Route.AgentPage -> AgentScreen(model, route.address, back = { go(route.up) }, openChat = { go(Route.Chat(it)) }, start = start, openRoutines = { go(Route.RoutinesPage(route.address, fromAgent = true, inSandbox = route.inSandbox)) }, openModel = { go(Route.ModelPage(route.address, inSandbox = route.inSandbox)) })
+                    is Route.AgentPage -> AgentScreen(model, route.address, back = { go(route.up) }, openChat = { go(Route.Chat(it)) }, start = start, openRoutines = { go(Route.RoutinesPage(route.address, fromAgent = true, inSandbox = route.inSandbox)) }, openModel = { go(Route.ModelPage(route.address, inSandbox = route.inSandbox)) }, openFeatures = { go(Route.FeaturePage(route.address, inSandbox = route.inSandbox)) })
+                    is Route.FeaturePage -> FeatureProgressScreen(model, route.address, back = { go(route.up) })
                     is Route.RoutinesPage -> RoutinesScreen(model, route.address, back = { go(route.up) })
                     is Route.HostPage -> HostScreen(model, route.name, back = { go(route.up) }, openSandbox = { go(Route.SandboxPage(it)) })
                     is Route.ModelPage -> ModelScreen(model.models, route.address, model.connected(route.address.substringBefore('/')), back = { go(route.up) })
