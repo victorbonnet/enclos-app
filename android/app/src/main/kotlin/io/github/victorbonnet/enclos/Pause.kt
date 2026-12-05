@@ -109,6 +109,44 @@ internal sealed interface PauseNotice {
     data class Disconnected(val action: PauseAction) : PauseNotice
 }
 
+/**
+ * Whether [row] already reads as the host leaves a sandbox after [outcome]
+ * (enclos `src/engine/pause.rs` `pause_sandboxes` / `resume_sandboxes`,
+ * `src/engine/pause_state.rs` `derive_sandbox`).
+ */
+private fun agrees(row: SandboxPauseRow?, outcome: String): Boolean {
+    if (row == null || row.unreadable) return false
+    return when (outcome) {
+        "paused" -> row.paused
+        "resumed" -> !row.paused && row.why != "would_not_start" && row.state == "running"
+        "nothing_to_resume" -> !row.paused && row.why != "would_not_start"
+        // Nothing of its runtime was running to stop, or it had stopped meanwhile.
+        "nothing_to_pause", "left_as_it_was" -> !row.paused && row.state != "running"
+        else -> false
+    }
+}
+
+/** The sandbox's row as the host leaves it after [outcome]; [old] when it already reads so. */
+private fun rowAfter(sandbox: String, outcome: String, old: SandboxPauseRow?): SandboxPauseRow {
+    if (old != null && agrees(old, outcome)) return old
+    return when (outcome) {
+        // A pause holds only a running sandbox's runtime (`derive_sandbox`).
+        "paused" -> SandboxPauseRow(sandbox, paused = true, state = "running")
+        "resumed" -> SandboxPauseRow(sandbox, paused = false, state = "running")
+        // No runtime service of it was installed to stop (`NoServices`).
+        "nothing_to_pause" -> SandboxPauseRow(sandbox, paused = false, state = "stopped", why = "nothing_to_pause")
+        // It had stopped meanwhile: left stopped, and no longer held by the pause.
+        "left_as_it_was" -> SandboxPauseRow(sandbox, paused = false, state = "stopped", why = "released")
+        // `nothing_to_resume`: not held by the pause; its lifecycle is as it was.
+        else -> SandboxPauseRow(
+            sandbox,
+            paused = false,
+            state = old?.state?.takeUnless { old.unreadable } ?: "running",
+            why = if (old?.paused == true) "released" else old?.why?.takeUnless { it == "would_not_start" || old.unreadable },
+        )
+    }
+}
+
 /** Builds a single-sandbox `pause` request; omits `revision` when none has been seen. */
 internal fun pauseRequest(sandbox: String, revision: Long?): JSONObject =
     message("pause", "revision" to revision, "sandboxes" to listOf(sandbox))
@@ -468,15 +506,36 @@ internal class PauseClient(
      * read its state): until it does, the state held shows what the answer
      * says, from the host-wide `paused`, `partly` and the sandbox's row, and
      * holds every request back, never showing the state from before it.
+     *
+     * The state held is left as it is only on proof that it already follows
+     * the answer: read at the answer's revision, or at a later one, with the
+     * sandbox's row reading as the outcome leaves it. Revision 0 proves
+     * nothing: it is both a host with no pause record and the host's answer
+     * when it could not read its state after the work (enclos
+     * `src/bridge/pausing.rs` `map_host_pause_read`), after which no
+     * `pause.state` comes.
      */
     private fun acted(host: String, pending: PauseInFlight, result: PauseResult, outcome: String, late: Boolean) {
+        val key = "$host/${pending.sandbox}"
         val cached = states[host]
-        // Already the host's state after it, or (an answer from an earlier
-        // connection) a state read since, which may be newer still.
-        if (cached != null && !cached.unreadable && (late || cached.revision == result.revision)) return
         if (cached?.unreadable == true) {
             // Nothing held to update; it acted, so never "Nothing was changed".
-            if (outcome == "paused" || outcome == "resumed") uncertain(host, "$host/${pending.sandbox}", pending.action)
+            if (outcome == "paused" || outcome == "resumed") uncertain(host, key, pending.action)
+            return
+        }
+        val held = cached?.row(pending.sandbox)
+        val agreed = agrees(held, outcome)
+        val ordered = result.revision != 0L
+        if (cached != null && ordered) {
+            // A state read since the work, newer than the answer.
+            if (cached.revision > result.revision) return
+            // Already the host's state after it.
+            if (cached.revision == result.revision && agreed) return
+        }
+        if (cached != null && !ordered && late && !agreed) {
+            // An answer from an earlier connection that cannot be ordered
+            // against the state read since: neither is shown as settled.
+            uncertain(host, key, pending.action)
             return
         }
         val base = cached ?: HostPauseState(
@@ -488,17 +547,11 @@ internal class PauseClient(
             revision = result.revision,
             sandboxes = emptyMap(),
         )
-        val old = base.row(pending.sandbox)
-        val row = when (outcome) {
-            "paused" -> SandboxPauseRow(pending.sandbox, paused = true, state = old?.state ?: "running")
-            "resumed" -> SandboxPauseRow(pending.sandbox, paused = false, state = "running")
-            else -> old
-        }
         states[host] = base.copy(
             paused = result.paused,
             partly = result.partly,
             revision = result.revision,
-            sandboxes = if (row == null) base.sandboxes else base.sandboxes + (pending.sandbox to row),
+            sandboxes = base.sandboxes + (pending.sandbox to rowAfter(pending.sandbox, outcome, held)),
             settling = true,
         )
     }
@@ -841,7 +894,8 @@ internal fun sandboxAgentRowStatus(
  * says so, `stopped` for a resume that did not start (the lifecycle word may
  * still be `running`), `not known` when the phone is away from the host or
  * the host cannot read its state (board D panels 9 and 10), otherwise the
- * host's listed word.
+ * lifecycle word of the host's pause row, as the pause block reads it, or
+ * the host's listed word when it has no row.
  */
 internal fun sandboxStateWord(hostState: HostPauseState?, listedState: String?, sandbox: String, connected: Boolean = true): String? {
     if (!connected) return "not known"
@@ -850,7 +904,7 @@ internal fun sandboxStateWord(hostState: HostPauseState?, listedState: String?, 
     return when {
         row?.paused == true -> "paused"
         row?.why == "would_not_start" -> "stopped"
-        else -> listedState
+        else -> row?.state ?: listedState
     }
 }
 
@@ -868,3 +922,22 @@ internal fun sandboxHeadingNote(sandbox: Sandbox, paused: Boolean): String {
 /** Notice shown on an agent's page when its sandbox is paused. */
 internal fun agentPausedNotice(sandbox: String): String =
     "$sandbox is paused. Its runtime is stopped."
+
+/**
+ * What an agent's page shows of its sandbox's pause (v3
+ * render-agent-page-subset): the notice under its name, `State` in Runs on,
+ * and whether its activity line, wave and working ring show.
+ */
+internal data class AgentPagePause(val notice: String?, val state: String?, val showsWork: Boolean)
+
+/**
+ * A paused sandbox runs nothing: an activity the phone still holds from before
+ * the pause is not shown as work. Paused only as the sandbox page's State row
+ * says it ([sandboxStateWord]): never from a word cached while away from the host.
+ */
+internal fun agentPagePause(hostState: HostPauseState?, listedState: String?, sandbox: String, connected: Boolean): AgentPagePause =
+    if (sandboxStateWord(hostState, listedState, sandbox, connected) == "paused") {
+        AgentPagePause(notice = agentPausedNotice(sandbox), state = "paused", showsWork = false)
+    } else {
+        AgentPagePause(notice = null, state = null, showsWork = true)
+    }
