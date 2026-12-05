@@ -30,7 +30,7 @@ class GlassScaffoldDeviceTest {
         val activity = instrumentation.startActivitySync(intent) as MainActivity
         instrumentation.runOnMainSync { GlassStripes.show(activity, frost, dark) }
         val end = SystemClock.uptimeMillis() + 10_000
-        while (GlassStripes.topPx == 0 && SystemClock.uptimeMillis() < end) SystemClock.sleep(50)
+        while ((GlassStripes.topPx == 0 || GlassStripes.bottomPx == 0) && SystemClock.uptimeMillis() < end) SystemClock.sleep(50)
         SystemClock.sleep(600)
         return activity
     }
@@ -79,24 +79,34 @@ class GlassScaffoldDeviceTest {
         val after = shot("frost-1")
         val a = rgb(before, x, bar - 6); val b = rgb(after, x, bar - 6)
         assertTrue("the bar follows what passes under it: $a -> $b", abs(a.first - b.first) > 8)
-        // The bottom bar is glass too: no hard step in it.
+        // The bottom bar is glass too: its 64 dp backdrop has 16 dp blue/cyan stripes whose hard
+        // edges (~61-step in G unblurred after tint) must be blurred smooth.
         val h = before.height
         // Off-centre: the gesture pill of the navigation bar sits mid-width and is the system's, not the bar's.
         val side = activity.resources.displayMetrics.widthPixels / 4
         val low = roughest(before, side, h - GlassStripes.bottomPx + 8, h - 8)
         assertTrue("bottom bar is smooth: $low", low < 12)
-        // It is tinted light, not an opaque or untinted bar, and it follows the stripes like the top bar does.
+        // Above the bottom bar the backdrop is back to black/red stripes (no blue), proving the
+        // blue/cyan band is confined to the bottom bar's own height.
+        val above = rgb(before, side, h - GlassStripes.bottomPx - 8)
+        assertTrue("backdrop above the bottom bar has no blue: $above", above.third < 20)
+        // Inside the bottom bar, both near its top edge and mid-bar, it is tinted light and shows
+        // the blue/cyan hue (bg at .76 over B=255, R=0: B-R ≈ 60). Sampling from above the bar
+        // would pull black/red into the top edge and fail this origin check.
+        val yTop = h - GlassStripes.bottomPx + 8
         val y = h - GlassStripes.bottomPx / 2 - 8
+        val lowTop = rgb(before, side, yTop)
         val lowBefore = rgb(before, side, y)
         assertTrue("bottom bar is tinted light: $lowBefore", lowBefore.first > 150 && lowBefore.second > 150)
-        // Its backdrop is a solid blue band the stripes never use (bg at .76 over blue: blue above red by ~60).
-        // A bar that blurred the wrong part of the screen would show black and red there, never this blue.
-        assertTrue("the bottom bar blurs what is behind it (blue band): $lowBefore", lowBefore.third - lowBefore.first > 30)
-        // And it follows: the band turns green, the bar turns green.
-        instrumentation.runOnMainSync { GlassStripes.band.value = Color(0, 255, 0) }
+        assertTrue("the bottom bar blurs its own backdrop at the top edge (blue/cyan stripes): $lowTop", lowTop.third - lowTop.first > 30)
+        assertTrue("the bottom bar blurs its own backdrop (blue/cyan stripes): $lowBefore", lowBefore.third - lowBefore.first > 30)
+        // Liveness: the striped band switches to green/teal, the bar turns green and stays blurred smooth.
+        instrumentation.runOnMainSync { GlassStripes.band.value = Color(0, 255, 0) to Color(0, 255, 128) }
         val recoloured = shot("frost-2")
         val g = rgb(recoloured, side, y)
-        assertTrue("the bottom bar follows its backdrop (green band): $g", g.second - g.first > 30 && g.second - g.third > 30)
+        assertTrue("the bottom bar follows its backdrop (green/teal stripes): $g", g.second - g.first > 30 && g.second - g.third > 30)
+        val lowAfter = roughest(recoloured, side, h - GlassStripes.bottomPx + 8, h - 8)
+        assertTrue("bottom bar stays smooth after recolouring: $lowAfter", lowAfter < 12)
         activity.finish()
     }
 

@@ -29,14 +29,16 @@ import io.github.victorbonnet.enclos.ui.GlassScaffold
  */
 object GlassStripes {
     val shift = mutableIntStateOf(0)
-    val band = mutableStateOf(Color(0, 0, 255))
+    /** Alternating stripe colours for the bottom bar's own 64 dp backdrop (4 × 16 dp stripes). */
+    val band = mutableStateOf(Color(0, 0, 255) to Color(0, 255, 255))
     @Volatile var topPx = 0
     @Volatile var bottomPx = 0
 
     fun show(activity: MainActivity, frost: Boolean, dark: Boolean) {
         shift.intValue = 0
-        band.value = Color(0, 0, 255)
+        band.value = Color(0, 0, 255) to Color(0, 255, 255)
         topPx = 0
+        bottomPx = 0
         val view = ComposeView(activity).apply {
             setContent {
                 EnclosTheme(dark = dark) {
@@ -51,9 +53,13 @@ object GlassStripes {
                             Column(Modifier.fillMaxSize().offset { IntOffset(0, shift.intValue) }) {
                                 repeat(40) { Box(Modifier.fillMaxWidth().height(40.dp).background(if (it % 2 == 0) Color.Black else Color.Red)) }
                             }
-                            // A solid band over the last 200 dp, in a colour the stripes never use: the bottom bar's
-                            // hue can only come from its own backdrop, so a blur taken from the wrong place shows.
-                            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(200.dp).background(band.value))
+                            // Four 16 dp stripes aligned to the 64 dp bottom bar, in colours the black/red stripes
+                            // never use: hard internal edges require real blur to pass smoothness, while confining
+                            // the band to the bar's own height verifies the bottom blur samples from its own region.
+                            val (first, second) = band.value
+                            Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(64.dp)) {
+                                repeat(4) { Box(Modifier.fillMaxWidth().height(16.dp).background(if (it % 2 == 0) first else second)) }
+                            }
                         }
                     }
                 }

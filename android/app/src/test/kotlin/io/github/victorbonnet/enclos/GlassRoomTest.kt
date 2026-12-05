@@ -1,6 +1,8 @@
 package io.github.victorbonnet.enclos
 
 import android.app.Application
+import android.view.ViewGroup
+import androidx.activity.ComponentActivity
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -10,12 +12,15 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.core.graphics.Insets
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -23,6 +28,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import kotlin.math.roundToInt
 
 /**
  * The room `GlassScaffold` gives a screen's content (`docs/spec.md`, §4 "The bars"), on real screens:
@@ -33,13 +39,35 @@ import org.robolectric.annotation.Config
  *   first section must start below both.
  * - A new group's picker, populated and scrolled: its scroll viewport is the whole screen, rows pass under the
  *   top bar once scrolled, and at the end the last row rests above the composer.
+ * - Feature progress: with simulated status and navigation bars, its top bar clears the status bar, its scroll
+ *   viewport runs full-screen under both bars, rows pass under the top bar when scrolled, and the last item
+ *   rests above the navigation bar.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w400dp-h800dp")
 class GlassRoomTest {
-    @get:Rule val compose = createComposeRule()
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private val host = "fixture-host"
+
+    /** Dispatches simulated status-bar and navigation-bar insets to the test activity's content view. */
+    private fun applySystemBars(statusDp: Int = 24, navDp: Int = 48) {
+        val activity = compose.activity
+        WindowCompat.setDecorFitsSystemWindows(activity.window, false)
+        val d = activity.resources.displayMetrics.density
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.statusBars(), Insets.of(0, (statusDp * d).roundToInt(), 0, 0))
+            .setInsets(WindowInsetsCompat.Type.navigationBars(), Insets.of(0, 0, 0, (navDp * d).roundToInt()))
+            .setVisible(WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.navigationBars(), true)
+            .build().toWindowInsets()!!
+        val content = activity.findViewById<ViewGroup>(android.R.id.content)
+        compose.runOnUiThread {
+            content.setOnApplyWindowInsetsListener { _, _ -> insets }
+            content.dispatchApplyWindowInsets(insets)
+            content.requestApplyInsets()
+        }
+        compose.waitForIdle()
+    }
 
     private fun fixture(agents: Int = 0): AppModel {
         val model = fixtureModel()
@@ -117,6 +145,77 @@ class GlassRoomTest {
                 rows.entries.take(4).joinToString { "${it.key} ${it.value.show()}" }, under.isNotEmpty())
             val last = rows["Agent $count"] ?: throw AssertionError("the last agent's row is not on screen at the end")
             assertTrue("the last row ${last.show()} rests under the composer ${composerField.show()}", last.bottom <= composerField.top + 0.5f)
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    @Test
+    fun feature_progress_clears_system_bars_and_scrolls_under_them() {
+        val statusDp = 24
+        val navDp = 48
+        val model = fixture(agents = 1)
+        val address = "$host/box/agent-1"
+        val features = (1..5).map { f ->
+            Feature(
+                id = "f$f",
+                label = "Feature $f",
+                stages = (1..3).map { s ->
+                    FeatureStage("Stage $f.$s", "Owner $f.$s", "Active", null, "Progress detail $f.$s")
+                },
+            )
+        }
+        model.featureProgress.reports[AgentKey(host, "box/agent-1")] =
+            FeatureReport("current", FeatureSnapshot(revision = 1, observedAt = 100, features = features))
+        try {
+            compose.setContent {
+                EnclosTheme(dark = false) { FeatureProgressScreen(model, address, back = {}, now = 110) }
+            }
+            applySystemBars(statusDp = statusDp, navDp = navDp)
+
+            val density = compose.activity.resources.displayMetrics.density
+            val statusPx = statusDp * density
+            val navPx = navDp * density
+            val root = rootBounds()
+            val back = compose.onNodeWithContentDescription("Back").fetchSemanticsNode().boundsInRoot
+            val title = compose.onNodeWithText("Feature progress").fetchSemanticsNode().boundsInRoot
+            val first = compose.onNodeWithText("Feature 1").fetchSemanticsNode().boundsInRoot
+
+            assertTrue("Back ${back.show()} overlaps status bar ($statusPx px)", back.top >= statusPx - 0.5f)
+            assertTrue("Title ${title.show()} overlaps status bar ($statusPx px)", title.top >= statusPx - 0.5f)
+            assertTrue("First feature ${first.show()} starts under the top bar (Back ${back.show()})", first.top >= back.bottom - 0.5f)
+
+            val viewport = scroller().boundsInRoot
+            assertTrue(
+                "Feature progress viewport ${viewport.show()} does not run under the bars of ${root.show()}",
+                viewport.top <= root.top + 0.5f && viewport.bottom >= root.bottom - 0.5f,
+            )
+
+            compose.onNode(SemanticsMatcher("feature progress scroll") { it.id == scroller().id })
+                .performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 100_000f) }
+            compose.waitForIdle()
+
+            val visibleItems = buildMap {
+                for (f in 1..5) {
+                    compose.onAllNodes(hasText("Feature $f")).fetchSemanticsNodes()
+                        .map { it.boundsInRoot }.firstOrNull { it.height > 0f }?.let { put("Feature $f", it) }
+                    for (s in 1..3) {
+                        compose.onAllNodes(hasText("Stage $f.$s", substring = true)).fetchSemanticsNodes()
+                            .map { it.boundsInRoot }.firstOrNull { it.height > 0f }?.let { put("Stage $f.$s", it) }
+                    }
+                }
+            }
+            val underTop = visibleItems.filterValues { it.top < back.bottom && it.bottom > root.top }
+            val lastStage = compose.onNodeWithText("Stage 5.3", substring = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                "last stage ${lastStage.show()} rests under the navigation bar (limit ${root.bottom - navPx})",
+                lastStage.bottom <= root.bottom - navPx + 0.5f,
+            )
+            assertTrue(
+                "no item passes under the top bar once scrolled (Back ${back.show()}); visible: " +
+                    visibleItems.entries.take(6).joinToString { "${it.key} ${it.value.show()}" },
+                underTop.isNotEmpty(),
+            )
         } finally {
             model.endFixture()
         }
