@@ -271,6 +271,14 @@ internal class PauseClient(
      */
     private val failedAt = mutableMapOf<String, Long?>()
 
+    /**
+     * The request that paused or resumed a sandbox, by host, while the state
+     * held shows its answer ahead of the host's own (`settling`): should the
+     * sync asked for then bring no state, it may have acted, never "Nothing
+     * was changed".
+     */
+    private val settlingAfter = mutableMapOf<String, PauseInFlight>()
+
     fun hasBothCapabilities(host: String): Boolean {
         val caps = hostCapabilities[host].orEmpty()
         return PAUSE_CAPABILITY in caps && PAUSE_SUBSET_CAPABILITY in caps
@@ -301,6 +309,7 @@ internal class PauseClient(
         states.remove(host)
         notAllowed.remove(host)
         refreshing.remove(host)
+        settlingAfter.remove(host)
         hostCapabilities[host] = capabilities
         if (PAUSE_CAPABILITY !in capabilities) {
             clearNotices(host)
@@ -313,6 +322,7 @@ internal class PauseClient(
         states.remove(host)
         notAllowed.remove(host)
         refreshing.remove(host)
+        settlingAfter.remove(host)
         val pending = inFlight.remove(host)
         clearNotices(host)
         if (pending != null) {
@@ -327,6 +337,7 @@ internal class PauseClient(
         inFlight.remove(host)
         notAllowed.remove(host)
         refreshing.remove(host)
+        settlingAfter.remove(host)
         dropUnanswered(host)
         clearNotices(host)
     }
@@ -378,6 +389,7 @@ internal class PauseClient(
             val parsed = parsePauseState(m)
             states[host] = parsed
             refreshing.remove(host)
+            settlingAfter.remove(host)
             val prefix = "$host/"
             notices.entries.filter { it.key.startsWith(prefix) }.toList().forEach { (key, notice) ->
                 val sandbox = key.removePrefix(prefix)
@@ -414,7 +426,7 @@ internal class PauseClient(
                 val row = parsed.sandboxes.firstOrNull { it.sandbox == pending.sandbox }
                 when (val outcome = if (parsed.unreadable) null else row?.outcome) {
                     "would_not_stop" -> notices[key] = PauseNotice.WouldNotStop
-                    "would_not_start" -> {
+                    "would_not_start" -> if (!(late && readSince(host, pending.sandbox, parsed.revision))) {
                         notices[key] = PauseNotice.WouldNotStart
                         failedAt[key] = parsed.revision
                     }
@@ -430,7 +442,9 @@ internal class PauseClient(
             true
         }
         "error" -> {
-            val pending = answered(host, m.optString("of"))
+            val of = m.optString("of")
+            val late = inFlight[host]?.requestId != of
+            val pending = answered(host, of)
             if (pending == null) {
                 false
             } else {
@@ -449,11 +463,13 @@ internal class PauseClient(
                         notices.remove(key)
                     }
                     "operation_failed" -> {
-                        notices[key] = if (pending.action == PauseAction.Pause) {
-                            PauseNotice.WouldNotStop
-                        } else {
+                        if (pending.action == PauseAction.Pause) {
+                            notices[key] = PauseNotice.WouldNotStop
+                        } else if (!(late && readSince(host, pending.sandbox, revision = null))) {
+                            // An `error` carries no revision: a late one cannot be
+                            // ordered against the state read since.
                             failedAt[key] = states[host]?.takeUnless { it.unreadable }?.revision
-                            PauseNotice.WouldNotStart
+                            notices[key] = PauseNotice.WouldNotStart
                         }
                         // Also sent when the work ran and the lock could not be
                         // taken after it: the host's state says which.
@@ -473,9 +489,14 @@ internal class PauseClient(
      * message), nothing is refreshing any more and the notices stop saying
      * so; the state held is no longer the host's, so it reads unreadable and
      * no request goes at its revision until the host sends its state again.
+     * A pause or resume whose answer that state was showing may have acted.
      */
     fun synced(host: String) {
-        if (refreshing.remove(host) != null) states[host] = unreadableHostState()
+        val acting = settlingAfter.remove(host)
+        if (refreshing.remove(host) != null) {
+            states[host] = unreadableHostState()
+            if (acting != null) notices["$host/${acting.sandbox}"] = PauseNotice.Uncertain(acting.action)
+        }
         val prefix = "$host/"
         notices.entries.filter { it.key.startsWith(prefix) }.toList().forEach { (key, notice) ->
             when (notice) {
@@ -503,9 +524,13 @@ internal class PauseClient(
     /**
      * The host answered [pending] with an [outcome] that ran. Its `pause.state`
      * follows (never after an `error`), but may not come (the host could not
-     * read its state): until it does, the state held shows what the answer
-     * says, from the host-wide `paused`, `partly` and the sandbox's row, and
-     * holds every request back, never showing the state from before it.
+     * read its state, or the broadcast's read failed or did not fit): until it
+     * does, the state held shows what the answer says, from the host-wide
+     * `paused`, `partly` and the sandbox's row, and holds every request back,
+     * never showing the state from before it. It also asks for the host's
+     * state ([refresh], once at a time), so the hold ends whether or not the
+     * broadcast comes: on the next `pause.state`, or, when the sync brings
+     * none, in [synced]'s unreadable state.
      *
      * The state held is left as it is only on proof that it already follows
      * the answer: read at the answer's revision, or at a later one, with the
@@ -554,6 +579,23 @@ internal class PauseClient(
             sandboxes = base.sandboxes + (pending.sandbox to rowAfter(pending.sandbox, outcome, held)),
             settling = true,
         )
+        if (outcome == "paused" || outcome == "resumed") settlingAfter[host] = pending else settlingAfter.remove(host)
+        refresh(host)
+    }
+
+    /**
+     * Whether a late failed start of [sandbox] (the answer to a request from an
+     * earlier connection, at [revision]; null for an `error`, which carries
+     * none) is overtaken by the state read since on [host]: that state is
+     * readable, newer than the answer or not orderable against it (revision
+     * 0, or none), and its row does not read as a failed start (a paused row,
+     * or one with another `why`). That row is shown, not the failure.
+     */
+    private fun readSince(host: String, sandbox: String, revision: Long?): Boolean {
+        val held = states[host]?.takeUnless { it.unreadable } ?: return false
+        val row = held.row(sandbox)?.takeUnless { it.unreadable } ?: return false
+        val older = revision == null || revision == 0L || held.revision > revision
+        return older && (row.paused || row.why != "would_not_start")
     }
 
     private fun uncertain(host: String, key: String, action: PauseAction) {
