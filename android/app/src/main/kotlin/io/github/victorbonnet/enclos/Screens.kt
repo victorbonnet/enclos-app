@@ -358,7 +358,17 @@ fun InboxScreen(
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
     // Groups have their own section; the agents' trees hold one-to-one conversations.
     val groupsFound = found.filter { it.conversation.group }
-    val agents = byAgent(sorted.filter { !it.group }, found.filter { !it.conversation.group }, model.unfolded.toSet(), model::unread, narrowed)
+    val direct = sorted.filter { !it.group }
+    val raised = if (query.isNotBlank()) Raised.None else raisedBy(direct.map { "${it.host}/${it.agent}" }.distinct(), model::raisingTasks)
+    val agents = byAgent(
+        direct,
+        found.filter { !it.conversation.group },
+        model.unfolded.toSet(),
+        model::unread,
+        narrowed,
+        raised = raised,
+        lastAt = { model.lines[it.id]?.lastOrNull()?.time ?: 0L },
+    )
     // A section folded away stays so, except under a search: that shows all it finds.
     val shown = { s: InboxSection -> query.isNotBlank() || s.name !in model.folded }
     val unreadIn = { group: Boolean -> sorted.filter { it.group == group }.sumOf { model.unread(it.id) } }
@@ -392,7 +402,8 @@ fun InboxScreen(
                                 Text("Some reminders could not be dismissed. Open a request to check.", style = Type.small, color = palette.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                             }
                             items(requests, key = { "request:${it.key}" }) { request ->
-                                Arriving { NeedsYouRow(request, request.agent?.let { model.agentLabel("${request.host}/$it") } ?: "Policy request", model.connected(request.host), request.agent?.let { PhotoKey(request.host, it) }, now = now) {
+                                val assignee = request.agent?.takeIf { request.kind == "held_task" }?.let { model.heldTasks.cards[HeldTaskKey(request.host, it, request.id)]?.assignee }
+                                Arriving { NeedsYouRow(request, request.agent?.let { model.agentLabel("${request.host}/$it") } ?: "Policy request", model.connected(request.host), request.agent?.let { PhotoKey(request.host, it) }, now = now, assignee = assignee) {
                                     model.focusedRequest = request
                                 } }
                             }
