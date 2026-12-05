@@ -50,3 +50,7 @@ open_items
 question.closed
 
 open_item.dismissed
+
+# enclos draft PR #406 (b1d1984, ADR 0080): quiet held decisions and reported feature progress.
+held_tasks.status
+feature_progress

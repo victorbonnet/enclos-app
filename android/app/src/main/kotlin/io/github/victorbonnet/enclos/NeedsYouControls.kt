@@ -1,7 +1,11 @@
 package io.github.victorbonnet.enclos
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,13 +19,14 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.*
+import kotlinx.coroutines.flow.first
 
 @Composable
-fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey? = null, now: Long = System.currentTimeMillis() / 1000, open: () -> Unit) {
+fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey? = null, now: Long = System.currentTimeMillis() / 1000, assignee: String? = null, open: () -> Unit) {
     val p = palette
     Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Review request from $label", onClick = open)
-            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         AgentInitial(label, false, side = 32.dp, photo = photo)
@@ -32,11 +37,15 @@ fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey?
                 Text(Times.ago(item.since, now), style = Type.small, color = p.textFaint, maxLines = 1)
                 Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
             }
+            // The question itself, wrapped, so the person sees what is asked (approved design, #392).
             Text(
-                "${item.host} · " + (if (online) "" else "Offline, cached request · ") + item.summary,
-                style = Type.small, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                listOfNotNull(item.host, "Offline, cached request".takeUnless { online }, requestKindLabel(item, assignee), item.summary).joinToString(" · "),
+                style = Type.small, color = p.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
             )
+            requestTag(item)?.let { (tag, emphasized) ->
+                Box(Modifier.padding(top = 6.dp)) { StatusTag(tag, emphasized) }
+            }
         }
     }
 }
@@ -57,6 +66,9 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
     }
     val current = item ?: opening
     val heldCard = heldKey?.let { model.heldTasks.cards[it] }
+    val live = model.connected(current.host)
+    val agentKey = current.agent?.takeIf { current.kind == "held_task" }?.let { AgentKey(current.host, it) }
+    val indexFresh = model.needsYou.freshHosts[current.host] == true
     // A bridge that takes answers gets the answer layout (enclos ADR 0073); an older one the layout before it.
     val answerLayout = heldCard != null && model.heldTasks.answersOn(heldCard.host)
     val sheet = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -64,17 +76,51 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
         onDismissRequest = { model.focusedRequest = null }, sheetState = sheet,
         containerColor = palette.bg, shape = Shapes.bubble, tonalElevation = 0.dp,
     ) {
+        if (live && agentKey != null) {
+            LaunchedEffect(current.key, current.availability, current.version, current.waitsOn, indexFresh) {
+                // A pushed current row can arrive before an earlier status reply. Recheck once
+                // that reply settles, while the sheet still shows this row.
+                if (indexFresh && current.availability == "current") {
+                    snapshotFlow { model.quietDecisions.asking[agentKey] != true }.first { it }
+                }
+                model.quietDecisions.refresh(agentKey.host, agentKey.name)
+            }
+        }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("Needs you", style = Type.label, color = palette.accent)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Needs you", style = Type.label, color = palette.accent)
+                if (current.kind == "held_task") heldSheetTag(model.heldTasks, heldCard, current)?.let { (tag, emphasized) -> StatusTag(tag, emphasized) }
+            }
             val label = current.agent?.let { model.agentLabel("${current.host}/$it") } ?: "Policy request"
             Text(if (answerLayout && heldCard != null) heldTaskHeader(label, heldCard) else label, style = Type.name, color = palette.text)
+            val held = heldCard?.state == HeldTaskState.Held
+            val rowGate = if (heldCard == null && agentKey != null) {
+                model.quietDecisions.gateForRowWithoutCard(current, indexFresh)
+            } else null
+            val refresh = live && !answeredHere &&
+                (rowGate?.refreshSuggested == true || heldCard?.let(model.heldTasks::needsDecisionRefresh) == true)
+            val reason = rowGate?.why ?: heldCard?.takeIf { held }?.let(model.heldTasks::quietReason)
+            // Keep the explanation and action next to each other in both layouts.
+            if (reason != null && (live || !answerLayout || current.waitsOn == WaitsOn.Unknown)) {
+                Text(reason, style = Type.small, color = palette.textMuted)
+            }
+            if (refresh) {
+                val asking = agentKey?.let { model.quietDecisions.asking[it] } == true
+                RequestSecondaryButton(if (asking) "Refreshing…" else "Refresh", enabled = !asking) {
+                    model.refreshDecision(current)
+                }
+            }
             when (current.kind) {
                 "held_task" -> {
                     val card = heldCard
                     if (card == null) {
                         Text(current.summary, style = Type.small, color = palette.text)
                     } else if (answerLayout) {
-                        HeldTaskAnswerPanel(model.heldTasks, card) {
+                        HeldTaskAnswerPanel(
+                            model.heldTasks, card, lastChecked = current.observedAt, showQuietReason = false,
+                            lastKnownPerson = current.availability != null && current.waitsOn == WaitsOn.Person &&
+                                current.version == "held:${card.revision}",
+                        ) {
                             RequestSecondaryButton("View task") {
                                 model.focusedRequest = null
                                 model.taskDetails.showHeld(card)
@@ -120,6 +166,20 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
             if (!(current.kind == "held_task" && answerLayout)) RequestFooter(model, current, openChat)
         }
     }
+}
+
+/**
+ * The tag beside "Needs you" on a held task's sheet (approved design, #392): an answer in flight,
+ * answered, offline (last known state), ownership not reported, or waiting on the person.
+ */
+internal fun heldSheetTag(client: HeldTaskClient, card: HeldTask?, item: OpenItem): Pair<String, Boolean>? = when {
+    card == null -> requestTag(item)
+    client.sendingAnswer(card) -> "Sending…" to false
+    card.state == HeldTaskState.Answered -> "Answered" to true
+    card.state != HeldTaskState.Held -> null
+    !client.live(card.host) -> "Offline" to false
+    item.waitsOn == WaitsOn.Person && client.quietReason(card) != null -> "Last known state" to false
+    else -> requestTag(item)
 }
 
 /** A request's View conversation (when its exact conversation is kept) and Dismiss reminder. */
@@ -223,7 +283,59 @@ private fun SavedTaskBoardAction(model: AppModel, card: HeldTask, agent: AgentKe
 
 @Composable
 fun RequestSecondaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
-    ActionButton(text, modifier = Modifier.fillMaxWidth().border(1.dp, palette.line, Shapes.control), enabled = enabled, wrap = true, onClick = onClick)
+    // Approved design (#392): an enabled outline in `textFaint` clears 3:1; a disabled one stays faint.
+    ActionButton(text, modifier = Modifier.fillMaxWidth().border(1.dp, if (enabled) palette.textFaint else palette.line, Shapes.control), enabled = enabled, wrap = true, onClick = onClick)
+}
+
+/** A framed notice: a stale, offline, in-flight or uncertain state, never color alone. */
+@Composable
+fun RequestNotice(title: String, body: String, emphasized: Boolean = false) {
+    val p = palette
+    Column(
+        Modifier.fillMaxWidth().clip(Shapes.control).background(p.surface)
+            .border(1.dp, if (emphasized) p.accent else p.lineStrong, Shapes.control)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(title, style = Type.label, color = if (emphasized) p.accent else p.text)
+        Text(body, style = Type.small, color = p.textMuted)
+    }
+}
+
+/** A request's state as a bordered tag, so it never relies on color alone. */
+@Composable
+fun StatusTag(text: String, emphasized: Boolean = false) {
+    val p = palette
+    Box(
+        Modifier.clip(Shapes.control).background(p.surface)
+            .border(1.dp, if (emphasized) p.accent else p.lineStrong, Shapes.control)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
+    ) {
+        Text(text, style = Type.meta.copy(fontWeight = FontWeight.SemiBold), color = if (emphasized) p.accent else p.textMuted)
+    }
+}
+
+/**
+ * The tag of a Needs you row (approved design, #392): what kind of request it is, and for a held
+ * task who it waits on as the host reports it. Null for none.
+ */
+internal fun requestTag(item: OpenItem): Pair<String, Boolean>? = when (item.kind) {
+    "held_task" -> when (item.waitsOn) {
+        WaitsOn.Unknown -> "Ownership not reported" to false
+        else -> "Waiting on you" to true
+    }
+    "question" -> "Question" to false
+    "runtime_approval" -> "Runtime approval" to true
+    else -> null
+}
+
+/** What a Needs you row's second line names before the summary: the request's kind, or whose task a held one is. */
+internal fun requestKindLabel(item: OpenItem, assignee: String?): String? = when (item.kind) {
+    "held_task" -> assignee?.let { "$it's task" } ?: "Held task"
+    "question" -> "Question"
+    "runtime_approval" -> "Runtime approval"
+    else -> null
 }
 
 @Composable
