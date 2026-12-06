@@ -59,8 +59,8 @@ import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 /**
- * The policy request page's full-fit rule (`docs/spec.md`, the sandbox policy request; design t_9c94826b,
- * approved with its 130% limitation), measured on Robolectric with real text layout and simulated system bars
+ * The policy request page's full-fit rule (`docs/spec.md`, the sandbox policy request) shows decision controls only when the request and
+ * decisions fit, subject to the 130% limitation. This is measured on Robolectric with real text layout and simulated system bars
  * (a 24 dp status bar, a 48 dp three-button or 24 dp gesture navigation bar):
  *
  * - A page that draws decision controls shows them only when the room between the bars holds, whole and at
