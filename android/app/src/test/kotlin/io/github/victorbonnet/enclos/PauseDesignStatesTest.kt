@@ -5,8 +5,8 @@ import org.junit.Assert.assertFalse
 import org.junit.Test
 
 /**
- * The approved v3 pause design (t_ac366ce9) where the earlier build departed
- * from it: board D panels 9 and 10 (the State row and every agent read
+ * These tests cover the approved pause states and confirmation wording.
+ * The cases are board D panels 9 and 10 (the State row and every agent read
  * `not known` when the phone is away from the host or the host cannot read its
  * state) and board B frame 14 (the dialog's answering-now and one-question
  * paragraphs).
