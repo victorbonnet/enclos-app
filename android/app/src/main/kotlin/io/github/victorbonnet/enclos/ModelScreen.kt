@@ -228,7 +228,7 @@ fun ModelScreen(client: ModelClient, address: String, hostConnected: Boolean, ba
                             SettingRow(Modifier.selectable(selected = selected, role = Role.RadioButton) { chosen = choice.id; typed = "" }) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     Column(Modifier.weight(1f)) {
-                                        Text(highlighted(choice.label, query, p.accent), style = Type.label, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(highlighted(choice.label, query, p.accent), style = Type.label, color = p.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                         if (choice.label != choice.id) Text(highlighted(choice.id, query, p.accent), style = Type.code, color = p.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         if (kept) Text("Kept: your pick.", style = Type.small, color = p.textMuted)
                                     }

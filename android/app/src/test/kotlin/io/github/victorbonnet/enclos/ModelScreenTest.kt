@@ -1,22 +1,29 @@
 package io.github.victorbonnet.enclos
 
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -25,6 +32,9 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 /** The agent's Model page, in Compose on Robolectric, against a host that answers as told. */
 @RunWith(RobolectricTestRunner::class)
@@ -104,6 +114,32 @@ class ModelScreenTest {
     private fun show(host: Host) {
         compose.setContent { ModelScreen(host.client, address, hostConnected = true, back = {}) }
         host.answer()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun selected_long_model_label_fits_three_lines_at_large_font_scale() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        val label = "Llama 4 Maverick 400B Instruct · Quantised, tool-calling, long context"
+        val id = "meta-llama/llama-4-maverick-400b-instruct-q4-k-m"
+        val host = Host(
+            current = JSONObject().put("provider", "provider-a").put("model", id),
+            models = listOf(JSONObject().put("id", id).put("label", label)),
+        )
+        show(host)
+
+        compose.onRoot().assertWidthIsEqualTo(360.dp)
+        compose.onNodeWithText(label).performScrollTo().assertIsSelected()
+        val layouts = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(label, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(1.3f, layout.layoutInput.density.fontScale, 0f)
+        assertEquals("Visible lines in the selected model label", 3, layout.lineCount)
+        assertEquals("Visible end of the label", label.length, layout.getLineEnd(2, visibleEnd = true))
+        assertTrue("The full label must fit without overflow", !layout.hasVisualOverflow)
     }
 
     @Test
