@@ -329,8 +329,13 @@ private fun writeThrough(
 private fun publish(store: DownloadStore, uri: Uri, name: String): DownloadOutcome {
     return try {
         if (store.finish(uri)) return DownloadOutcome.Saved
-        // No row updated: published only if the row itself now reads as published.
-        if (rowState(store, uri) == RowState.Done) DownloadOutcome.Saved else DownloadOutcome.Failed
+        // No row updated: only a row still visibly pending is a definite failure.
+        // A gone or unreadable row is ambiguous, and a same-name visible file may be unrelated.
+        when (rowState(store, uri)) {
+            RowState.Done -> DownloadOutcome.Saved
+            RowState.Pending -> DownloadOutcome.Failed
+            RowState.Gone, null -> DownloadOutcome.Unconfirmed
+        }
     } catch (e: CancellationException) {
         // The provider may have published the row before throwing.
         when (rowState(store, uri)) {

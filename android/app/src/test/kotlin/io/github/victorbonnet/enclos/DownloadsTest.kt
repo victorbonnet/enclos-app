@@ -189,12 +189,37 @@ class DownloadsTest {
             val done = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Done)
             assertEquals(DownloadOutcome.Saved, saveToDownloads(done, "a.pdf", "application/pdf", source))
             assertTrue(done.discarded.isEmpty())
-            // A plain refusal is a failure even though the row is not visible.
+            // A plain false return with a gone row is ambiguous, not a definite failure.
             val refused = FakeDownloadStore(failFinish = true, stateAfterFailure = RowState.Gone)
-            assertEquals(DownloadOutcome.Failed, saveToDownloads(refused, "a.pdf", "application/pdf", source))
-            assertEquals(1, refused.discarded.size)
-            assertTrue(refused.pending.isEmpty())
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(refused, "a.pdf", "application/pdf", source))
+            assertTrue(refused.discarded.isEmpty())
             assertTrue(refused.completed.isEmpty())
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test fun a_false_publish_with_an_unknown_or_gone_row_is_unconfirmed_and_kept() {
+        val source = File.createTempFile("enclos-publish-false", ".bin").apply { writeBytes("x".toByteArray()) }
+        try {
+            for (state in listOf(RowState.Gone, RowState.Pending)) {
+                for (visible in listOf(false, true)) {
+                    val store = FakeDownloadStore(
+                        failFinish = true,
+                        stateAfterFailure = state,
+                        stateThrows = state == RowState.Pending,
+                        confirmed = if (visible) setOf("a.pdf") else emptySet(),
+                    )
+                    assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(store, "a.pdf", "application/pdf", source))
+                    assertTrue("state=$state visible=$visible", store.discarded.isEmpty())
+                }
+            }
+            val pending = FakeDownloadStore(failFinish = true, stateAfterFailure = RowState.Pending)
+            assertEquals(DownloadOutcome.Failed, saveToDownloads(pending, "a.pdf", "application/pdf", source))
+            assertEquals(1, pending.discarded.size)
+            val done = FakeDownloadStore(failFinish = true, stateAfterFailure = RowState.Done)
+            assertEquals(DownloadOutcome.Saved, saveToDownloads(done, "a.pdf", "application/pdf", source))
+            assertTrue(done.discarded.isEmpty())
         } finally {
             source.delete()
         }
