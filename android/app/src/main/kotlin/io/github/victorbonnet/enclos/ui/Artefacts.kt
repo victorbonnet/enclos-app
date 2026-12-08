@@ -155,24 +155,36 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { sharing = false }) { Text("Cancel") } },
         )
-        if (savingPage) AlertDialog(
-            onDismissRequest = { savingPage = false },
-            title = { Text("Save the page's file?") },
-            text = {
-                Text(
-                    "The file you save is the page itself. Whatever app opens it later may run scripts it holds and load what it links to, which this viewer does not.",
-                    style = Type.small, color = p.textMuted,
-                )
+        if (savingPage) SavePageFileConfirmation(
+            save = {
+                savingPage = false
+                if (file.isFile) download.start(file) else shareMissing = true
             },
-            confirmButton = {
-                TextButton(onClick = {
-                    savingPage = false
-                    if (file.isFile) download.start(file) else shareMissing = true
-                }) { Text("Save") }
-            },
-            dismissButton = { TextButton(onClick = { savingPage = false }) { Text("Cancel") } },
+            dismiss = { savingPage = false },
         )
     }
+}
+
+/**
+ * The warning both Download entry points for a page's file show before saving it: the page's
+ * own reader and the page attachment's file card. One wording, so neither path tells the person
+ * less than the other about what opening the saved copy later may do.
+ */
+@Composable
+internal fun SavePageFileConfirmation(save: () -> Unit, dismiss: () -> Unit) {
+    val p = palette
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Save the page's file?") },
+        text = {
+            Text(
+                "The file you save is the page itself. Whatever app opens it later may run scripts it holds and load what it links to, which this app's own viewer does not.",
+                style = Type.small, color = p.textMuted,
+            )
+        },
+        confirmButton = { TextButton(onClick = save) { Text("Save") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 /**

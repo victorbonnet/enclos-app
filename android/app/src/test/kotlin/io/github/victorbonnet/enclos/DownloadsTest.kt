@@ -218,6 +218,24 @@ class DownloadsTest {
         }
     }
 
+    @Test fun a_store_that_cannot_report_its_row_gives_unconfirmed_and_the_row_is_left_alone() {
+        val source = File.createTempFile("enclos-publish-unknown", ".bin").apply { writeBytes("x".toByteArray()) }
+        try {
+            // finish threw and state() cannot answer either: not proven saved, never "nothing was saved".
+            val unknown = FakeDownloadStore(finishThrows = true, stateThrows = true)
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(unknown, "a.pdf", "application/pdf", source))
+            // Deleting the row could remove a file that was in fact published.
+            assertTrue(unknown.discarded.isEmpty())
+            assertTrue(unknown.completed.isEmpty())
+            // The file under the intended name is the last word: that is proof of a save.
+            val there = FakeDownloadStore(finishThrows = true, stateThrows = true, confirmed = setOf("a.pdf"))
+            assertEquals(DownloadOutcome.Saved, saveToDownloads(there, "a.pdf", "application/pdf", source))
+            assertTrue(there.discarded.isEmpty())
+        } finally {
+            source.delete()
+        }
+    }
+
     @Test fun an_html_download_asks_first_and_warns_about_scripts() {
         val file = File.createTempFile("enclos-page", ".html").apply { writeText("<p>hello</p>") }
         try {
@@ -234,6 +252,29 @@ class DownloadsTest {
             }
             compose.onNodeWithText("Download").performClick()
             // Nothing is written until the person confirms the same warning Share shows.
+            assertTrue(store.completed.isEmpty())
+            compose.onNodeWithText("Save the page's file?").assertExists()
+            compose.onNodeWithText("run scripts it holds", substring = true).assertExists()
+            compose.onNodeWithText("Save").performClick()
+            untilMain { store.completed.isNotEmpty() }
+            assertEquals("page.html", store.completed.values.single().name)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun a_page_file_card_download_asks_first_with_the_same_warning() {
+        val file = File.createTempFile("enclos-card-page", ".html").apply { writeText("<p>hello</p>") }
+        try {
+            val page = Attachment("att-card-page", "text/html", "page.html", file.length())
+            val store = FakeDownloadStore()
+            compose.setContent {
+                CompositionLocalProvider(LocalDownloadStore provides store) {
+                    OtherFile(a = page, state = FileState.Ready(file), itself = true, retry = {}, open = {})
+                }
+            }
+            compose.onNodeWithContentDescription("Download page.html").performClick()
+            // The card saves nothing until the person confirms the reader's warning.
             assertTrue(store.completed.isEmpty())
             compose.onNodeWithText("Save the page's file?").assertExists()
             compose.onNodeWithText("run scripts it holds", substring = true).assertExists()
@@ -1169,6 +1210,8 @@ class DownloadsTest {
         private val finishError: Throwable? = null,
         /** What [state] says once [finish] failed. */
         private val stateAfterFailure: RowState = RowState.Pending,
+        /** [state] throws instead of answering, as a provider that cannot report on the row. */
+        private val stateThrows: Boolean = false,
         /** Runs inside [finish], before it answers (a cancel landing there). */
         private val onFinish: () -> Unit = {},
         /** A write waits here until released: a save in flight for as long as a test wants. */
@@ -1201,7 +1244,8 @@ class DownloadsTest {
 
         override fun exists(name: String): Boolean = name in foreign || name in taken() || (finishAttempted && name in confirmed)
 
-        override fun state(uri: Uri): RowState = stateAfterFailure
+        override fun state(uri: Uri): RowState =
+            if (stateThrows) throw IllegalStateException("provider cannot report the row") else stateAfterFailure
 
         override fun begin(name: String, mediaType: String): Uri? {
             beginCalls++

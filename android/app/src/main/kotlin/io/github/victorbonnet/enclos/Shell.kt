@@ -1039,7 +1039,7 @@ internal fun ForgetAgentAction(model: AppModel, key: AgentKey, label: String) {
     if (asking) {
         ConfirmDialog(
             title = "Forget $label?",
-            text = "This permanently deletes its Home and your conversations with it, their history and files, from the host and your paired phones. Group conversations it was in stay. An agent made again under this name starts with a new Home." +
+            text = "This permanently deletes its Home and your conversations with it, their history and files, from the host and your paired phones. A file you saved to Downloads stays on this phone until you delete it there. Group conversations it was in stay. An agent made again under this name starts with a new Home." +
                 (unavailable ?: model.forgetting.errors[key])?.let { "\n\n$it" }.orEmpty(),
             confirm = "Forget",
             enabled = unavailable == null,
