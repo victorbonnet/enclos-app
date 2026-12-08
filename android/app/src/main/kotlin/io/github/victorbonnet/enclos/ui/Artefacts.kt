@@ -74,6 +74,7 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
     // A link the page asked to open, waiting for the person to confirm it.
     var leaving by remember(file) { mutableStateOf<LinkDestination?>(null) }
     var sharing by remember(file) { mutableStateOf(false) }
+    var savingPage by remember(file) { mutableStateOf(false) }
     val loaded by produceState<Result<ArtefactDocument>?>(null, file) {
         value = withContext(Dispatchers.IO) { runCatching { ArtefactDocument.read(file) } }
     }
@@ -127,7 +128,7 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(size(a.size), style = Type.meta, color = p.textFaint, modifier = Modifier.weight(1f))
-                    DownloadActionButton(download, enabled = exists == true && !shareMissing) { download.start(file) }
+                    DownloadActionButton(download, enabled = exists == true && !shareMissing) { savingPage = true }
                 }
             }
         }
@@ -153,6 +154,23 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
                 }) { Text("Share") }
             },
             dismissButton = { TextButton(onClick = { sharing = false }) { Text("Cancel") } },
+        )
+        if (savingPage) AlertDialog(
+            onDismissRequest = { savingPage = false },
+            title = { Text("Save the page's file?") },
+            text = {
+                Text(
+                    "The file you save is the page itself. Whatever app opens it later may run scripts it holds and load what it links to, which this viewer does not.",
+                    style = Type.small, color = p.textMuted,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    savingPage = false
+                    if (file.isFile) download.start(file) else shareMissing = true
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { savingPage = false }) { Text("Cancel") } },
         )
     }
 }

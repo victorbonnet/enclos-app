@@ -78,7 +78,12 @@ object Downloads {
      */
     fun freeName(name: String, taken: Set<String>): String = freeName(name) { it in taken }
 
-    /** As [freeName], for a store that can say whether one name is taken (see [DownloadStore.exists]). */
+    /**
+     * As [freeName], for a store that can say whether one name is taken (see [DownloadStore.exists]).
+     * The numbered suffix is added after the name was sanitised, so a saved name may pass
+     * [Attachments.MOST_NAME] by a few characters; it stays far below the platform's 255-byte limit
+     * and the extension stays in view.
+     */
     fun freeName(name: String, isTaken: (String) -> Boolean): String {
         if (!isTaken(name)) return name
         val dot = name.lastIndexOf('.')
@@ -117,6 +122,8 @@ interface DownloadStore {
     /**
      * Whether a file called [name] is there at all, whoever owns it. [taken] cannot
      * see another app's file, but the platform still refuses a second file of that name.
+     * Called only with a name produced by [Downloads.savedName] or [Downloads.freeName];
+     * it does not re-sanitise its argument.
      */
     fun exists(name: String): Boolean = false
 
@@ -199,6 +206,8 @@ class MediaStoreDownloadStore(private val resolver: ContentResolver) : DownloadS
 /** Result of writing a cached attachment to Downloads. */
 sealed interface DownloadOutcome {
     data object Saved : DownloadOutcome
+    /** The bytes may have been published, but the store would not confirm it either way. */
+    data object Unconfirmed : DownloadOutcome
     data object NoRoom : DownloadOutcome
     data object Failed : DownloadOutcome
     data object Missing : DownloadOutcome
@@ -212,7 +221,8 @@ private const val COPY_CHUNK_BYTES = 64 * 1024
  * or cancellation before the file is published discards the pending row so
  * nothing partial is left behind. Shows no UI notice itself. The agent's
  * [mediaType] is not used to type the saved file (see [Downloads.mediaTypeFor]);
- * the name's own extension decides.
+ * the name's own extension decides. [file] is trusted: every call site passes
+ * the cached file of the attachment, and this function does not check that.
  */
 @Suppress("UNUSED_PARAMETER")
 fun saveToDownloads(
@@ -291,8 +301,9 @@ private fun writeThrough(
             output.flush()
         }
         if (!isActive()) return DownloadOutcome.Cancelled
-        finished = publish(store, uri)
-        return if (finished) DownloadOutcome.Saved else DownloadOutcome.Failed
+        val outcome = publish(store, uri, targetName)
+        finished = outcome == DownloadOutcome.Saved
+        return outcome
     } catch (_: CancellationException) {
         return DownloadOutcome.Cancelled
     } catch (e: FileNotFoundException) {
@@ -307,25 +318,52 @@ private fun writeThrough(
 }
 
 /**
- * Publishes the written row. When the platform refuses with an error (another
- * app's file of the same name, say) it may still have finished the file itself
- * under a numbered name and handed it on, which this app can no longer see or
- * remove. A file that is there in the person's Downloads is saved, whatever the
- * call said, so that counts as published: the notice must not say nothing was
- * saved while one was. A row this app can still see is not published, and is
- * removed by the caller. A plain refusal (no row updated) is a failure.
+ * Publishes the written row and says only what the store proves. Saved needs positive
+ * evidence: the update said it published the row, the row reads as published, or the
+ * file under [name] is there. A row the platform hid from the app is ambiguous: the
+ * platform may have published it under a numbered name, so the caller reports
+ * [DownloadOutcome.Unconfirmed] rather than claiming a save it cannot see or claiming
+ * nothing was saved while a file may be there. A row this app can still see as pending
+ * is not published: the failure that interrupted the publish is reported, and the
+ * caller removes the row.
  */
-private fun publish(store: DownloadStore, uri: Uri): Boolean {
-    try {
-        return store.finish(uri)
+private fun publish(store: DownloadStore, uri: Uri, name: String): DownloadOutcome {
+    return try {
+        if (store.finish(uri)) return DownloadOutcome.Saved
+        // No row updated: published only if the row itself now reads as published.
+        if (rowState(store, uri) == RowState.Done) DownloadOutcome.Saved else DownloadOutcome.Failed
     } catch (e: CancellationException) {
-        // The provider may have published the row before throwing. Preserve the
-        // existing hand-off rule before reporting cancellation and discarding it.
-        if (store.state(uri) == RowState.Gone) return true
-        throw e
-    } catch (_: Exception) {
-        return store.state(uri) == RowState.Gone
+        // The provider may have published the row before throwing.
+        when (rowState(store, uri)) {
+            RowState.Done -> DownloadOutcome.Saved
+            RowState.Gone -> if (savedFileThere(store, name)) DownloadOutcome.Saved else DownloadOutcome.Unconfirmed
+            else -> throw e
+        }
+    } catch (e: Exception) {
+        when (rowState(store, uri)) {
+            RowState.Done -> DownloadOutcome.Saved
+            RowState.Gone -> if (savedFileThere(store, name)) DownloadOutcome.Saved else DownloadOutcome.Unconfirmed
+            else -> failureOf(e)
+        }
     }
+}
+
+/** [store]'s answer about [uri], or null when it cannot say (never a guess). */
+private fun rowState(store: DownloadStore, uri: Uri): RowState? = try {
+    store.state(uri)
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    null
+}
+
+/** Whether the saved file itself is there, which is the last word the person has. */
+private fun savedFileThere(store: DownloadStore, name: String): Boolean = try {
+    store.exists(name)
+} catch (e: CancellationException) {
+    throw e
+} catch (_: Exception) {
+    false
 }
 
 /**
@@ -362,7 +400,8 @@ suspend fun saveToDownloads(
         }
     } catch (e: CancellationException) {
         // withContext rethrows when the caller was cancelled, even with the work done.
-        if (result.get() == DownloadOutcome.Saved) return DownloadOutcome.Saved
+        val done = result.get()
+        if (done == DownloadOutcome.Saved || done == DownloadOutcome.Unconfirmed) return done
         throw e
     }
     return result.get() ?: DownloadOutcome.Failed
@@ -371,6 +410,7 @@ suspend fun saveToDownloads(
 /** Exact notice text for a [DownloadOutcome]. */
 fun downloadNotice(outcome: DownloadOutcome): String? = when (outcome) {
     DownloadOutcome.Saved -> "Saved to Downloads"
+    DownloadOutcome.Unconfirmed -> "The save could not be confirmed. Check Downloads for this file."
     DownloadOutcome.NoRoom -> "The phone has no room to save this file. Nothing was saved."
     DownloadOutcome.Failed -> "The file could not be saved. Nothing was saved."
     DownloadOutcome.Missing -> "The file was cleared from the phone. Tap it to fetch it again."
