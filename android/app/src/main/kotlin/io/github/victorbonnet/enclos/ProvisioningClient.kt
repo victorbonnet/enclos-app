@@ -77,10 +77,12 @@ internal class ProvisioningClient(
                     refreshProvisioning(host)
                     return true
                 }
+                val note = if (installing) m.optString("note").takeUnless { m.isNull("note") || it.isBlank() } else null
                 val completed = operation.completed(
                     of, if (installing) "runtime.install" else "sandbox.create", sandbox,
                     if (installing) "${runtimes[host].orEmpty().firstOrNull { it.runtime == runtime }?.name ?: runtime} installed." else "$sandbox created.",
                     m.optString("login").takeUnless { m.isNull("login") || it.isBlank() },
+                    note = note,
                 )
                 if (!completed.done) {
                     provisioningRequests.remove(of)
