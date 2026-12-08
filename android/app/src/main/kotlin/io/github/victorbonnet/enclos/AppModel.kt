@@ -475,6 +475,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         closeSupported = { host -> hostSupports(host, "question.close") },
         sendClose = { question, id -> connections[question.host]?.send(message("question.close", "question" to question.id, "revision" to question.revision).put("id", id)) == true },
     )
+    /** Quiet held decisions of hosts that project them (enclos ADR 0080): each agent's status, and each card's gate. */
+    val quietDecisions = QuietDecisions(
+        send = { host, command -> connections[host]?.send(command) == true },
+        connected = ::connected,
+        supported = { host -> hostSupports(host, HELD_TASK_DECISIONS) },
+        later = { wait, action -> main.postDelayed({ action() }, wait) },
+    )
+    /** Feature progress a runtime reports for an agent (enclos ADR 0080), asked for while its page shows. */
+    val featureProgress = FeatureProgressClient(
+        send = { host, command -> connections[host]?.send(command) == true },
+        connected = ::connected,
+        supported = { host -> hostSupports(host, FEATURE_PROGRESS_GET) },
+    )
     val heldTasks = HeldTaskClient(
         send = { request -> connections[request.card.host]?.send(request.command()) == true },
         connected = ::connected,
@@ -483,7 +496,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         changed = { card -> save { heldTask(card) } },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) == true },
-        dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },    )
+        dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },
+        quiet = { card ->
+            quietDecisions.gate(card, needsYou.items[heldItemKey(card)], needsYou.freshHosts[card.host] == true)
+        },
+    )
+
+    /**
+     * The person asked to check a held decision again: a fresh index and that agent's status,
+     * over the open connection only. Nothing is resent or decided by it.
+     */
+    fun refreshDecision(item: OpenItem) {
+        if (!connected(item.host)) return
+        val agent = item.agent ?: return
+        quietDecisions.refresh(item.host, agent) {
+            connections[item.host]?.send(message("sync", "since" to since(item.host), "open_items" to true)) == true
+        }
+    }
     internal val taskBoard = TaskBoardClient(
         send = { host, command -> connections[host]?.send(command) == true },
         current = ::currentTaskBoard,
@@ -717,6 +746,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     val openedConversation = mutableStateOf<ConversationKey?>(null)
 
+    /** A decision reminder from a host was tapped: Needs you shows, refreshed by the connection. */
+    val openedNeedsYou = mutableStateOf<String?>(null)
+
+    fun openNeedsYou(host: String) {
+        if (paired.none { it.name == host }) return
+        openedNeedsYou.value = host
+    }
+
     /** A notification of [conversation], from [host], was tapped. */
     fun openFromNotification(host: String, conversation: String) {
         if (paired.none { it.name == host }) return
@@ -885,12 +922,20 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * message until the agent answers, and whenever its runtime says it is
      * writing, so there is something to see before the first `typing`.
      */
-    fun working(conversation: String) =
-        typing[conversation] == true || awaiting[conversation] == true || steps[conversation].orEmpty().any { !it.done } ||
-            conversations.firstOrNull { it.id == conversation }?.let { activities.answering(it.host, conversation) } == true
+    fun working(conversation: String) = conversationWorking(conversation, typing, awaiting, steps, conversations, activities)
 
     /** What the agent at [address] (`host/sandbox/agent`) is doing, as its runtime reports it; none while it is idle. */
     fun activityOf(address: String): AgentActivity? = activities.of(address)
+
+    /** Whether [agent] shows at work, in its row and for Working only alike ([showsWorking]). */
+    fun showsWorking(agent: Agent): Boolean = io.github.victorbonnet.enclos.showsWorking(workingOn(agent), activityOf(agent.address))
+
+    /**
+     * Whether the agents view shows only the agents at work: off when the
+     * app starts, kept while it runs (through the screens, the lock and a
+     * configuration change), never written to the phone. Clear cache leaves it.
+     */
+    val agentsWorkingOnly = mutableStateOf(false)
 
     /** Whether the agent at [address] (`host/sandbox/agent`) reports its tasks: its runtime has the `tasks` capability. */
     fun offersTasks(address: String) = agents.any { it.address == address && "tasks" in it.capabilities }
@@ -929,6 +974,21 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val sandbox = address.substringAfter('/').substringBefore('/')
         return activityOf(address)?.doing?.filterIsInstance<Doing.Task>()
             ?.firstNotNullOfOrNull { tasks[TaskKey(address.substringBefore('/'), sandbox, it.task)] }
+    }
+
+    /**
+     * The tasks the agent at [address] (`host/sandbox/agent`) is working on that
+     * raise it in the Inbox: every task its activity names that the phone keeps
+     * in `queued` or `running`.
+     */
+    fun raisingTasks(address: String): List<AgentTask> {
+        if (!offersTasks(address)) return emptyList()
+        val host = address.substringBefore('/')
+        val sandbox = address.substringAfter('/').substringBefore('/')
+        return activityOf(address)?.doing?.filterIsInstance<Doing.Task>()
+            ?.mapNotNull { tasks[TaskKey(host, sandbox, it.task)] }
+            ?.filter { it.state == TaskState.Queued || it.state == TaskState.Running }
+            .orEmpty()
     }
 
     /** The key a task is kept under on the phone. */
@@ -1186,6 +1246,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         needsYou.ended(host.name)
         reminderDismissals.ended(host.name)
         heldTasks.ended(host.name)
+        quietDecisions.ended(host.name)
+        featureProgress.ended(host.name)
         taskBoard.ended(host.name)
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
         activities.ended(host.name)
@@ -1195,6 +1257,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connections.remove(host.name)?.let {
             it.close()
             outgoing.ended(host.name, "the connection was opened again")
+            // Nor will it end the turns it showed: they stop showing at work, as when it ends.
+            conversationWorkEnded(host.name)
         }
         // While retrying, why the last attempt ended stays on screen.
         links[host.name] = links[host.name].reopening()
@@ -1249,6 +1313,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         needsYou.ended(host.name)
         reminderDismissals.ended(host.name)
         heldTasks.ended(host.name)
+        quietDecisions.ended(host.name)
+        featureProgress.ended(host.name)
         taskBoard.ended(host.name)
         agentNames.ended(host.name)
         agentImages.ended(host.name)
@@ -1258,12 +1324,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         links[host.name] = HostLink.Ended(why)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
-        // Nothing will come over a closed connection: stop showing the agent at work.
-        val ids = conversations.filter { it.host == host.name }.map { it.id }.toSet()
-        typing.keys.filter { it in ids }.forEach { typing.remove(it) }
-        ids.forEach { answered(it) }
-        steps.keys.filter { it in ids }.forEach { steps.remove(it) }
-        turnUsage.keys.filter { it in ids }.forEach { turnUsage.remove(it) }
+        conversationWorkEnded(host.name)
         // Its agents' commands come again with the next connection.
         commands.keys.filter { it.startsWith("${host.name}/") }.forEach { commands.remove(it) }
         // What its agents were doing is live state: unknown until the next connection says it.
@@ -1279,6 +1340,21 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val n = failures.getOrDefault(host.name, 0)
         failures[host.name] = n + 1
         main.postDelayed({ if (foreground && host.name !in connections) reopen(host.name) }, backoff(n))
+    }
+
+    /**
+     * Nothing more will come over [host]'s connection, ended or replaced by
+     * [connect]: its conversations stop showing their agent at work (typing,
+     * a message awaiting its answer, a tool not ended), and their turn's
+     * usage goes. Another host's conversations, and what a new connection
+     * says after, are left alone.
+     */
+    private fun conversationWorkEnded(host: String) {
+        val ids = conversations.filter { it.host == host }.map { it.id }.toSet()
+        typing.keys.filter { it in ids }.forEach { typing.remove(it) }
+        ids.forEach { answered(it) }
+        steps.keys.filter { it in ids }.forEach { steps.remove(it) }
+        turnUsage.keys.filter { it in ids }.forEach { turnUsage.remove(it) }
     }
 
     /**
@@ -1317,15 +1393,22 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val conversationId = m.optString("conversation")
         if (m.optString("type") in conversationScoped && ConversationKey(host.name, conversationId) in deletion.deleted) return
         // Once for every message about a conversation: another host's with the same id keeps it.
+        // The record of an id left out lives exactly as long as this check refuses it, so the same
+        // place clears it: a frame it stops refusing is the phone keeping that conversation again.
         val about = m.optString("conversation").ifBlank { null }
-        if (about != null && leftOutForClash(conversations, host.name, m.optString("type"), about)) {
-            return refusedClash(host.name, about, m.optString("agent").ifBlank { null })
+        if (about != null && m.optString("type") in conversationScoped) {
+            if (leftOutForClash(conversations, host.name, m.optString("type"), about)) {
+                return refusedClash(host.name, about, if (m.isNull("agent")) null else m.optString("agent").ifBlank { null })
+            }
+            clashOver(host.name, about)
         }
         if (reminderDismissals.received(host.name, m)) return
         if (m.optString("type") == "open_items") {
             if (needsYou.received(host.name, m)) reminderDismissals.refreshed(host.name)
             return
         }
+        if (m.optString("type") in setOf("held_tasks.status", "error") && quietDecisions.received(host.name, m)) return
+        if (m.optString("type") in setOf("feature_progress", "error") && featureProgress.received(host.name, m)) return
         if (m.optString("type") in setOf("question", "question.result", "question.closed", "error") && questions.received(host.name, m)) return
         if (m.optString("type") in setOf("held_task", "held_task.result", "error") && heldTasks.received(host.name, m)) return
         if (m.optString("type") in setOf("agent.name", "error") && agentNames.received(host.name, m)) return
@@ -1372,6 +1455,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 // A connection that replaced another without ending it: what the old one said is not fresh.
                 policyConnectionEnded(host.name)
                 hostCapabilities[host.name] = hostCapabilitiesIn(m)
+                quietDecisions.authenticated(host.name)
+                featureProgress.authenticated(host.name)
                 needsYou.authenticated(host.name, hostSupports(host.name, "open_items"))
                 if (!hostSupports(host.name, "audit")) audit.remove(host.name)
                 if (!hostSupports(host.name, "usage")) {
@@ -1495,6 +1580,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 dropTasks(tasks.synced(host.name))
                 questions.synced(host.name)
                 heldTasks.synced(host.name)
+                // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.
+                if (quietDecisions.quiet(host.name)) {
+                    (heldTasks.cards.values.filter { it.host == host.name && it.state == HeldTaskState.Held }.map { it.agent } +
+                        needsYou.items.values.filter { it.host == host.name && it.kind == "held_task" }.mapNotNull { it.agent })
+                        .distinct().forEach { quietDecisions.refresh(host.name, it) }
+                }
                 conversations.filter { it.host == host.name && it.id in unsettledRead }.forEach { c ->
                     val newest = lines[c.id]?.lastOrNull()?.seq ?: 0L
                     val seq = settledRead(lastRead[c.id] ?: 0L, unsettledRead.remove(c.id) ?: 0L, newest)
@@ -2016,6 +2107,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Each message's folded words, for search, kept while the app runs. */
     val folds = Folds()
 
+    /** Where the Inbox search reads the messages: off the main thread. A test holds it to keep a pass pending. */
+    internal var searchContext: kotlin.coroutines.CoroutineContext = Dispatchers.Default
+
     /** Buttons send exactly their label and keep any text already in the composer's draft. */
     fun sendSuggested(conversation: Conversation, line: Line, reply: String): String? {
         return outgoing.sendSuggested(conversation.id, line, reply, lines[conversation.id].orEmpty()) { send(conversation, it, includeFiles = false) }
@@ -2335,8 +2429,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * The other paired hosts holding [host]'s left-out conversations, with the agents of [host] each
-     * holds. A host this phone no longer pairs, or an id whose agent the phone never learned, is not
-     * named; the count of a host is how many of [host]'s left-out conversations it holds.
+     * holds. A host this phone no longer pairs, a host that no longer holds the id, or an id whose
+     * agent the phone never learned, is not named; the count of a host is how many of [host]'s
+     * left-out conversations it holds.
      */
     private fun clashHoldersOf(host: String): List<ClashHolder> {
         val pairedNames = paired.map { it.name }.toSet()
@@ -2345,7 +2440,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val counts = LinkedHashMap<String, Int>()
         clashes[host].orEmpty().forEach { id ->     // insertion order: the order the phone learned them
             val hold = held[id] ?: return@forEach
-            val holder = hold.holder?.takeIf { it in pairedNames } ?: return@forEach
+            // A host paired again under the same name may no longer hold it: name the one that does.
+            val holder = hold.holder
+                ?.takeIf { it in pairedNames && heldByAnotherHostRow(conversations, host, id)?.host == it }
+                ?: return@forEach
             val agent = hold.agent ?: return@forEach
             counts[holder] = (counts[holder] ?: 0) + 1
             val list = agents.getOrPut(holder) { mutableListOf() }
@@ -2364,6 +2462,25 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         clashes[host] = clashes[host].orEmpty() + id
         // No host name in the log: the screens say which.
         android.util.Log.w("enclos", "a conversation has the id of another host's and is left out")
+    }
+
+    /**
+     * The clash over [host]'s conversation [id] is over: a frame about it is kept again (the other
+     * host holding it was forgotten or paired again), so what was left out about it is no longer,
+     * and an agent is no longer left out once none of its conversations are.
+     */
+    private fun clashOver(host: String, id: String) {
+        val left = clashes[host] ?: return
+        if (id !in left) return
+        val remaining = left - id
+        if (remaining.isEmpty()) clashes.remove(host) else clashes[host] = remaining
+        val holds = clashHolds[host].orEmpty() - id
+        if (holds.isEmpty()) clashHolds.remove(host) else clashHolds[host] = holds
+        val agents = clashAgents[host].orEmpty()
+        val stillLeftOut = holds.values.mapNotNullTo(HashSet()) { it.agent }
+        val next = agents.intersect(stillLeftOut)
+        if (next == agents) return
+        if (next.isEmpty()) clashAgents.remove(host) else clashAgents[host] = next
     }
 
     private fun clearArchiveRequests(host: String, problem: String? = null) {
@@ -2458,13 +2575,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * Pairings stay, and so does how far each conversation was read.
      */
     fun clearCache() {
+        // The connections [connect] opens again below: their work ends now,
+        // while their conversations are known (once cleared, [connect] finds none).
+        val reopened = foreground && ready
+        if (reopened) paired.filter { it.name in connections }.forEach { conversationWorkEnded(it.name) }
         audit.clear()
         taskBoard.clear()
         // Every host syncs again from the start: what was skipped comes again.
         unreadable.clear()
         paired.forEach { deletion.ended(it.name) }
         paired.forEach { questions.forget(it.name); needsYou.forget(it.name); reminderDismissals.forget(it.name) }
-        paired.forEach { heldTasks.forget(it.name) }
+        paired.forEach { heldTasks.forget(it.name); quietDecisions.forget(it.name); featureProgress.forget(it.name) }
         paired.forEach { agentNames.forget(it.name) }
         paired.forEach { routines.forget(it.name); models.forget(it.name) }
         archiveRequests.clear(); archivePending.clear(); archiveProblems.clear(); clashes.clear(); clashAgents.clear(); clashHolds.clear()
@@ -2505,7 +2626,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         save { clear() }
         saving.execute { java.io.File(getApplication<Application>().cacheDir, "attachments").deleteRecursively() }
         // Each connection again, its sync from the start.
-        if (foreground && ready) paired.forEach { connect(it) }
+        if (reopened) paired.forEach { connect(it) }
     }
 
     fun reconnect(name: String) {
@@ -2540,6 +2661,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         needsYou.forget(host)
         reminderDismissals.forget(host)
         heldTasks.forget(host)
+        quietDecisions.forget(host)
+        featureProgress.forget(host)
         deletion.forget(host)
         forgetting.clear(host)
         clearArchiveRequests(host)

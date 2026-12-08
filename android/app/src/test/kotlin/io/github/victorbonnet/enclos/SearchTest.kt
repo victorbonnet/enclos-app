@@ -2,6 +2,7 @@ package io.github.victorbonnet.enclos
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SearchTest {
@@ -135,6 +136,42 @@ class SearchTest {
         repeat(3) { search(all, { lines[it].orEmpty() }, { 0 }, "rain", InboxFilter.All, folds::of) }
         assertEquals(4, folded)
         assertEquals(2L, search(all, { lines[it].orEmpty() }, { 0 }, "rain", InboxFilter.All, folds::of).single().match?.seq)
+    }
+
+    @Test
+    fun the_inbox_fold_cache_stays_bounded_and_folds_alike() {
+        var folded = 0
+        val folds = Folds { folded++; fold(words(it)) }
+        val first = Line(1L, "victor", "Météo à Lyon 1", "message", 0)
+        assertEquals(fold(words(first)), folds.of("c-1", first))
+
+        // A few long messages outgrow the character budget before the entry one.
+        val big = "Café ".repeat(1_500)
+        for (n in 1..200) folds.of("big-$n", Line(n.toLong(), "victor", "$big x$n unique", "message", 0))
+        val (bigEntries, bigChars) = folds.cacheSize()
+        assertTrue("big entries $bigEntries", bigEntries < 200)
+        assertTrue("big chars $bigChars", bigChars <= 262_144)
+
+        // Many short messages outgrow the entry budget.
+        for (n in 1..6_000) folds.of("short-$n", Line(n.toLong(), "victor", "message number $n", "message", 0))
+        val (entries, chars) = folds.cacheSize()
+        assertTrue("entries $entries", entries <= 4096)
+        assertTrue("chars $chars", chars <= 262_144)
+
+        // An evicted message is folded again, to the same words.
+        val beforeRepeat = folded
+        assertEquals(fold(words(first)), folds.of("c-1", first))
+        assertEquals("evicted entry is folded again", beforeRepeat + 1, folded)
+
+        // A single fold longer than the per-entry cap is folded each time, never kept.
+        val huge = Line(99_999L, "victor", "a".repeat(8_193), "message", 0)
+        val beforeHuge = folds.cacheSize()
+        val beforeHugeFolds = folded
+        assertEquals(fold(words(huge)), folds.of("c-huge", huge))
+        assertEquals(beforeHuge, folds.cacheSize())
+        assertEquals(fold(words(huge)), folds.of("c-huge", huge))
+        assertEquals(beforeHuge, folds.cacheSize())
+        assertEquals("oversized entry is folded each time", beforeHugeFolds + 2, folded)
     }
 
     @Test

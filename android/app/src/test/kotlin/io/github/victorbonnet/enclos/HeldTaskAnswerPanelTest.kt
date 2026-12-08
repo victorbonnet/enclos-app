@@ -20,6 +20,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,28 +53,42 @@ class HeldTaskAnswerPanelTest {
     /** Snapshot state, as the app's connection state is: the panel redraws when it changes. */
     private var online by mutableStateOf(true)
 
-    private fun client(card: HeldTask): HeldTaskClient {
+    private fun client(card: HeldTask, quiet: (HeldTask) -> QuietGate? = { null }): HeldTaskClient {
         val client = HeldTaskClient(
             send = { sent += it; true }, connected = { online }, accepts = { it.belongsTo(home) },
-            changed = {}, later = { _, _ -> },
+            changed = {}, later = { _, _ -> }, quiet = quiet,
         )
         client.authenticated("mac", answers = true); client.merge(card); client.synced("mac")
         return client
     }
 
-    private fun show(client: HeldTaskClient, card: HeldTask) {
+    private fun show(client: HeldTaskClient, card: HeldTask, lastKnownPerson: Boolean = false) {
         compose.setContent {
             // The card as the client holds it now: a result redraws the panel. The layout is
             // chosen as the Needs you sheet chooses it.
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (client.answersOn(card.host)) {
-                    HeldTaskAnswerPanel(client, client.cards[card.key] ?: card) {
+                    HeldTaskAnswerPanel(client, client.cards[card.key] ?: card, lastKnownPerson = lastKnownPerson) {
                         RequestSecondaryButton("View task") {}
                     }
                 } else {
                     Text("The layout before answers")
                 }
             }
+        }
+    }
+
+    @Test
+    fun an_offline_person_snapshot_keeps_its_choices_visible_and_disabled() {
+        online = false
+        val client = client(written) { QuietGate(answer = false, resume = false, why = "Checking this hold with mac…") }
+        show(client, written, lastKnownPerson = true)
+        compose.onNodeWithText("Last known state").assertExists()
+        compose.onNodeWithText("Keep #346 paused").assertIsNotEnabled()
+        compose.onNodeWithText("Allow one 60-min fix, then review and CI").assertIsNotEnabled()
+        compose.runOnIdle {
+            assertNull(client.answer(written, HeldTaskAnswer.Choice(0)))
+            assertTrue(sent.isEmpty())
         }
     }
 
@@ -247,7 +262,12 @@ class HeldTaskAnswerPanelTest {
         assertEquals(HeldTaskAnswer.Choice(1), sent.single().answer)
         compose.onNodeWithText("Keep #346 paused").performScrollTo().assertIsNotEnabled().performClick()
         assertEquals(1, sent.size)
-        compose.onNodeWithText("Sending your answer…").assertExists()
+        // In flight (approved design #392, image 08): a framed notice says the answer is on its way
+        // and actions wait for the host; the blocker reads as the last known one before the send.
+        compose.onNodeWithText("Waiting for mac").assertExists()
+        compose.onNodeWithText("Your answer is in flight to mac. Actions are paused until mac responds.").assertExists()
+        compose.onNodeWithText("Last known blocker before send: The two approved coding runs are used up.").assertExists()
+        compose.onNodeWithText("Answer in your own words").performScrollTo().assertIsNotEnabled()
     }
 
     @Test

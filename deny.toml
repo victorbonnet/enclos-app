@@ -17,8 +17,11 @@ targets = [
 all-features = false
 
 [advisories]
-# Vulnerabilities and unmaintained crates are denied by default, with no
-# exception for what ships in the app
+# Vulnerabilities, unmaintained and yanked crates are denied, with no exception
+# for what ships in the app. `unmaintained = "all"` checks every crate in the
+# graph, transitive ones included; it is set here rather than left to
+# cargo-deny's default.
+unmaintained = "all"
 yanked = "deny"
 ignore = []
 

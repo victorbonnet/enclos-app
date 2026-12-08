@@ -61,6 +61,11 @@ class HeldTaskClient(
     private val resync: (String) -> Boolean = { false },
     /** Why a card was not shown (never its text), for the log. */
     private val dropped: (String) -> Unit = {},
+    /**
+     * The quiet-decision gate of a card ([QuietDecisions.gate]): null for a legacy card, which
+     * keeps its answer and Resume paths; otherwise only what the snapshot source allows now.
+     */
+    private val quiet: (HeldTask) -> QuietGate? = { null },
 ) {
     /**
      * By host: whether its last `authenticated` listed `held_task.answer`. Kept when the
@@ -220,15 +225,31 @@ class HeldTaskClient(
         }
         .sortedWith(compareBy({ it.since }, { it.task }))
 
-    /** Whether the card offers Resume at all: only while held, and not after the host said it has no such task. */
-    fun offersResume(card: HeldTask): Boolean = card.state == HeldTaskState.Held && card.resumable && card.key !in gone
+    /**
+     * Whether the card offers Resume at all: only while held, and not after the host said it has
+     * no such task. A quiet snapshot card only when its status explicitly allows it (enclos ADR 0080).
+     */
+    fun offersResume(card: HeldTask): Boolean =
+        card.state == HeldTaskState.Held && card.resumable && card.key !in gone && quiet(card)?.resume != false
 
     /**
      * Whether the card offers an answer at all (enclos ADR 0073): only while held, from a bridge
-     * that takes one, and not after the host said it has no such task.
+     * that takes one, and not after the host said it has no such task. A quiet snapshot must
+     * still report a current person-directed hold. Keep the controls visible during revalidation;
+     * [answerUnavailable] still blocks sending.
      */
-    fun offersAnswer(card: HeldTask): Boolean =
-        card.state == HeldTaskState.Held && card.key !in gone && answersOn(card.host)
+    fun offersAnswer(card: HeldTask): Boolean {
+        if (card.state != HeldTaskState.Held || card.key in gone || !answersOn(card.host)) return false
+        val gate = quiet(card) ?: return true
+        return gate.answer || gate.keepAnswerVisible
+    }
+
+    /** Why a quiet snapshot card's actions are off, or null (a legacy card, or nothing off). */
+    fun quietReason(card: HeldTask): String? = quiet(card)?.why
+
+    /** Whether the request sheet can offer a fresh index and status for a held decision. */
+    fun needsDecisionRefresh(card: HeldTask): Boolean =
+        card.state == HeldTaskState.Held && card.key !in gone && quiet(card)?.refreshSuggested == true
 
     /** Whether [host]'s bridge, as its last connection said, takes a person's answer to a held card. */
     fun answersOn(host: String): Boolean = answerHosts[host] == true
@@ -241,18 +262,28 @@ class HeldTaskClient(
     fun keepsSheet(key: HeldTaskKey): Boolean =
         key in answered || (lastAnswer[key] == true && (key in pending || key in uncertain || cards[key]?.state == HeldTaskState.Answered))
 
-    /** What the card says of its state. */
-    fun status(card: HeldTask): String = heldTaskStatus(card, here = card.key in receipts, gone = card.key in gone)
+    /**
+     * What the card says of its state. A held quiet snapshot card whose source did not establish
+     * that it waits on the person now (unknown owner, a team wait, a stale or unverified hold) says
+     * only "Held": never "waiting for you" on a claim the host did not make.
+     */
+    fun status(card: HeldTask): String =
+        if (card.state == HeldTaskState.Held && card.key !in gone && quiet(card)?.why != null) "Held"
+        else heldTaskStatus(card, here = card.key in receipts, gone = card.key in gone)
 
     /** Why Resume cannot be tapped now, or null when it can. */
     fun unavailable(card: HeldTask): String? = when {
         card.state == HeldTaskState.Held && !card.resumable -> "This task cannot be resumed from the app."
+        card.state == HeldTaskState.Held && card.key !in gone && quiet(card)?.resume == false ->
+            quiet(card)?.why ?: "${card.host} does not offer Resume for this hold."
         !offersResume(card) -> "This task is no longer held."
         else -> busy(card, "resume it")
     }
 
     /** Why the answer controls cannot be used now, or null when they can. */
     fun answerUnavailable(card: HeldTask): String? = when {
+        card.state == HeldTaskState.Held && card.key !in gone && answersOn(card.host) && quiet(card)?.answer == false ->
+            quiet(card)?.why ?: "${card.host} does not take answers from the app for this hold."
         !offersAnswer(card) -> "This task no longer waits for you."
         else -> busy(card, "answer")
     }
@@ -272,6 +303,12 @@ class HeldTaskClient(
         fresh[card.host] != true -> "Waiting for the host to sync…"
         else -> null
     }
+
+    /** Whether [host]'s connection is up now. */
+    fun live(host: String): Boolean = connected(host)
+
+    /** Whether this phone's answer for [card] is in flight: sent, with no outcome yet. */
+    fun sendingAnswer(card: HeldTask): Boolean = pending[card.key]?.answer != null
 
     fun canResume(card: HeldTask): Boolean = offersResume(card) && unavailable(card) == null
 
@@ -442,6 +479,7 @@ class HeldTaskClient(
             "conflict" -> doubt(host, key, "The task changed since this card was shown.")
             "bad_message" -> notes[key] = "$host did not take this answer, so nothing was sent."
             "unknown_type", "unsupported" -> notes[key] = "The bridge on $host cannot take answers to held tasks. Update enclos there."
+            "unconfirmed" -> doubt(host, key, "$host could not confirm the answer outcome.")
             "internal" -> doubt(host, key, "$host could not confirm the answer" +
                 (if (quoted.isNotEmpty()) " ($host said: $quoted)" else "") + ". " + mayHave(request))
             // A code this app does not know is no proof that nothing happened.
@@ -505,10 +543,9 @@ class HeldTaskClient(
     }
 
     /**
-     * [host]'s sync ended: each card it sent is current, and the doubt of every card of the host
-     * is settled by it. A sync sends every card still held or answered, so one this phone's
-     * answer was in doubt for is `answered` here if the answer was taken, and still `held`, waiting
-     * for the person, if it was not.
+     * [host]'s sync ended and actions can use the cards it sent. An answered card carries the
+     * answer. A still-held snapshot reports current state without settling an earlier answer's
+     * outcome (enclos ADR 0081).
      */
     fun synced(host: String) {
         fresh[host] = true
@@ -523,6 +560,8 @@ class HeldTaskClient(
                 // A card that left `held` says so in its state line.
                 // The host has a newer card than this app could read: the actions say so.
                 card.state != HeldTaskState.Held || key in gone || key in unreadable -> null
+                lastAnswer[key] == true && quiet(card) != null ->
+                    "Checked: $host still lists this task as held. The earlier answer outcome is unknown."
                 lastAnswer[key] == true -> "Checked: $host still lists it as waiting for you."
                 offersResume(card) -> "Checked: $host still lists it as held."
                 else -> null

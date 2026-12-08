@@ -124,6 +124,13 @@ fun HomeShell(
     // the two positions outlive the pages and never share a value.
     val inboxPlace = rememberLazyListState()
     val agentsPlace = rememberLazyListState()
+    // The Inbox search's last matches and the search they are for, with its
+    // place: back on the Inbox under that search, its rows are there from the
+    // first frame, at that place, and the search runs again over them; under
+    // another, changed on the agents, they are not shown. Not saved: under a
+    // full screen this shell goes, and the place, restored but not laid out,
+    // waits for the first pass instead.
+    val inboxMatches = remember { mutableStateOf<Matched?>(null) }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
@@ -146,7 +153,7 @@ fun HomeShell(
             HorizontalPager(state = views, modifier = Modifier.fillMaxSize()) { page ->
                 Box(Modifier.fillMaxSize().background(p.bg)) {
                     when (View.entries[page]) {
-                        View.Conversations -> InboxScreen(model, query, unreadOnly, archivedOnly, openChat, start, openAgent, openRoutines, pair, openApproval, state = inboxPlace)
+                        View.Conversations -> InboxScreen(model, query, unreadOnly, archivedOnly, openChat, start, openAgent, openRoutines, pair, openApproval, state = inboxPlace, matches = inboxMatches)
                         View.Agents -> AgentsScreen(model, query, openAgent, openSandbox, pair, createSandbox, openHost, state = agentsPlace)
                     }
                 }
@@ -266,7 +273,7 @@ private fun can(capability: String): String? = when (capability) {
  * controls.
  */
 @Composable
-fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (String) -> Unit, start: (Agent) -> Unit, openRoutines: () -> Unit, openModel: () -> Unit) {
+fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (String) -> Unit, start: (Agent) -> Unit, openRoutines: () -> Unit, openModel: () -> Unit, openFeatures: () -> Unit = {}) {
     val p = palette
     val agent = model.agents.firstOrNull { it.address == address }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
@@ -353,6 +360,20 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             AgentUsageSection(model, agent)
             ScopedUsageSection(model, agent.host, agent.sandbox, agent.agent, agent.label)
             if (model.offersTasks(agent.address)) AgentTasks(model, agent)
+            // Only from a host that answers `feature_progress.get` (its person); the runtime may still report none.
+            if (model.featureProgress.offered(agent.host)) {
+                Section("Feature progress") {
+                    SettingRow(Modifier.clickable(onClickLabel = "Open feature progress", onClick = openFeatures)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Feature progress", style = Type.name, color = p.text)
+                                Text("Stages and waits this agent's runtime reports.", style = Type.small, color = p.textMuted)
+                            }
+                            Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
+                        }
+                    }
+                }
+            }
             if (agent.offersRoutines) {
                 Section("Routines") {
                     SettingRow(Modifier.clickable(onClickLabel = "Manage routines", onClick = openRoutines)) {

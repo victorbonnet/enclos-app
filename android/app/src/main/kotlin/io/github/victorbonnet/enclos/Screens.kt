@@ -33,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.DpOffset
@@ -64,6 +65,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -75,7 +77,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
@@ -86,6 +91,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -152,14 +158,40 @@ private const val ON_ITS_OWN = "on its own"
  * then its rows, each ending with a hairline of its own.
  */
 @Composable
-internal fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, count: String? = null, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            title.uppercase(),
-            style = Type.meta.copy(letterSpacing = 0.08.em),
-            color = palette.textFaint,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp).semantics { heading() },
-        )
+        if (count == null) {
+            Text(
+                title.uppercase(),
+                style = Type.meta.copy(letterSpacing = 0.08.em),
+                color = palette.textFaint,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp).semantics { heading() },
+            )
+        } else {
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp)
+                    .semantics(mergeDescendants = true) { heading() },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    title.uppercase(),
+                    style = Type.meta.copy(letterSpacing = 0.08.em),
+                    color = palette.textFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    count,
+                    style = Type.meta,
+                    color = palette.textFaint,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
         Hairline()
         content()
     }
@@ -308,6 +340,7 @@ fun InboxScreen(
     pair: () -> Unit,
     openApproval: (String) -> Unit,
     state: LazyListState = rememberLazyListState(),
+    matches: MutableState<Matched?> = remember { mutableStateOf(null) },
 ) {
     // "5 min ago" stays true while the screen shows.
     val now by produceState(System.currentTimeMillis() / 1000) {
@@ -333,28 +366,59 @@ fun InboxScreen(
     // A query reads every message: searched off the main thread, each
     // message folded once (model.folds). Keep previous matches while it runs,
     // filtering them against the conversations still eligible for this view.
-    var searched by remember { mutableStateOf<List<Found>?>(null) }
+    // Held with [state] when the caller holds both: a page dropped and shown
+    // again then starts from the matches its place belongs to (#66). Only
+    // under the search they were found for: a page shown again under another
+    // (changed or cleared and typed again on the agents) leaves them out, as
+    // it does not show another search's rows or messages, until its own pass.
+    // While the page shows, a pass under way keeps the last pass's matches,
+    // as typing does. Once a pass of this page is done its matches show,
+    // whatever was held before: told by a flag, not by comparing the held
+    // matches with the new ones, which are equal when a search changed back
+    // to the held one finds the same rows again.
+    var mine by remember { mutableStateOf(matches.value?.query == query) }
+    val searched = matches.value?.takeIf { mine }?.found
     LaunchedEffect(sorted, said, unread, names, query, filter, archivedOnly) {
-        searched = if (query.isBlank()) {
+        matches.value = if (query.isBlank()) {
             null
         } else {
-            withContext(Dispatchers.Default) {
-                search(sorted, { said[it].orEmpty() }, { unread[it] ?: 0 }, query, filter, model.folds::of, archived = archivedOnly, agentNames = { names[it.id].orEmpty() })
-            }
+            Matched(
+                query,
+                withContext(model.searchContext) {
+                    search(sorted, { said[it].orEmpty() }, { unread[it] ?: 0 }, query, filter, model.folds::of, archived = archivedOnly, agentNames = { names[it.id].orEmpty() })
+                },
+            )
         }
+        mine = true
     }
     val found = inboxSearchResults(query, listed, searched)
     // A search reads every message, off the main thread. Until its first pass
     // after the tabs come back is done there is no row at all: a row here
     // would move a place restored on Back (#66), because a list that has rows
     // lays them out and takes the clamped result as the new place. An empty
-    // list keeps the place it was handed until the rows it belongs to arrive.
+    // list keeps the place it was handed until the rows it belongs to arrive,
+    // but only a restored list, one not laid out yet: a list already laid out
+    // takes an empty layout as its new place, the top. So a view switch, which
+    // drops this page and keeps [state] laid out, must not come back empty:
+    // [matches], held beside [state], still has the last pass's rows then.
+    // Under a search changed meanwhile it does come back empty, and its
+    // results start at the top: that place was another search's.
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
     // Groups have their own section; the agents' trees hold one-to-one conversations.
     val groupsFound = found.filter { it.conversation.group }
-    val agents = byAgent(sorted.filter { !it.group }, found.filter { !it.conversation.group }, model.unfolded.toSet(), model::unread, narrowed)
+    val direct = sorted.filter { !it.group }
+    val raised = if (query.isNotBlank()) Raised.None else raisedBy(direct.map { "${it.host}/${it.agent}" }.distinct(), model::raisingTasks)
+    val agents = byAgent(
+        direct,
+        found.filter { !it.conversation.group },
+        model.unfolded.toSet(),
+        model::unread,
+        narrowed,
+        raised = raised,
+        lastAt = { model.lines[it.id]?.lastOrNull()?.time ?: 0L },
+    )
     // A section folded away stays so, except under a search: that shows all it finds.
     val shown = { s: InboxSection -> query.isNotBlank() || s.name !in model.folded }
     val unreadIn = { group: Boolean -> sorted.filter { it.group == group }.sumOf { model.unread(it.id) } }
@@ -386,7 +450,8 @@ fun InboxScreen(
                                 Text("Some reminders could not be dismissed. Open a request to check.", style = Type.small, color = palette.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                             }
                             items(requests, key = { "request:${it.key}" }) { request ->
-                                Arriving { NeedsYouRow(request, request.agent?.let { model.agentLabel("${request.host}/$it") } ?: "Policy request", model.connected(request.host), request.agent?.let { PhotoKey(request.host, it) }, now = now) {
+                                val assignee = request.agent?.takeIf { request.kind == "held_task" }?.let { model.heldTasks.cards[HeldTaskKey(request.host, it, request.id)]?.assignee }
+                                Arriving { NeedsYouRow(request, request.agent?.let { model.agentLabel("${request.host}/$it") } ?: "Policy request", model.connected(request.host), request.agent?.let { PhotoKey(request.host, it) }, now = now, assignee = assignee) {
                                     model.focusedRequest = request
                                 } }
                             }
@@ -894,9 +959,9 @@ private fun ColumnScope.Empty(title: String, text: String, action: String? = nul
     }
 }
 
-/** The inbox's search: agents, names and what was said. */
+/** A search field: icon, single-line input, and clear control while there is text. */
 @Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit) {
+internal fun SearchField(query: String, onQuery: (String) -> Unit, label: String = "Search conversations", modifier: Modifier = Modifier) {
     val p = palette
     BasicTextField(
         value = query,
@@ -904,8 +969,8 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
         singleLine = true,
         textStyle = Type.message.copy(color = p.text),
         cursorBrush = SolidColor(p.accent),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)
-            .semantics { contentDescription = "Search conversations" },
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            .semantics { contentDescription = label },
         decorationBox = { field ->
             Row(
                 Modifier.fillMaxWidth().height(44.dp).clip(Shapes.control).background(p.surface).padding(start = 12.dp),
@@ -914,7 +979,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
             ) {
                 Glyph(Glyphs.search, p.textFaint, size = 20.dp)
                 Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) Text("Search conversations", style = Type.message, color = p.textFaint)
+                    if (query.isEmpty()) Text(label, style = Type.message, color = p.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
                 AnimatedVisibility(query.isNotEmpty(), enter = fadeIn(Motion.enter(Motion.SHORT)), exit = fadeOut(Motion.exit())) {
@@ -1154,58 +1219,75 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
             value = System.currentTimeMillis() / 1000
         }
     }
+    val workingOnly by model.agentsWorkingOnly
     if (model.paired.isEmpty()) {
         Column(Modifier.fillMaxSize()) {
+            // Nothing listed yet: the total says so, with no Working only to choose.
+            AgentsHeader(0, workingOnly = null, onWorkingOnly = {})
             Empty("No host yet.", "On a host, run enclos app serve, then enclos app pair, and scan its code.", "Pair a host →", pair)
         }
         return
     }
     RecentUsageRefresh(model, model.paired.map { it.name })
-    val words = fold(query).split(' ').filter { it.isNotEmpty() }
-    val shown = model.agents.filter { a -> words.all { it in fold("${a.label} ${a.address} ${a.runtime}") } }
+    val view = agentsView(
+        paired = model.paired.map { it.name },
+        agents = model.agents,
+        query = query,
+        workingOnly = workingOnly,
+        folded = { model.hostFold(it) in model.folded },
+        sandboxesOf = model::sandboxesOf,
+        canManage = model::canManageSandboxes,
+        working = model::showsWorking,
+    )
+    // Show all agents goes with Working only: focus goes back to the switch, now off.
+    val toggleFocus = remember { FocusRequester() }
+    var refocus by remember { mutableStateOf(false) }
+    LaunchedEffect(refocus) {
+        if (refocus) {
+            runCatching { toggleFocus.requestFocus() }
+            refocus = false
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), state = state) {
-        model.paired.forEach { host ->
-            val live = model.connected(host.name)
-            val its = shown.filter { it.host == host.name }
-            val sandboxes = model.sandboxesOf(host.name).filter { sandbox ->
-                words.all { it in fold("${sandbox.address} ${sandbox.runtime.orEmpty()}") } || its.any { it.sandbox == sandbox.name }
-            }
-            // A search shows only the hosts with something found, unfolded.
-            if (query.isNotBlank() && sandboxes.isEmpty()) return@forEach
-            val key = model.hostFold(host.name)
-            val open = query.isNotBlank() || key !in model.folded
+        // The total and the switch scroll with the list, so large text reaches every row.
+        item(key = "agents-header") {
+            AgentsHeader(view.total, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
+        }
+        view.hosts.forEach { group ->
+            val host = group.host
+            val live = model.connected(host)
+            val key = model.hostFold(host)
             item(key = key) {
-                FoldHeading(host.name, open, 0, query.isBlank(), lead = { ConnectionDot(live) }) { model.fold(key) }
+                FoldHeading(host, group.open, 0, group.foldable, lead = { ConnectionDot(live) }) { model.fold(key) }
             }
-            if (!open) return@forEach
+            if (!group.open) return@forEach
             item(key = "$key-details") {
                 Text(
                     "Host details →",
                     style = Type.label,
                     color = palette.accent,
-                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Open ${host.name}") { openHost(host.name) }
+                    modifier = Modifier.fillMaxWidth().clickable(role = Role.Button, onClickLabel = "Open $host") { openHost(host) }
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                 )
             }
-            val clash = model.clashNotice(host.name)
+            val clash = model.clashNotice(host)
             if (clash != null) {
                 item(key = "$key-clash") {
                     Text(clash, style = Type.small, color = palette.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
             }
-            if (query.isBlank() && model.canManageSandboxes(host.name)) {
+            if (group.create) {
                 item(key = "$key-create") {
                     Text("Create sandbox →", style = Type.label, color = palette.accent,
-                        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { createSandbox(host.name) }.padding(horizontal = 16.dp, vertical = 14.dp))
+                        modifier = Modifier.fillMaxWidth().clickable(role = Role.Button) { createSandbox(host) }.padding(horizontal = 16.dp, vertical = 14.dp))
                 }
             }
-            if (sandboxes.isEmpty()) {
+            if (group.sandboxes.isEmpty()) {
                 item(key = "$key-none") {
-                    Text(if (model.canManageSandboxes(host.name)) "No sandbox yet. Create one to install a runtime." else "No agent yet: the host lists them once connected.", style = Type.small, color = palette.textMuted, modifier = Modifier.padding(16.dp))
+                    Text(if (model.canManageSandboxes(host)) "No sandbox yet. Create one to install a runtime." else "No agent yet: the host lists them once connected.", style = Type.small, color = palette.textMuted, modifier = Modifier.padding(16.dp))
                 }
             }
-            sandboxes.forEach { sandbox ->
-                val agents = its.filter { it.sandbox == sandbox.name }
+            group.sandboxes.forEach { (sandbox, agents) ->
                 item(key = "sandbox-${sandbox.address}") {
                     Arriving {
                         val runtime = runtimeLine(sandbox)
@@ -1220,13 +1302,118 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
             }
             item(key = "$key-gap") { Gap(8.dp) }
         }
-        if (query.isNotBlank() && model.paired.none { host -> model.sandboxesOf(host.name).any { sandbox -> words.all { it in fold("${sandbox.address} ${sandbox.runtime.orEmpty()}") } } } && shown.isEmpty()) {
-            item {
+        when (view.empty) {
+            AgentsEmpty.NoMatch -> item(key = "agents-empty") {
                 Text("No sandbox or agent matches.", style = Type.small, color = palette.textMuted, modifier = Modifier.padding(16.dp))
             }
+            AgentsEmpty.NoneWorking, AgentsEmpty.NoWorkingMatch -> item(key = "agents-empty") {
+                WorkingOnlyEmpty(view.empty == AgentsEmpty.NoWorkingMatch) {
+                    model.agentsWorkingOnly.value = false
+                    refocus = true
+                }
+            }
+            null -> Unit
         }
         // Room for the search and compose bar over the list's end.
         item { Spacer(Modifier.height(96.dp)) }
+    }
+}
+
+/**
+ * The top of the agents view: [total], the agents this phone lists, and the
+ * labelled Working only switch (none when [workingOnly] is null, before a
+ * host is paired), with what it cannot see once on. The switch and its label
+ * are one control; they share a line where they fit, else stack.
+ */
+@Composable
+internal fun AgentsHeader(total: Int, workingOnly: Boolean?, onWorkingOnly: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val p = palette
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+        SideBySideOrStacked(Modifier.fillMaxWidth().padding(horizontal = 16.dp), gap = 16.dp) {
+            Text(
+                agentCount(total),
+                style = Type.name,
+                color = p.text,
+                modifier = Modifier.padding(vertical = 12.dp).clearAndSetSemantics { contentDescription = "${agentCount(total)} total" },
+            )
+            if (workingOnly != null) {
+                Row(
+                    modifier
+                        .defaultMinSize(minHeight = 48.dp)
+                        .toggleable(value = workingOnly, role = Role.Switch, onValueChange = onWorkingOnly),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.End),
+                ) {
+                    Text("Working only", style = Type.label, color = p.text, modifier = Modifier.weight(1f))
+                    // Drawn only: the row is the one control, its label its name.
+                    AppSwitch(workingOnly, null, Modifier.clearAndSetSemantics {})
+                }
+            }
+        }
+        if (workingOnly == true) {
+            Text(
+                "Shows work reported to this app. Offline or unreported work may not appear.",
+                style = Type.small,
+                color = p.textMuted,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Two parts on one line, the second at its end, when both fit at their full
+ * width; else one above the other, the second as wide as the line. Measured,
+ * so large text stacks wherever it no longer fits.
+ */
+@Composable
+private fun SideBySideOrStacked(modifier: Modifier, gap: androidx.compose.ui.unit.Dp, content: @Composable () -> Unit) {
+    androidx.compose.ui.layout.Layout(content, modifier) { measurables, constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        if (measurables.size < 2) {
+            val only = measurables.map { it.measure(loose) }
+            return@Layout layout(constraints.maxWidth, only.maxOfOrNull { it.height } ?: 0) { only.forEach { it.place(0, 0) } }
+        }
+        val (first, second) = measurables
+        val firstWidth = first.maxIntrinsicWidth(constraints.maxHeight)
+        val secondWidth = second.maxIntrinsicWidth(constraints.maxHeight)
+        if (firstWidth + gap.roundToPx() + secondWidth <= constraints.maxWidth) {
+            val a = first.measure(loose)
+            val b = second.measure(loose.copy(maxWidth = secondWidth))
+            val height = maxOf(a.height, b.height)
+            layout(constraints.maxWidth, height) {
+                a.place(0, (height - a.height) / 2)
+                b.place(constraints.maxWidth - b.width, (height - b.height) / 2)
+            }
+        } else {
+            val a = first.measure(loose)
+            val b = second.measure(loose.copy(minWidth = constraints.maxWidth))
+            layout(constraints.maxWidth, a.height + b.height) {
+                a.place(0, 0)
+                b.place(0, a.height)
+            }
+        }
+    }
+}
+
+/**
+ * Working only left no agent: none shows at work, or none at work matches
+ * the search ([searching]). Not a claim that every agent is idle: the line
+ * above it says what the app cannot see. [showAll] turns Working only off
+ * and leaves the search as it is.
+ */
+@Composable
+private fun WorkingOnlyEmpty(searching: Boolean, showAll: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(if (searching) "No working agents match your search" else "No agents working", style = Type.name, color = palette.text)
+        Gap(8.dp)
+        Text(
+            "Show all agents",
+            style = Type.label,
+            color = palette.accent,
+            modifier = Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Button, onClick = showAll)
+                .padding(vertical = 14.dp),
+        )
     }
 }
 
@@ -1249,7 +1436,8 @@ internal fun RecentUsageRefresh(model: AppModel, hosts: List<String>) {
 internal fun AgentListRow(model: AppModel, agent: Agent, now: Long, onClick: () -> Unit) {
     val working = model.workingOn(agent)
     val activity = model.activityOf(agent.address)
-    val busy = working.isNotEmpty() || activity != null
+    // The same decision as Working only's ([showsWorking]).
+    val busy = showsWorking(working, activity)
     val last = model.lastActive(agent)
     AgentListRow(
         agent = agent, busy = busy,
@@ -1434,22 +1622,6 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
 
 // ---------- Conversation ----------
 
-/** How a conversation draws a line of its history. */
-internal enum class Drawn { Status, TaskLine, Bubble }
-
-/**
- * How [line] is drawn in its conversation: the runtime about itself as a
- * status line (one with files as a message, so they show); the runtime about
- * one of its tasks as a task line (enclos ADR 0071), never a bubble; anything
- * else as a bubble, a `task_event` the app could not read, kept as a
- * `notify`, included.
- */
-internal fun drawnAs(line: Line): Drawn = when {
-    line.status && line.attachments.isEmpty() -> Drawn.Status
-    line.taskEvent != null -> Drawn.TaskLine
-    else -> Drawn.Bubble
-}
-
 /**
  * A task line of [host]'s conversation: [event]'s words, its assignee by the
  * name [label] gives its `host/sandbox/agent`, at [line]'s time, with Open
@@ -1492,7 +1664,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         return
     }
     val lines = model.lines[id].orEmpty()
-    val notices = remember(lines) { statusRuns(lines) }
+    // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
     val introductions = remember(lines) { heldTaskIntroductions(lines) }
@@ -1518,20 +1690,84 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         }
     }
     val cardsAfter = remember(lines, cards) { placedAfter(lines.map { it.time }, cards) }
+    // What each line draws of its status lines, and which days have a separator: only those with something shown.
+    val openRuns = statusExpanded.filterValues { it }.keys
+    // Days are the phone's calendar dates (Times.localDate): a change of its time zone moves them at the next composition.
+    val zone = java.time.ZoneId.systemDefault()
+    val cardAfter: (Int) -> Long? = { cardsAfter[it]?.firstOrNull()?.placed }
+    val plan = remember(lines, cardsAfter, openRuns, zone) { historyPlan(lines, openRuns, cardAfter) }
+    // A status line shown in an open run, one that joined it since it was
+    // opened too, keeps it open: a line a later sync brings inside the run
+    // splits it, and each part, with a line of it shown, stays open.
+    SideEffect {
+        for (item in plan.status.values) if (item.open) for (seq in item.members) if (statusExpanded[seq] != true) statusExpanded[seq] = true
+    }
+    // Each run's key in the list, and its separator's, kept as lines arrive (runKeys, dayKeys).
+    val runKey = rememberRunKeys(id, plan, zone, lines)
+    // The history's items, in the list's order: what it draws, and where each is.
+    val history = remember(lines, cardsAfter, plan, runKey) {
+        historyItems(
+            lines, plan, cardsAfter,
+            key = { runKey.runs.getValue(it.run) },
+            day = { runKey.days.getValue(it.run) },
+            // Each separator above a line of no run's item (a status line folded away showing a card of its day too) is given with the runs'.
+            lineDay = { runKey.lines[it.seq] ?: "day-${it.seq}" },
+        )
+    }
+    // Where the list and what folding keeps of each run's item are drawn, for the reading position saved.
+    val runPlaces = remember(id) { RunPlaces() }
+    val density = LocalDensity.current
+    val listTop = 8.dp
+    val listBottom = 12.dp
     // What the person writes, kept when they leave and come back.
     val draft = model.unsent[id].orEmpty()
     // Why the last message could not go (too long, say): the draft stays.
     var unsent by remember { mutableStateOf<String?>(null) }
-    val list = rememberLazyListState()
+    // The reading position, saved as the list's own is (its first visible
+    // item and offset), but as a restored screen draws the history: with
+    // every run folded, since which are open is not saved, and what of an
+    // open run folding keeps where it was on the screen.
+    val list = rememberSaveable(
+        saver = listSaver<LazyListState, Int>(
+            save = { state ->
+                val index = state.firstVisibleItemIndex
+                val offset = state.firstVisibleItemScrollOffset
+                val (restored, from) = if (openRuns.isEmpty()) index to offset else {
+                    val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+                    val folded = historyItems(lines, historyPlan(lines, emptySet(), cardAfter), cardsAfter)
+                    val (marks, height) = with(density) { runPlaces.marks(key, listTop.toPx(), listBottom.toPx()) }
+                    restoredPlace(index, offset, key, history, folded, lines, marks, height)
+                }
+                listOf(restored, from)
+            },
+            restore = { LazyListState(it[0], it[1]) },
+        ),
+    ) { LazyListState() }
     // Whether the person is at the newest: the first item (the list is
     // reversed) at its very end. Read when a scroll ends, theirs or the
     // list's own, not when a message arrives, which shifts the first
     // visible item; within a long message, the offset says they scrolled up.
-    var atNewest by remember { mutableStateOf(true) }
+    // A screen restored reading older starts where it was, not at the newest.
+    var atNewest by remember {
+        mutableStateOf(Snapshot.withoutReadObservation { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4 })
+    }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
             if (!scrolling) atNewest = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4
         }
+    }
+    // A scroll with no motion (the list's own scrollToItem, which an
+    // accessibility service's scroll to an item uses) starts and ends with no
+    // scroll in progress seen: read where the list is when it moves with the
+    // same items too. What arrives changes them, and moves the first visible
+    // item with no scroll: that is not the person leaving the newest.
+    LaunchedEffect(list) {
+        var items = -1
+        snapshotFlow { Triple(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, list.layoutInfo.totalItemsCount) }
+            .collect { (index, offset, count) ->
+                if (count == items && !list.isScrollInProgress) atNewest = index == 0 && offset <= 4
+                items = count
+            }
     }
     LaunchedEffect(lines.size, working) {
         model.markRead(id)
@@ -1615,10 +1851,10 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         // anchored at its last message when the keyboard opens or a message
         // arrives. What arrives fades in while the rest slides up.
         LazyColumn(
-            Modifier.weight(1f),
+            Modifier.weight(1f).onPlaced { runPlaces.list = it },
             state = list,
             reverseLayout = true,
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = listTop, bottom = listBottom),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         ) {
             model.said[conversation.host]?.let { item(key = "said") { Arriving { SystemLine("The bridge said: $it") } } }
@@ -1649,26 +1885,50 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 }
             }
             val runtime = model.statusSource(conversation)
-            // A task card after the message it follows in time, newest lowest, as the list is drawn bottom-up.
-            fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { task ->
-                item(key = "task-${task.sandbox}/${task.id}") {
-                    Arriving { TaskCard(task, model.agentLabel(task.assigneeAddress), now) { model.taskDetails.show(task.key) } }
-                }
-            }
-            for (i in lines.indices.reversed()) {
-                val line = lines[i]
-                cardsAt(i)
-                line.usage?.let { used -> item(key = "usage-${line.seq}") { Arriving { UsageNote(usageLine(used)) } } }
-                item(key = line.seq) {
-                    // The runtime about itself: a quiet line, not a bubble.
-                    // One with files is drawn as a message, so they show.
-                    val drawn = drawnAs(line)
-                    if (drawn == Drawn.Status) {
-                        val group = notices[line.seq]
-                        if (group != null) Arriving {
-                            Column {
-                                if (group.size > 1) TextLink("${group.size} runtime updates") { statusExpanded[line.seq] = statusExpanded[line.seq] != true }
-                                (if (statusExpanded[line.seq] == true) group else listOf(line)).forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+            // A line's own item. The runtime about itself: a quiet line, not a
+            // bubble. One with files is drawn as a message, so they show.
+            fun lineItem(entry: HistoryItem.Entry) {
+                val line = lines[entry.line]
+                val drawn = drawnAs(line)
+                val statusItem = entry.status
+                // A run's item, folded or open, is one, keyed as the run, and
+                // keeps its key as lines arrive: opening or closing it, the
+                // list keeps what is below it in place, as it keeps any item
+                // that grows, and its control stays the same node.
+                item(key = entry.key) {
+                    if (statusItem != null) {
+                        // Where what folding keeps of it is drawn, read when the screen is saved (RunPlaces).
+                        val marks = rememberRunMarks(runPlaces, entry.key)
+                        val last = statusItem.members.last()
+                        Arriving {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                entry.parts.forEachIndexed { n, part ->
+                                    when (part) {
+                                        is RunPart.Notices -> Column {
+                                            if (n == 0 && statusItem.control) MarkedBox(marks, RunMark.Control) {
+                                                TextLink("${statusItem.count} runtime updates") {
+                                                    // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
+                                                    // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
+                                                    if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusItem.members.forEach { statusExpanded[it] = true }
+                                                }
+                                            }
+                                            part.lines.forEach { notice ->
+                                                MarkedBox(marks, RunMark.Last.takeIf { notice.seq == last }) { StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                            }
+                                        }
+                                        is RunPart.Day -> MarkedBox(marks, RunMark.Part(part)) { DaySeparator(Times.day(lines[part.line].time)) }
+                                        is RunPart.Steps -> MarkedBox(marks, RunMark.Part(part)) {
+                                            val stepped = lines[part.line]
+                                            ToolSteps(stepped.steps, live = false, expanded = opened[stepped.seq] == true) {
+                                                opened[stepped.seq] = opened[stepped.seq] != true
+                                            }
+                                        }
+                                        is RunPart.Usage -> lines[part.line].usage?.let { used -> MarkedBox(marks, RunMark.Part(part)) { UsageNote(usageLine(used)) } }
+                                        is RunPart.Card -> MarkedBox(marks, RunMark.Part(part)) {
+                                            TaskCard(part.task, model.agentLabel(part.task.assigneeAddress), now) { model.taskDetails.show(part.task.key) }
+                                        }
+                                    }
+                                }
                             }
                         }
                         return@item
@@ -1709,20 +1969,33 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                     }
                 }
+            }
+            // The history, newest lowest, as the list is drawn bottom-up (historyItems).
+            for (entry in history) when (entry) {
+                // A task card after the message it follows in time.
+                is HistoryItem.Card -> item(key = entry.key) {
+                    val task = entry.task
+                    Arriving { TaskCard(task, model.agentLabel(task.assigneeAddress), now) { model.taskDetails.show(task.key) } }
+                }
+                is HistoryItem.Usage -> lines[entry.line].usage?.let { used -> item(key = entry.key) { Arriving { UsageNote(usageLine(used)) } } }
+                is HistoryItem.Entry -> lineItem(entry)
                 // The steps that led to an answer, folded above it.
-                line.steps.takeIf { it.isNotEmpty() }?.let { done ->
-                    item(key = "steps-${line.seq}") {
+                is HistoryItem.Steps -> {
+                    val line = lines[entry.line]
+                    item(key = entry.key) {
                         Arriving {
-                            ToolSteps(done, live = false, expanded = opened[line.seq] == true) {
+                            ToolSteps(line.steps, live = false, expanded = opened[line.seq] == true) {
                                 opened[line.seq] = opened[line.seq] != true
                             }
                         }
                     }
                 }
-                val day = Times.day(line.time)
-                if (i == 0 || Times.day(lines[i - 1].time) != day) item(key = "day-${line.seq}") { Arriving { DaySeparator(day) } }
+                // A day's separator heads the first thing of that day shown, never a line folded away.
+                is HistoryItem.Day -> {
+                    val time = lines[entry.line].time
+                    item(key = entry.key) { Arriving { DaySeparator(Times.day(time)) } }
+                }
             }
-            cardsAt(-1)
         }
         if (conversation.group) {
             // Members to address, as the person types `@`.
@@ -2271,6 +2544,9 @@ object Times {
 
     /** `07:12`. */
     fun clock(seconds: Long): String = date(seconds).format(hm)
+
+    /** The calendar day of [seconds] in the phone's zone: what [day] labels, and what tells two days apart. */
+    fun localDate(seconds: Long): java.time.LocalDate = date(seconds).toLocalDate()
 
     /** In a list: the time today, the weekday this week, else the date. */
     fun inList(seconds: Long): String {
