@@ -2,7 +2,6 @@ package io.github.victorbonnet.enclos
 
 import io.github.victorbonnet.enclos.ui.Markdown
 import java.text.Normalizer
-import java.util.concurrent.ConcurrentHashMap
 
 /** Which conversations the inbox shows, besides what is searched. */
 sealed interface InboxFilter {
@@ -63,15 +62,38 @@ fun search(
 }
 
 /**
- * Each message's folded words, worked out once: an agent's message is
- * parsed as markdown, which costs, and search reads every message at each
- * keystroke. By conversation and `seq`, which a message keeps; safe from
- * any thread.
+ * Each message's folded words, worked out once and then kept: an agent's
+ * message is parsed as markdown, which costs, and search reads every message
+ * at each keystroke. The cache is bounded overall by entries and characters,
+ * dropping the least recently read, so a long inbox cannot grow it without
+ * end; a dropped message is folded again when next read, to the same words.
+ * By conversation and `seq`, which a message keeps; safe from any thread.
  */
 class Folds(private val folding: (Line) -> String = { fold(words(it)) }) {
-    private val done = ConcurrentHashMap<Pair<String, Long>, String>()
+    private val done = LinkedHashMap<Pair<String, Long>, String>(256, 0.75f, true)
+    private var chars = 0
 
-    fun of(conversation: String, line: Line): String = done.getOrPut(conversation to line.seq) { folding(line) }
+    fun of(conversation: String, line: Line): String {
+        val key = conversation to line.seq
+        synchronized(done) { done[key]?.let { return it } }
+        val made = folding(line)
+        if (made.length > FOLD_CACHE_TEXT_MAX) return made
+        synchronized(done) {
+            done[key]?.let { return it }
+            done[key] = made
+            chars += made.length
+            val oldest = done.entries.iterator()
+            while ((done.size > FOLD_CACHE_LIMIT || chars > FOLD_CACHE_CHARS) && oldest.hasNext()) {
+                val gone = oldest.next()
+                chars -= gone.value.length
+                oldest.remove()
+            }
+        }
+        return made
+    }
+
+    /** What the cache holds now: entries and cached characters. */
+    internal fun cacheSize(): Pair<Int, Int> = synchronized(done) { done.size to chars }
 }
 
 /**
