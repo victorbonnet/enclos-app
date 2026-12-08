@@ -79,7 +79,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalDensity
-import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
@@ -339,6 +339,7 @@ fun InboxScreen(
     pair: () -> Unit,
     openApproval: (String) -> Unit,
     state: LazyListState = rememberLazyListState(),
+    matches: MutableState<Matched?> = remember { mutableStateOf(null) },
 ) {
     // "5 min ago" stays true while the screen shows.
     val now by produceState(System.currentTimeMillis() / 1000) {
@@ -364,22 +365,43 @@ fun InboxScreen(
     // A query reads every message: searched off the main thread, each
     // message folded once (model.folds). Keep previous matches while it runs,
     // filtering them against the conversations still eligible for this view.
-    var searched by remember { mutableStateOf<List<Found>?>(null) }
+    // Held with [state] when the caller holds both: a page dropped and shown
+    // again then starts from the matches its place belongs to (#66). Only
+    // under the search they were found for: a page shown again under another
+    // (changed or cleared and typed again on the agents) leaves them out, as
+    // it does not show another search's rows or messages, until its own pass.
+    // While the page shows, a pass under way keeps the last pass's matches,
+    // as typing does. Once a pass of this page is done its matches show,
+    // whatever was held before: told by a flag, not by comparing the held
+    // matches with the new ones, which are equal when a search changed back
+    // to the held one finds the same rows again.
+    var mine by remember { mutableStateOf(matches.value?.query == query) }
+    val searched = matches.value?.takeIf { mine }?.found
     LaunchedEffect(sorted, said, unread, names, query, filter, archivedOnly) {
-        searched = if (query.isBlank()) {
+        matches.value = if (query.isBlank()) {
             null
         } else {
-            withContext(Dispatchers.Default) {
-                search(sorted, { said[it].orEmpty() }, { unread[it] ?: 0 }, query, filter, model.folds::of, archived = archivedOnly, agentNames = { names[it.id].orEmpty() })
-            }
+            Matched(
+                query,
+                withContext(model.searchContext) {
+                    search(sorted, { said[it].orEmpty() }, { unread[it] ?: 0 }, query, filter, model.folds::of, archived = archivedOnly, agentNames = { names[it.id].orEmpty() })
+                },
+            )
         }
+        mine = true
     }
     val found = inboxSearchResults(query, listed, searched)
     // A search reads every message, off the main thread. Until its first pass
     // after the tabs come back is done there is no row at all: a row here
     // would move a place restored on Back (#66), because a list that has rows
     // lays them out and takes the clamped result as the new place. An empty
-    // list keeps the place it was handed until the rows it belongs to arrive.
+    // list keeps the place it was handed until the rows it belongs to arrive,
+    // but only a restored list, one not laid out yet: a list already laid out
+    // takes an empty layout as its new place, the top. So a view switch, which
+    // drops this page and keeps [state] laid out, must not come back empty:
+    // [matches], held beside [state], still has the last pass's rows then.
+    // Under a search changed meanwhile it does come back empty, and its
+    // results start at the top: that place was another search's.
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All

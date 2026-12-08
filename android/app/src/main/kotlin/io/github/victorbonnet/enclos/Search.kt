@@ -12,6 +12,9 @@ sealed interface InboxFilter {
 /** A conversation the inbox shows, and the message that matched, when only a message did. */
 data class Found(val conversation: Conversation, val match: Line?)
 
+/** What one search pass found, and the [query] it was for. */
+data class Matched(val query: String, val found: List<Found>)
+
 /** Results kept on screen while the next background search completes. */
 fun inboxSearchResults(query: String, listed: List<Found>, searched: List<Found>?): List<Found> {
     if (query.isBlank()) return listed
