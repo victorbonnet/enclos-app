@@ -394,6 +394,76 @@ class ModelScreenTest {
     }
 
     @Test
+    fun provider_no_match_count_sentences_read_plural() {
+        val host = Host(
+            current = null,
+            providers = listOf(
+                JSONObject().put("id", "provider-a").put("label", "Provider A").put("usable", true),
+                JSONObject().put("id", "provider-c").put("label", "Provider C").put("usable", true),
+                JSONObject().put("id", "provider-b").put("label", "Provider B").put("usable", false).put("setup", "Log in on the host."),
+                JSONObject().put("id", "provider-d").put("label", "Provider D").put("usable", false).put("setup", "Log in on the host."),
+            ),
+        )
+        show(host)
+        compose.onNodeWithContentDescription("Search model providers and models").performTextInput("zzz")
+        compose.waitForIdle()
+
+        val cases = listOf(
+            Triple("Ready here · 2", "2 of the 4 are ready to use here.", "1 of the 4 is ready to use here."),
+            Triple("Needs host setup · 2", "2 of the 4 need setup on the host.", "1 of the 4 needs setup on the host."),
+        )
+        for ((chip, plural, singular) in cases) {
+            compose.onNodeWithText(chip).performClick()
+            compose.waitForIdle()
+            compose.onNodeWithText(plural).assertExists()
+            compose.onNodeWithText(singular).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun chip_only_needs_setup_wording_reads_plural() {
+        val noReady = Host(
+            current = null,
+            providers = listOf(
+                JSONObject().put("id", "provider-b").put("label", "Provider B").put("usable", false).put("setup", "Log in."),
+                JSONObject().put("id", "provider-d").put("label", "Provider D").put("usable", false).put("setup", "Log in."),
+            ),
+        )
+        show(noReady)
+        compose.onNodeWithText("Ready here · 0").performClick()
+        compose.waitForIdle()
+
+        val cases = listOf(
+            "Turn the filter off to see the 2 that need setup on the host." to "Turn the filter off to see the one that needs setup on the host.",
+        )
+        for ((plural, singular) in cases) {
+            compose.onNodeWithText(plural).assertExists()
+            compose.onNodeWithText(singular).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun chip_only_ready_wording_reads_plural() {
+        val allReady = Host(
+            providers = listOf(
+                JSONObject().put("id", "provider-a").put("label", "Provider A").put("usable", true),
+                JSONObject().put("id", "provider-c").put("label", "Provider C").put("usable", true),
+            ),
+        )
+        show(allReady)
+        compose.onNodeWithText("Needs host setup · 0").performClick()
+        compose.waitForIdle()
+
+        val cases = listOf(
+            "Turn the filter off to see the 2 that are ready to use here." to "Turn the filter off to see the one that is ready to use here.",
+        )
+        for ((plural, singular) in cases) {
+            compose.onNodeWithText(plural).assertExists()
+            compose.onNodeWithText(singular).assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun chips_show_no_count_until_the_list_arrives() {
         val host = Host()
         compose.setContent { ModelScreen(host.client, address, hostConnected = true, back = {}) }
