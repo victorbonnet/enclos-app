@@ -30,10 +30,12 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import io.github.victorbonnet.enclos.ui.ArtefactViewer
 import io.github.victorbonnet.enclos.ui.DownloadController
 import io.github.victorbonnet.enclos.ui.DownloadVisit
 import io.github.victorbonnet.enclos.ui.LocalDownloadStore
 import io.github.victorbonnet.enclos.ui.LocalDownloadVisit
+import io.github.victorbonnet.enclos.ui.LocalDownloadsOffered
 import io.github.victorbonnet.enclos.ui.OtherFile
 import io.github.victorbonnet.enclos.ui.ProvideDownloadVisit
 import io.github.victorbonnet.enclos.ui.Viewer
@@ -170,25 +172,142 @@ class DownloadsTest {
     @Test fun a_refused_publish_tells_the_truth_about_what_is_left() {
         val source = File.createTempFile("enclos-publish", ".bin").apply { writeBytes("x".toByteArray()) }
         try {
-            // The platform threw but finished the file itself and handed it on: it is there, so Saved.
+            // It threw and the row is gone, and the named file is there: the file is saved.
+            val proved = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Gone, confirmed = setOf("a.pdf"))
+            assertEquals(DownloadOutcome.Saved, saveToDownloads(proved, "a.pdf", "application/pdf", source))
+            assertTrue(proved.discarded.isEmpty())
+            // It threw and the row is gone, and no file of that name can be seen: unconfirmed, never "nothing was saved".
             val gone = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Gone)
-            assertEquals(DownloadOutcome.Saved, saveToDownloads(gone, "a.pdf", "application/pdf", source))
-            assertTrue(gone.discarded.isEmpty())
-            // It threw and the row is still ours (pending, or published but visible): removed, nothing left.
-            for (left in listOf(RowState.Pending, RowState.Done)) {
-                val store = FakeDownloadStore(finishThrows = true, stateAfterFailure = left)
-                assertEquals(DownloadOutcome.Failed, saveToDownloads(store, "a.pdf", "application/pdf", source))
-                assertEquals(1, store.discarded.size)
-                assertTrue(store.completed.isEmpty())
-            }
-            // A plain refusal is a failure even though the row is not visible.
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(gone, "a.pdf", "application/pdf", source))
+            assertTrue(gone.completed.isEmpty())
+            // It threw and the row is ours still: removed, nothing left.
+            val pending = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Pending)
+            assertEquals(DownloadOutcome.Failed, saveToDownloads(pending, "a.pdf", "application/pdf", source))
+            assertEquals(1, pending.discarded.size)
+            assertTrue(pending.completed.isEmpty())
+            // It threw and the row reads as published: that is the store's own proof of a save.
+            val done = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Done)
+            assertEquals(DownloadOutcome.Saved, saveToDownloads(done, "a.pdf", "application/pdf", source))
+            assertTrue(done.discarded.isEmpty())
+            // A plain false return with a gone row is ambiguous, not a definite failure.
             val refused = FakeDownloadStore(failFinish = true, stateAfterFailure = RowState.Gone)
-            assertEquals(DownloadOutcome.Failed, saveToDownloads(refused, "a.pdf", "application/pdf", source))
-            assertEquals(1, refused.discarded.size)
-            assertTrue(refused.pending.isEmpty())
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(refused, "a.pdf", "application/pdf", source))
+            assertTrue(refused.discarded.isEmpty())
             assertTrue(refused.completed.isEmpty())
         } finally {
             source.delete()
+        }
+    }
+
+    @Test fun a_false_publish_with_an_unknown_or_gone_row_is_unconfirmed_and_kept() {
+        val source = File.createTempFile("enclos-publish-false", ".bin").apply { writeBytes("x".toByteArray()) }
+        try {
+            for (state in listOf(RowState.Gone, RowState.Pending)) {
+                for (visible in listOf(false, true)) {
+                    val store = FakeDownloadStore(
+                        failFinish = true,
+                        stateAfterFailure = state,
+                        stateThrows = state == RowState.Pending,
+                        confirmed = if (visible) setOf("a.pdf") else emptySet(),
+                    )
+                    assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(store, "a.pdf", "application/pdf", source))
+                    assertTrue("state=$state visible=$visible", store.discarded.isEmpty())
+                }
+            }
+            val pending = FakeDownloadStore(failFinish = true, stateAfterFailure = RowState.Pending)
+            assertEquals(DownloadOutcome.Failed, saveToDownloads(pending, "a.pdf", "application/pdf", source))
+            assertEquals(1, pending.discarded.size)
+            val done = FakeDownloadStore(failFinish = true, stateAfterFailure = RowState.Done)
+            assertEquals(DownloadOutcome.Saved, saveToDownloads(done, "a.pdf", "application/pdf", source))
+            assertTrue(done.discarded.isEmpty())
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test fun a_publish_that_runs_out_of_room_says_so_and_a_lost_row_says_unconfirmed() {
+        val source = File.createTempFile("enclos-publish-room", ".bin").apply { writeBytes("x".toByteArray()) }
+        try {
+            val noRoom = FakeDownloadStore(
+                finishError = IOException("write failed", ErrnoException("write", OsConstants.ENOSPC)),
+                stateAfterFailure = RowState.Pending,
+            )
+            assertEquals(DownloadOutcome.NoRoom, saveToDownloads(noRoom, "a.bin", "application/octet-stream", source))
+            assertEquals(1, noRoom.discarded.size)
+            assertEquals(
+                "The save could not be confirmed. Check Downloads for this file.",
+                downloadNotice(DownloadOutcome.Unconfirmed),
+            )
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test fun a_store_that_cannot_report_its_row_gives_unconfirmed_and_the_row_is_left_alone() {
+        val source = File.createTempFile("enclos-publish-unknown", ".bin").apply { writeBytes("x".toByteArray()) }
+        try {
+            // finish threw and state() cannot answer either: not proven saved, never "nothing was saved".
+            val unknown = FakeDownloadStore(finishThrows = true, stateThrows = true)
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(unknown, "a.pdf", "application/pdf", source))
+            // Deleting the row could remove a file that was in fact published.
+            assertTrue(unknown.discarded.isEmpty())
+            assertTrue(unknown.completed.isEmpty())
+            // The file under the intended name is the last word: that is proof of a save.
+            val there = FakeDownloadStore(finishThrows = true, stateThrows = true, confirmed = setOf("a.pdf"))
+            assertEquals(DownloadOutcome.Saved, saveToDownloads(there, "a.pdf", "application/pdf", source))
+            assertTrue(there.discarded.isEmpty())
+        } finally {
+            source.delete()
+        }
+    }
+
+    @Test fun an_html_download_asks_first_and_warns_about_scripts() {
+        val file = File.createTempFile("enclos-page", ".html").apply { writeText("<p>hello</p>") }
+        try {
+            val html = Attachment("att-page", "text/html", "page.html", file.length())
+            val store = FakeDownloadStore()
+            compose.setContent {
+                CompositionLocalProvider(
+                    LocalDownloadsOffered provides true,
+                    LocalDownloadStore provides store,
+                ) { ArtefactViewer(html, file) {} }
+            }
+            compose.waitUntil(timeoutMillis = 5_000) {
+                compose.onNodeWithText("Download").fetchSemanticsNode().config.getOrNull(SemanticsProperties.Disabled) == null
+            }
+            compose.onNodeWithText("Download").performClick()
+            // Nothing is written until the person confirms the same warning Share shows.
+            assertTrue(store.completed.isEmpty())
+            compose.onNodeWithText("Save the page's file?").assertExists()
+            compose.onNodeWithText("run scripts it holds", substring = true).assertExists()
+            compose.onNodeWithText("Save").performClick()
+            untilMain { store.completed.isNotEmpty() }
+            assertEquals("page.html", store.completed.values.single().name)
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test fun a_page_file_card_download_asks_first_with_the_same_warning() {
+        val file = File.createTempFile("enclos-card-page", ".html").apply { writeText("<p>hello</p>") }
+        try {
+            val page = Attachment("att-card-page", "text/html", "page.html", file.length())
+            val store = FakeDownloadStore()
+            compose.setContent {
+                CompositionLocalProvider(LocalDownloadStore provides store) {
+                    OtherFile(a = page, state = FileState.Ready(file), itself = true, retry = {}, open = {})
+                }
+            }
+            compose.onNodeWithContentDescription("Download page.html").performClick()
+            // The card saves nothing until the person confirms the reader's warning.
+            assertTrue(store.completed.isEmpty())
+            compose.onNodeWithText("Save the page's file?").assertExists()
+            compose.onNodeWithText("run scripts it holds", substring = true).assertExists()
+            compose.onNodeWithText("Save").performClick()
+            untilMain { store.completed.isNotEmpty() }
+            assertEquals("page.html", store.completed.values.single().name)
+        } finally {
+            file.delete()
         }
     }
 
@@ -433,12 +552,12 @@ class DownloadsTest {
         assertEquals(listOf(Looper.getMainLooper().thread), idleThreads)
     }
 
-    @Test fun cancellation_during_publish_preserves_handoff_and_discards_pending_row() {
+    @Test fun cancellation_during_publish_reports_an_unconfirmable_row() {
         val source = File.createTempFile("enclos-publish-cancel", ".bin").apply { writeText("payload") }
         try {
             val gone = FakeDownloadStore(stateAfterFailure = RowState.Gone, onFinish = { throw kotlinx.coroutines.CancellationException() })
-            assertEquals(DownloadOutcome.Saved, saveToDownloads(gone, "a.bin", "application/octet-stream", source))
-            assertTrue(gone.discarded.isEmpty())
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(gone, "a.bin", "application/octet-stream", source))
+            assertTrue(gone.completed.isEmpty())
             val pending = FakeDownloadStore(stateAfterFailure = RowState.Pending, onFinish = { throw kotlinx.coroutines.CancellationException() })
             assertEquals(DownloadOutcome.Cancelled, saveToDownloads(pending, "a.bin", "application/octet-stream", source))
             assertEquals(1, pending.discarded.size)
@@ -716,6 +835,7 @@ class DownloadsTest {
             }
             assertTrue(waiter.idle)
             assertEquals(1, waiterIdle)
+            untilMain { busyStore.beginCalls == 1 }
             assertEquals(1, busyStore.beginCalls)
             gate.countDown()
             untilMain { !holder.saving }
@@ -908,6 +1028,7 @@ class DownloadsTest {
 
     @Test fun notices_match_exact_spec_text() {
         assertEquals("Saved to Downloads", downloadNotice(DownloadOutcome.Saved))
+        assertEquals("The save could not be confirmed. Check Downloads for this file.", downloadNotice(DownloadOutcome.Unconfirmed))
         assertEquals("The phone has no room to save this file. Nothing was saved.", downloadNotice(DownloadOutcome.NoRoom))
         assertEquals("The file could not be saved. Nothing was saved.", downloadNotice(DownloadOutcome.Failed))
         assertEquals("The file was cleared from the phone. Tap it to fetch it again.", downloadNotice(DownloadOutcome.Missing))
@@ -1107,10 +1228,16 @@ class DownloadsTest {
         private val failFinish: Boolean = false,
         /** Names another app owns: not in [taken], but the folder answers for them ([exists]). */
         private val foreign: Set<String> = emptySet(),
+        /** Names [exists] answers for after the publish, to prove a save. */
+        private val confirmed: Set<String> = emptySet(),
         /** [finish] throws instead of answering, as the platform did on a clash. */
         private val finishThrows: Boolean = false,
+        /** The exception [finish] throws instead of answering, when set. */
+        private val finishError: Throwable? = null,
         /** What [state] says once [finish] failed. */
         private val stateAfterFailure: RowState = RowState.Pending,
+        /** [state] throws instead of answering, as a provider that cannot report on the row. */
+        private val stateThrows: Boolean = false,
         /** Runs inside [finish], before it answers (a cancel landing there). */
         private val onFinish: () -> Unit = {},
         /** A write waits here until released: a save in flight for as long as a test wants. */
@@ -1132,6 +1259,7 @@ class DownloadsTest {
         }
 
         private var nextId = 1
+        private var finishAttempted = false
         var beginCalls = 0
             private set
         val pending = mutableMapOf<Uri, Entry>()
@@ -1140,9 +1268,10 @@ class DownloadsTest {
 
         override fun taken(): Set<String> = existing + completed.values.map { it.name }
 
-        override fun exists(name: String): Boolean = name in foreign || name in taken()
+        override fun exists(name: String): Boolean = name in foreign || name in taken() || (finishAttempted && name in confirmed)
 
-        override fun state(uri: Uri): RowState = stateAfterFailure
+        override fun state(uri: Uri): RowState =
+            if (stateThrows) throw IllegalStateException("provider cannot report the row") else stateAfterFailure
 
         override fun begin(name: String, mediaType: String): Uri? {
             beginCalls++
@@ -1176,7 +1305,9 @@ class DownloadsTest {
         }
 
         override fun finish(uri: Uri): Boolean {
+            finishAttempted = true
             onFinish()
+            finishError?.let { throw it }
             if (finishThrows) throw IllegalStateException("UNIQUE constraint failed: files._data")
             if (failFinish) return false
             val entry = pending.remove(uri) ?: return false

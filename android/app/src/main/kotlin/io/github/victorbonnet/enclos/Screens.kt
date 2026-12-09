@@ -786,7 +786,7 @@ private fun DeleteConfirmation(model: AppModel, c: Conversation, dismiss: () -> 
     val problem = model.deletion.unavailable(c) ?: model.deletion.errors[ConversationKey(c.host, c.id)]
     ConfirmDialog(
         title = if (c.group) "Delete group conversation?" else "Delete conversation?",
-        text = "This permanently deletes this conversation, its history and files from the host and your paired phones. Running work in it is stopped. The agents stay available." + problem?.let { "\n\n$it" }.orEmpty(),
+        text = "This permanently deletes this conversation, its history and files from the host and your paired phones. A file you saved to Downloads stays on this phone until you delete it there. Running work in it is stopped. The agents stay available." + problem?.let { "\n\n$it" }.orEmpty(),
         confirm = "Delete",
         enabled = model.deletion.unavailable(c) == null,
         onDismiss = dismiss,
@@ -1513,9 +1513,9 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
         ConfirmDialog(
             title = "Forget $name?",
             text = if (live) {
-                "This phone is unpaired on $name, and its conversations and files here are deleted. They stay on the host. To use it again, pair again."
+                "This phone is unpaired on $name, and its conversations and files here are deleted; they stay on the host. A file you saved to Downloads stays on this phone. To use it again, pair again."
             } else {
-                "Its conversations and files here are deleted. Not connected: $name keeps this phone listed until you run enclos app unpair there. To use it again, pair again."
+                "Its conversations and files here are deleted. A file you saved to Downloads stays on this phone. Not connected: $name keeps this phone listed until you run enclos app unpair there. To use it again, pair again."
             },
             confirm = "Forget",
             onDismiss = { forgetting = null },
@@ -1545,7 +1545,7 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
     if (clearing) {
         ConfirmDialog(
             title = "Clear the cache?",
-            text = "The conversations and files kept on this phone are deleted, then synced again from each host. Pairings stay.",
+            text = "The conversations and files kept on this phone are deleted, then synced again from each host. A file you saved to Downloads stays on this phone. Pairings stay.",
             confirm = "Clear",
             onDismiss = { clearing = false },
         ) {

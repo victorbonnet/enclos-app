@@ -198,6 +198,21 @@ internal fun OtherFile(
     val p = palette
     val offered = LocalDownloadsOffered.current
     val download = rememberCardDownload(a)
+    // A page's Download asks first, with the same warning its reader shows: whatever opens
+    // the saved page later may run the scripts it holds.
+    var confirming by remember(a.id) { mutableStateOf(false) }
+    fun startSave() {
+        when (state) {
+            is FileState.Ready -> if (state.file.isFile) {
+                download.start(state.file)
+            } else {
+                download.startWhenFetched(stateOf, retry)
+            }
+            is FileState.Failed -> download.startWhenFetched(stateOf, retry)
+            null -> download.startWhenFetched(stateOf, retry)
+            is FileState.Loading -> {}
+        }
+    }
 
     Row(
         Modifier.fillMaxWidth().clip(Shapes.control).border(1.dp, p.line, Shapes.control),
@@ -240,16 +255,7 @@ internal fun OtherFile(
             Box(
                 Modifier.heightIn(min = 48.dp).clip(Shapes.control)
                     .clickable(enabled = canTap, role = Role.Button) {
-                        when (state) {
-                            is FileState.Ready -> if (state.file.isFile) {
-                                download.start(state.file)
-                            } else {
-                                download.startWhenFetched(stateOf, retry)
-                            }
-                            is FileState.Failed -> download.startWhenFetched(stateOf, retry)
-                            null -> download.startWhenFetched(stateOf, retry)
-                            is FileState.Loading -> {}
-                        }
+                        if (a.artefact) confirming = true else startSave()
                     }
                     .semantics { contentDescription = download.actionLabel }
                     .padding(horizontal = 12.dp),
@@ -265,6 +271,13 @@ internal fun OtherFile(
             }
         }
     }
+    if (confirming) SavePageFileConfirmation(
+        save = {
+            confirming = false
+            startSave()
+        },
+        dismiss = { confirming = false },
+    )
 }
 
 /**

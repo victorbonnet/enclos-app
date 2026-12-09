@@ -74,6 +74,7 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
     // A link the page asked to open, waiting for the person to confirm it.
     var leaving by remember(file) { mutableStateOf<LinkDestination?>(null) }
     var sharing by remember(file) { mutableStateOf(false) }
+    var savingPage by remember(file) { mutableStateOf(false) }
     val loaded by produceState<Result<ArtefactDocument>?>(null, file) {
         value = withContext(Dispatchers.IO) { runCatching { ArtefactDocument.read(file) } }
     }
@@ -127,7 +128,7 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(size(a.size), style = Type.meta, color = p.textFaint, modifier = Modifier.weight(1f))
-                    DownloadActionButton(download, enabled = exists == true && !shareMissing) { download.start(file) }
+                    DownloadActionButton(download, enabled = exists == true && !shareMissing) { savingPage = true }
                 }
             }
         }
@@ -154,7 +155,36 @@ fun ArtefactViewer(a: Attachment, file: File, close: () -> Unit) {
             },
             dismissButton = { TextButton(onClick = { sharing = false }) { Text("Cancel") } },
         )
+        if (savingPage) SavePageFileConfirmation(
+            save = {
+                savingPage = false
+                if (file.isFile) download.start(file) else shareMissing = true
+            },
+            dismiss = { savingPage = false },
+        )
     }
+}
+
+/**
+ * The warning both Download entry points for a page's file show before saving it: the page's
+ * own reader and the page attachment's file card. One wording, so neither path tells the person
+ * less than the other about what opening the saved copy later may do.
+ */
+@Composable
+internal fun SavePageFileConfirmation(save: () -> Unit, dismiss: () -> Unit) {
+    val p = palette
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Save the page's file?") },
+        text = {
+            Text(
+                "The file you save is the page itself. Whatever app opens it later may run scripts it holds and load what it links to, which this app's own viewer does not.",
+                style = Type.small, color = p.textMuted,
+            )
+        },
+        confirmButton = { TextButton(onClick = save) { Text("Save") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
 }
 
 /**
