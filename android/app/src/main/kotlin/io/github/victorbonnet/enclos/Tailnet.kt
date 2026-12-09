@@ -26,14 +26,21 @@ internal fun onTailnet(address: InetAddress): Boolean {
 }
 
 /**
- * Whether [host], a pairing link's name, is an address written in digits:
- * OkHttp connects to one without asking [TailnetDns], so the connection
- * checks it itself ([literalOnTailnet]).
+ * Whether [host] is a numeric address. OkHttp connects to numeric hosts
+ * without asking [TailnetDns], so the connection checks it itself.
  */
-internal fun isLiteral(host: String): Boolean = host.isNotEmpty() && host.all { it in '0'..'9' || it == '.' }
+internal fun isLiteral(host: String): Boolean =
+    host.isNotEmpty() && (host.all { it in '0'..'9' || it == '.' } ||
+        (':' in host && host.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }))
 
-/** Whether the address [host] writes in digits is on the tailnet; false for one that is not four numbers under 256. */
+/** Whether the numeric [host] is on the tailnet; malformed addresses fail closed. */
 internal fun literalOnTailnet(host: String): Boolean {
+    if (':' in host) {
+        if (!isLiteral(host)) return false
+        val address = try { InetAddress.getByName(host) } catch (_: Exception) { return false }
+        return address is Inet6Address && onTailnet(address)
+    }
+    if (host.isEmpty() || host.any { it !in '0'..'9' && it != '.' }) return false
     val parts = host.split('.').map { it.toIntOrNull()?.takeIf { n -> it.length <= 3 && n in 0..255 } }
     if (parts.size != 4 || parts.any { it == null }) return false
     return onTailnet(InetAddress.getByAddress(parts.map { it!!.toByte() }.toByteArray()))

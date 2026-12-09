@@ -32,6 +32,20 @@ class BridgeClientTest {
     }
 
     @Test
+    fun a_persisted_ipv6_literal_url_is_refused_before_a_socket_is_opened() {
+        val stored = Host(
+            name = "old-host", url = "https://[::1]:8443", bridgeKey = ByteArray(32),
+            deviceId = "device", noiseKeyWrapped = byteArrayOf(1), keyAlias = "alias", pushKeyWrapped = byteArrayOf(2),
+        )
+        val (restored, migrated) = decodeHosts(encodeHosts(listOf(stored))) { error("not migrating") }
+        assertFalse(migrated)
+        assertEquals(stored.url, restored.single().url)
+        var reason: String? = null
+        BridgeConnection(restored.single().url, restored.single().bridgeKey, { error("no socket") }, { error("unused") }, {}, {}, { reason = it }).open()
+        assertEquals(OFF_TAILNET, reason)
+    }
+
+    @Test
     fun bridge_client_fails_handshake_on_3xx_without_following_redirect() {
         val loopback = InetAddress.getLoopbackAddress()
         ServerSocket(0, 1, loopback).use { origin ->

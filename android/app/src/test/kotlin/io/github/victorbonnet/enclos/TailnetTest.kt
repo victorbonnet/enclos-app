@@ -50,6 +50,13 @@ class TailnetTest {
         assertFalse(isLiteral("100.64.0.1a"))
         assertTrue(literalOnTailnet("100.64.0.1"))
         assertFalse(literalOnTailnet("203.0.113.7"))
+        assertTrue(isLiteral("fd7a:115c:a1e0::1"))
+        assertTrue(literalOnTailnet("fd7a:115c:a1e0::1"))
+        assertFalse(literalOnTailnet("fd7a:115c:a1e1::1"))
+        assertFalse(literalOnTailnet("::1"))
+        assertFalse(isLiteral("mac.tail1.ts.net"))
+        assertFalse(isLiteral("fe80::1%wlan0"))
+        assertFalse(literalOnTailnet("fe80::1%wlan0"))
         // Forms a resolver may read as another address are not tailnet ones.
         for (odd in listOf("1.2", "100.64.1", "100.64.0.256", "100.64.0.0001", "1684275201", "100.64.0.1.")) {
             assertFalse(odd, literalOnTailnet(odd))
