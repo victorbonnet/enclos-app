@@ -109,12 +109,14 @@ fun ModelScreen(client: ModelClient, address: String, hostConnected: Boolean, ba
                         label = if (options == null) "Ready here" else "Ready here · $readyCount",
                         on = filter == ModelProviderFilter.ReadyHere,
                         multiple = true,
+                        onGlass = true,
                         onClick = { filter = if (filter == ModelProviderFilter.ReadyHere) null else ModelProviderFilter.ReadyHere },
                     )
                     Choice(
                         label = if (options == null) "Needs host setup" else "Needs host setup · $needsSetupCount",
                         on = filter == ModelProviderFilter.NeedsHostSetup,
                         multiple = true,
+                        onGlass = true,
                         onClick = { filter = if (filter == ModelProviderFilter.NeedsHostSetup) null else ModelProviderFilter.NeedsHostSetup },
                     )
                 }

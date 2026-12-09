@@ -993,16 +993,23 @@ internal fun SearchField(query: String, onQuery: (String) -> Unit, label: String
 }
 
 
-/** A choice among a few, outlined in `accent` when chosen (filters, the theme). */
+/**
+ * A choice among a few, outlined in `accent` when chosen (filters, the theme).
+ * On a glass bar ([onGlass]), chosen or disabled states sit on their own
+ * `surface` fill so accent and faint type keep contrast (`docs/spec.md`, "The bars").
+ */
 @Composable
-internal fun Choice(label: String, on: Boolean, enabled: Boolean = true, multiple: Boolean = false, wrap: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun Choice(label: String, on: Boolean, enabled: Boolean = true, multiple: Boolean = false, wrap: Boolean = false, onGlass: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val p = palette
     val edge by animateColorAsState(if (!enabled) p.line else if (on) p.accent else p.lineStrong, Motion.change(), label = "edge")
     val text by animateColorAsState(if (!enabled) p.textFaint else if (on) p.accent else p.textMuted, Motion.change(), label = "text")
+    val fill by animateColorAsState(if (onGlass && (on || !enabled)) p.surface else Color.Transparent, Motion.change(), label = "fill")
     val select = if (multiple) Modifier.toggleable(value = on, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
         else Modifier.selectable(selected = on, enabled = enabled, role = Role.RadioButton, onClick = onClick)
     Box(
-        modifier.then(if (wrap) Modifier.defaultMinSize(minHeight = 44.dp) else Modifier.height(44.dp)).clip(Shapes.control).border(1.dp, edge, Shapes.control)
+        modifier.then(if (wrap) Modifier.defaultMinSize(minHeight = 44.dp) else Modifier.height(44.dp)).clip(Shapes.control)
+            .then(if (onGlass) Modifier.background(fill) else Modifier)
+            .border(1.dp, edge, Shapes.control)
             .then(select)
             .padding(horizontal = 14.dp, vertical = if (wrap) 10.dp else 0.dp),
         contentAlignment = Alignment.Center,

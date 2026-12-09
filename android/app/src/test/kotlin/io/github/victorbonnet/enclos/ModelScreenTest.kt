@@ -1,11 +1,21 @@
 package io.github.victorbonnet.enclos
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.View
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextEquals
@@ -24,6 +34,9 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import io.github.victorbonnet.enclos.ui.EnclosTheme
+import io.github.victorbonnet.enclos.ui.LightPalette
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -605,5 +618,92 @@ class ModelScreenTest {
         compose.onNodeWithText("Ready here · 1").assertIsOn()
         compose.onNodeWithText("MODEL PROVIDER · READY HERE").assertExists()
         compose.onNodeWithText("1 of 2").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun selected_filter_choice_on_glass_bar_uses_surface_fill_and_unselected_stays_transparent() {
+        val host = Host()
+        var root: View? = null
+        compose.setContent {
+            root = LocalView.current
+            EnclosTheme(dark = false) {
+                Box(Modifier.fillMaxSize().background(LightPalette.bg)) {
+                    ModelScreen(host.client, address, hostConnected = true, back = {})
+                }
+            }
+        }
+        host.answer()
+
+        fun hex(argb: Int) = "%08x".format(argb)
+        fun capture(): Bitmap = compose.runOnIdle {
+            val view = checkNotNull(root) { "no Compose root" }
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        fun chipFillPixel(bitmap: Bitmap, label: String): Int {
+            val bounds = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
+            val x = (bounds.left + with(compose.density) { 6.dp.toPx() }).roundToInt()
+            val y = ((bounds.top + bounds.bottom) / 2f).roundToInt()
+            return bitmap.getPixel(x, y)
+        }
+        fun barPixelBeside(bitmap: Bitmap, label: String): Int {
+            val bounds = compose.onNodeWithText(label).fetchSemanticsNode().boundsInRoot
+            val x = with(compose.density) { 4.dp.toPx() }.roundToInt()
+            val y = ((bounds.top + bounds.bottom) / 2f).roundToInt()
+            return bitmap.getPixel(x, y)
+        }
+
+        val surface = hex(LightPalette.surface.toArgb())
+
+        val initial = capture()
+        val glassBar = hex(barPixelBeside(initial, "Ready here · 1"))
+        compose.onNodeWithText("Ready here · 1").assertIsOff()
+        compose.onNodeWithText("Needs host setup · 1").assertIsOff()
+        assertEquals("unselected Ready here stays transparent over the glass bar", glassBar, hex(chipFillPixel(initial, "Ready here · 1")))
+        assertEquals("unselected Needs host setup stays transparent over the glass bar", glassBar, hex(chipFillPixel(initial, "Needs host setup · 1")))
+
+        compose.onNodeWithText("Ready here · 1").performClick()
+        compose.waitForIdle()
+        val selected = capture()
+        compose.onNodeWithText("Ready here · 1").assertIsOn()
+        compose.onNodeWithText("Needs host setup · 1").assertIsOff()
+        assertEquals("selected Ready here sits on a surface fill on the glass bar", surface, hex(chipFillPixel(selected, "Ready here · 1")))
+        assertEquals("unselected sibling stays transparent over the glass bar", glassBar, hex(chipFillPixel(selected, "Needs host setup · 1")))
+
+        compose.onNodeWithText("Ready here · 1").performClick()
+        compose.waitForIdle()
+        val deselected = capture()
+        compose.onNodeWithText("Ready here · 1").assertIsOff()
+        assertEquals("deselected Ready here returns to transparent over the glass bar", glassBar, hex(chipFillPixel(deselected, "Ready here · 1")))
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h640dp-xxhdpi")
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun default_choice_without_on_glass_keeps_transparent_fill_when_selected() {
+        var root: View? = null
+        compose.setContent {
+            root = LocalView.current
+            EnclosTheme(dark = false) {
+                Box(Modifier.fillMaxSize().background(LightPalette.bg)) {
+                    Choice(label = "System", on = true, onClick = {})
+                }
+            }
+        }
+        compose.waitForIdle()
+
+        val bounds = compose.onNodeWithText("System").fetchSemanticsNode().boundsInRoot
+        val x = (bounds.left + with(compose.density) { 6.dp.toPx() }).roundToInt()
+        val y = ((bounds.top + bounds.bottom) / 2f).roundToInt()
+        val bitmap = compose.runOnIdle {
+            val view = checkNotNull(root) { "no Compose root" }
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        assertEquals(
+            "default Choice outside glass keeps transparent fill when selected",
+            "%08x".format(LightPalette.bg.toArgb()),
+            "%08x".format(bitmap.getPixel(x, y)),
+        )
     }
 }
