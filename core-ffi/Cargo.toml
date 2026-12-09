@@ -14,9 +14,12 @@ name = "enclos_core"
 crate-type = ["cdylib", "lib"]
 
 [dependencies]
+# Enable key cleanup on drop for the ChaChaPoly package used by Snow.
+# scripts/check-snow-zeroize.py checks that the Android builds share it.
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 enclos-protocol = { git = "https://github.com/victorbonnet/enclos", rev = "24ffd73dc945546a4c6166c2fefa762ec02aaaf6", version = "0.1.0" }
 thiserror = "2.0.21"
-uniffi = "0.32.2"
+uniffi = "0.33.0"
 
 # Not the workspace's lints: UniFFI's generated scaffolding exports
 # `#[unsafe(no_mangle)]` functions, which `unsafe_code = "deny"` refuses. This
