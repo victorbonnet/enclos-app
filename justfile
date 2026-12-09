@@ -22,6 +22,9 @@ deny:
 uniffi-versions:
     sh scripts/check-uniffi-versions.sh
 
+snow-zeroize:
+    python3 scripts/check-snow-zeroize.py
+
 # The Rust core for the app's ABIs, and its Kotlin bindings
 core-android:
     sh scripts/build-core-android.sh
@@ -39,4 +42,4 @@ screenshots: core-android
     cd android && ./gradlew --no-daemon -Penclos.screenshots :app:testDebugUnitTest --tests '*.screenshots.*'
     find "$PWD/android/app/build/screenshots" -name '*.png' | sort
 
-ci: fmt clippy test deny uniffi-versions
+ci: snow-zeroize fmt clippy test deny uniffi-versions

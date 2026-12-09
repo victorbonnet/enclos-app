@@ -2131,6 +2131,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Each message's folded words, for search, kept while the app runs. */
     val folds = Folds()
 
+    /** Where the Inbox search reads the messages: off the main thread. A test holds it to keep a pass pending. */
+    internal var searchContext: kotlin.coroutines.CoroutineContext = Dispatchers.Default
+
     /** Buttons send exactly their label and keep any text already in the composer's draft. */
     fun sendSuggested(conversation: Conversation, line: Line, reply: String): String? {
         return outgoing.sendSuggested(conversation.id, line, reply, lines[conversation.id].orEmpty()) { send(conversation, it, includeFiles = false) }

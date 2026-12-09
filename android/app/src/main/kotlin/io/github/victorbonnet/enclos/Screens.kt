@@ -20,6 +20,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import io.github.victorbonnet.enclos.ui.ProvideDownloadVisit
 import io.github.victorbonnet.enclos.ui.ThemeChoice
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -64,6 +65,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -75,7 +77,10 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import kotlinx.coroutines.Dispatchers
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
@@ -86,6 +91,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.SolidColor
@@ -152,14 +158,40 @@ private const val ON_ITS_OWN = "on its own"
  * then its rows, each ending with a hairline of its own.
  */
 @Composable
-internal fun Section(title: String, content: @Composable () -> Unit) {
+internal fun Section(title: String, count: String? = null, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Text(
-            title.uppercase(),
-            style = Type.meta.copy(letterSpacing = 0.08.em),
-            color = palette.textFaint,
-            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp).semantics { heading() },
-        )
+        if (count == null) {
+            Text(
+                title.uppercase(),
+                style = Type.meta.copy(letterSpacing = 0.08.em),
+                color = palette.textFaint,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp).semantics { heading() },
+            )
+        } else {
+            Row(
+                Modifier.fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp)
+                    .semantics(mergeDescendants = true) { heading() },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    title.uppercase(),
+                    style = Type.meta.copy(letterSpacing = 0.08.em),
+                    color = palette.textFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    count,
+                    style = Type.meta,
+                    color = palette.textFaint,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
         Hairline()
         content()
     }
@@ -308,6 +340,7 @@ fun InboxScreen(
     pair: () -> Unit,
     openApproval: (String) -> Unit,
     state: LazyListState = rememberLazyListState(),
+    matches: MutableState<Matched?> = remember { mutableStateOf(null) },
 ) {
     // "5 min ago" stays true while the screen shows.
     val now by produceState(System.currentTimeMillis() / 1000) {
@@ -333,22 +366,43 @@ fun InboxScreen(
     // A query reads every message: searched off the main thread, each
     // message folded once (model.folds). Keep previous matches while it runs,
     // filtering them against the conversations still eligible for this view.
-    var searched by remember { mutableStateOf<List<Found>?>(null) }
+    // Held with [state] when the caller holds both: a page dropped and shown
+    // again then starts from the matches its place belongs to (#66). Only
+    // under the search they were found for: a page shown again under another
+    // (changed or cleared and typed again on the agents) leaves them out, as
+    // it does not show another search's rows or messages, until its own pass.
+    // While the page shows, a pass under way keeps the last pass's matches,
+    // as typing does. Once a pass of this page is done its matches show,
+    // whatever was held before: told by a flag, not by comparing the held
+    // matches with the new ones, which are equal when a search changed back
+    // to the held one finds the same rows again.
+    var mine by remember { mutableStateOf(matches.value?.query == query) }
+    val searched = matches.value?.takeIf { mine }?.found
     LaunchedEffect(sorted, said, unread, names, query, filter, archivedOnly) {
-        searched = if (query.isBlank()) {
+        matches.value = if (query.isBlank()) {
             null
         } else {
-            withContext(Dispatchers.Default) {
-                search(sorted, { said[it].orEmpty() }, { unread[it] ?: 0 }, query, filter, model.folds::of, archived = archivedOnly, agentNames = { names[it.id].orEmpty() })
-            }
+            Matched(
+                query,
+                withContext(model.searchContext) {
+                    search(sorted, { said[it].orEmpty() }, { unread[it] ?: 0 }, query, filter, model.folds::of, archived = archivedOnly, agentNames = { names[it.id].orEmpty() })
+                },
+            )
         }
+        mine = true
     }
     val found = inboxSearchResults(query, listed, searched)
     // A search reads every message, off the main thread. Until its first pass
     // after the tabs come back is done there is no row at all: a row here
     // would move a place restored on Back (#66), because a list that has rows
     // lays them out and takes the clamped result as the new place. An empty
-    // list keeps the place it was handed until the rows it belongs to arrive.
+    // list keeps the place it was handed until the rows it belongs to arrive,
+    // but only a restored list, one not laid out yet: a list already laid out
+    // takes an empty layout as its new place, the top. So a view switch, which
+    // drops this page and keeps [state] laid out, must not come back empty:
+    // [matches], held beside [state], still has the last pass's rows then.
+    // Under a search changed meanwhile it does come back empty, and its
+    // results start at the top: that place was another search's.
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
@@ -732,7 +786,7 @@ private fun DeleteConfirmation(model: AppModel, c: Conversation, dismiss: () -> 
     val problem = model.deletion.unavailable(c) ?: model.deletion.errors[ConversationKey(c.host, c.id)]
     ConfirmDialog(
         title = if (c.group) "Delete group conversation?" else "Delete conversation?",
-        text = "This permanently deletes this conversation, its history and files from the host and your paired phones. Running work in it is stopped. The agents stay available." + problem?.let { "\n\n$it" }.orEmpty(),
+        text = "This permanently deletes this conversation, its history and files from the host and your paired phones. A file you saved to Downloads stays on this phone until you delete it there. Running work in it is stopped. The agents stay available." + problem?.let { "\n\n$it" }.orEmpty(),
         confirm = "Delete",
         enabled = model.deletion.unavailable(c) == null,
         onDismiss = dismiss,
@@ -905,9 +959,9 @@ private fun ColumnScope.Empty(title: String, text: String, action: String? = nul
     }
 }
 
-/** The inbox's search: agents, names and what was said. */
+/** A search field: icon, single-line input, and clear control while there is text. */
 @Composable
-private fun SearchField(query: String, onQuery: (String) -> Unit) {
+internal fun SearchField(query: String, onQuery: (String) -> Unit, label: String = "Search conversations", modifier: Modifier = Modifier) {
     val p = palette
     BasicTextField(
         value = query,
@@ -915,8 +969,8 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
         singleLine = true,
         textStyle = Type.message.copy(color = p.text),
         cursorBrush = SolidColor(p.accent),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp)
-            .semantics { contentDescription = "Search conversations" },
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp)
+            .semantics { contentDescription = label },
         decorationBox = { field ->
             Row(
                 Modifier.fillMaxWidth().height(44.dp).clip(Shapes.control).background(p.surface).padding(start = 12.dp),
@@ -925,7 +979,7 @@ private fun SearchField(query: String, onQuery: (String) -> Unit) {
             ) {
                 Glyph(Glyphs.search, p.textFaint, size = 20.dp)
                 Box(Modifier.weight(1f)) {
-                    if (query.isEmpty()) Text("Search conversations", style = Type.message, color = p.textFaint)
+                    if (query.isEmpty()) Text(label, style = Type.message, color = p.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     field()
                 }
                 AnimatedVisibility(query.isNotEmpty(), enter = fadeIn(Motion.enter(Motion.SHORT)), exit = fadeOut(Motion.exit())) {
@@ -1470,9 +1524,9 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
         ConfirmDialog(
             title = "Forget $name?",
             text = if (live) {
-                "This phone is unpaired on $name, and its conversations and files here are deleted. They stay on the host. To use it again, pair again."
+                "This phone is unpaired on $name, and its conversations and files here are deleted; they stay on the host. A file you saved to Downloads stays on this phone. To use it again, pair again."
             } else {
-                "Its conversations and files here are deleted. Not connected: $name keeps this phone listed until you run enclos app unpair there. To use it again, pair again."
+                "Its conversations and files here are deleted. A file you saved to Downloads stays on this phone. Not connected: $name keeps this phone listed until you run enclos app unpair there. To use it again, pair again."
             },
             confirm = "Forget",
             onDismiss = { forgetting = null },
@@ -1502,7 +1556,7 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
     if (clearing) {
         ConfirmDialog(
             title = "Clear the cache?",
-            text = "The conversations and files kept on this phone are deleted, then synced again from each host. Pairings stay.",
+            text = "The conversations and files kept on this phone are deleted, then synced again from each host. A file you saved to Downloads stays on this phone. Pairings stay.",
             confirm = "Clear",
             onDismiss = { clearing = false },
         ) {
@@ -1579,22 +1633,6 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
 
 // ---------- Conversation ----------
 
-/** How a conversation draws a line of its history. */
-internal enum class Drawn { Status, TaskLine, Bubble }
-
-/**
- * How [line] is drawn in its conversation: the runtime about itself as a
- * status line (one with files as a message, so they show); the runtime about
- * one of its tasks as a task line (enclos ADR 0071), never a bubble; anything
- * else as a bubble, a `task_event` the app could not read, kept as a
- * `notify`, included.
- */
-internal fun drawnAs(line: Line): Drawn = when {
-    line.status && line.attachments.isEmpty() -> Drawn.Status
-    line.taskEvent != null -> Drawn.TaskLine
-    else -> Drawn.Bubble
-}
-
 /**
  * A task line of [host]'s conversation: [event]'s words, its assignee by the
  * name [label] gives its `host/sandbox/agent`, at [line]'s time, with Open
@@ -1637,7 +1675,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         return
     }
     val lines = model.lines[id].orEmpty()
-    val notices = remember(lines) { statusRuns(lines) }
+    // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
     val introductions = remember(lines) { heldTaskIntroductions(lines) }
@@ -1663,20 +1701,84 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         }
     }
     val cardsAfter = remember(lines, cards) { placedAfter(lines.map { it.time }, cards) }
+    // What each line draws of its status lines, and which days have a separator: only those with something shown.
+    val openRuns = statusExpanded.filterValues { it }.keys
+    // Days are the phone's calendar dates (Times.localDate): a change of its time zone moves them at the next composition.
+    val zone = java.time.ZoneId.systemDefault()
+    val cardAfter: (Int) -> Long? = { cardsAfter[it]?.firstOrNull()?.placed }
+    val plan = remember(lines, cardsAfter, openRuns, zone) { historyPlan(lines, openRuns, cardAfter) }
+    // A status line shown in an open run, one that joined it since it was
+    // opened too, keeps it open: a line a later sync brings inside the run
+    // splits it, and each part, with a line of it shown, stays open.
+    SideEffect {
+        for (item in plan.status.values) if (item.open) for (seq in item.members) if (statusExpanded[seq] != true) statusExpanded[seq] = true
+    }
+    // Each run's key in the list, and its separator's, kept as lines arrive (runKeys, dayKeys).
+    val runKey = rememberRunKeys(id, plan, zone, lines)
+    // The history's items, in the list's order: what it draws, and where each is.
+    val history = remember(lines, cardsAfter, plan, runKey) {
+        historyItems(
+            lines, plan, cardsAfter,
+            key = { runKey.runs.getValue(it.run) },
+            day = { runKey.days.getValue(it.run) },
+            // Each separator above a line of no run's item (a status line folded away showing a card of its day too) is given with the runs'.
+            lineDay = { runKey.lines[it.seq] ?: "day-${it.seq}" },
+        )
+    }
+    // Where the list and what folding keeps of each run's item are drawn, for the reading position saved.
+    val runPlaces = remember(id) { RunPlaces() }
+    val density = LocalDensity.current
+    val listTop = 8.dp
+    val listBottom = 12.dp
     // What the person writes, kept when they leave and come back.
     val draft = model.unsent[id].orEmpty()
     // Why the last message could not go (too long, say): the draft stays.
     var unsent by remember { mutableStateOf<String?>(null) }
-    val list = rememberLazyListState()
+    // The reading position, saved as the list's own is (its first visible
+    // item and offset), but as a restored screen draws the history: with
+    // every run folded, since which are open is not saved, and what of an
+    // open run folding keeps where it was on the screen.
+    val list = rememberSaveable(
+        saver = listSaver<LazyListState, Int>(
+            save = { state ->
+                val index = state.firstVisibleItemIndex
+                val offset = state.firstVisibleItemScrollOffset
+                val (restored, from) = if (openRuns.isEmpty()) index to offset else {
+                    val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+                    val folded = historyItems(lines, historyPlan(lines, emptySet(), cardAfter), cardsAfter)
+                    val (marks, height) = with(density) { runPlaces.marks(key, listTop.toPx(), listBottom.toPx()) }
+                    restoredPlace(index, offset, key, history, folded, lines, marks, height)
+                }
+                listOf(restored, from)
+            },
+            restore = { LazyListState(it[0], it[1]) },
+        ),
+    ) { LazyListState() }
     // Whether the person is at the newest: the first item (the list is
     // reversed) at its very end. Read when a scroll ends, theirs or the
     // list's own, not when a message arrives, which shifts the first
     // visible item; within a long message, the offset says they scrolled up.
-    var atNewest by remember { mutableStateOf(true) }
+    // A screen restored reading older starts where it was, not at the newest.
+    var atNewest by remember {
+        mutableStateOf(Snapshot.withoutReadObservation { list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4 })
+    }
     LaunchedEffect(list) {
         snapshotFlow { list.isScrollInProgress }.collect { scrolling ->
             if (!scrolling) atNewest = list.firstVisibleItemIndex == 0 && list.firstVisibleItemScrollOffset <= 4
         }
+    }
+    // A scroll with no motion (the list's own scrollToItem, which an
+    // accessibility service's scroll to an item uses) starts and ends with no
+    // scroll in progress seen: read where the list is when it moves with the
+    // same items too. What arrives changes them, and moves the first visible
+    // item with no scroll: that is not the person leaving the newest.
+    LaunchedEffect(list) {
+        var items = -1
+        snapshotFlow { Triple(list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset, list.layoutInfo.totalItemsCount) }
+            .collect { (index, offset, count) ->
+                if (count == items && !list.isScrollInProgress) atNewest = index == 0 && offset <= 4
+                items = count
+            }
     }
     LaunchedEffect(lines.size, working) {
         model.markRead(id)
@@ -1697,6 +1799,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             model.rename(conversation, it).also { sent -> if (sent) renaming = false }
         }
     }
+    ProvideDownloadVisit(id) {
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
         AppBar {
             IconButton(Glyphs.back, "Back", back)
@@ -1759,10 +1862,10 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         // anchored at its last message when the keyboard opens or a message
         // arrives. What arrives fades in while the rest slides up.
         LazyColumn(
-            Modifier.weight(1f),
+            Modifier.weight(1f).onPlaced { runPlaces.list = it },
             state = list,
             reverseLayout = true,
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 12.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = listTop, bottom = listBottom),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         ) {
             model.said[conversation.host]?.let { item(key = "said") { Arriving { SystemLine("The bridge said: $it") } } }
@@ -1793,26 +1896,50 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 }
             }
             val runtime = model.statusSource(conversation)
-            // A task card after the message it follows in time, newest lowest, as the list is drawn bottom-up.
-            fun cardsAt(index: Int) = cardsAfter[index].orEmpty().reversed().forEach { task ->
-                item(key = "task-${task.sandbox}/${task.id}") {
-                    Arriving { TaskCard(task, model.agentLabel(task.assigneeAddress), now) { model.taskDetails.show(task.key) } }
-                }
-            }
-            for (i in lines.indices.reversed()) {
-                val line = lines[i]
-                cardsAt(i)
-                line.usage?.let { used -> item(key = "usage-${line.seq}") { Arriving { UsageNote(usageLine(used)) } } }
-                item(key = line.seq) {
-                    // The runtime about itself: a quiet line, not a bubble.
-                    // One with files is drawn as a message, so they show.
-                    val drawn = drawnAs(line)
-                    if (drawn == Drawn.Status) {
-                        val group = notices[line.seq]
-                        if (group != null) Arriving {
-                            Column {
-                                if (group.size > 1) TextLink("${group.size} runtime updates") { statusExpanded[line.seq] = statusExpanded[line.seq] != true }
-                                (if (statusExpanded[line.seq] == true) group else listOf(line)).forEach { notice -> StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+            // A line's own item. The runtime about itself: a quiet line, not a
+            // bubble. One with files is drawn as a message, so they show.
+            fun lineItem(entry: HistoryItem.Entry) {
+                val line = lines[entry.line]
+                val drawn = drawnAs(line)
+                val statusItem = entry.status
+                // A run's item, folded or open, is one, keyed as the run, and
+                // keeps its key as lines arrive: opening or closing it, the
+                // list keeps what is below it in place, as it keeps any item
+                // that grows, and its control stays the same node.
+                item(key = entry.key) {
+                    if (statusItem != null) {
+                        // Where what folding keeps of it is drawn, read when the screen is saved (RunPlaces).
+                        val marks = rememberRunMarks(runPlaces, entry.key)
+                        val last = statusItem.members.last()
+                        Arriving {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                entry.parts.forEachIndexed { n, part ->
+                                    when (part) {
+                                        is RunPart.Notices -> Column {
+                                            if (n == 0 && statusItem.control) MarkedBox(marks, RunMark.Control) {
+                                                TextLink("${statusItem.count} runtime updates") {
+                                                    // Open, each of its lines keeps it open: one arriving in it, or splitting it in two (a
+                                                    // sync filling a gap), leaves what is shown open. Closed, none does, whichever opened it.
+                                                    if (statusItem.open) statusItem.members.forEach { statusExpanded.remove(it) } else statusItem.members.forEach { statusExpanded[it] = true }
+                                                }
+                                            }
+                                            part.lines.forEach { notice ->
+                                                MarkedBox(marks, RunMark.Last.takeIf { notice.seq == last }) { StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                            }
+                                        }
+                                        is RunPart.Day -> MarkedBox(marks, RunMark.Part(part)) { DaySeparator(Times.day(lines[part.line].time)) }
+                                        is RunPart.Steps -> MarkedBox(marks, RunMark.Part(part)) {
+                                            val stepped = lines[part.line]
+                                            ToolSteps(stepped.steps, live = false, expanded = opened[stepped.seq] == true) {
+                                                opened[stepped.seq] = opened[stepped.seq] != true
+                                            }
+                                        }
+                                        is RunPart.Usage -> lines[part.line].usage?.let { used -> MarkedBox(marks, RunMark.Part(part)) { UsageNote(usageLine(used)) } }
+                                        is RunPart.Card -> MarkedBox(marks, RunMark.Part(part)) {
+                                            TaskCard(part.task, model.agentLabel(part.task.assigneeAddress), now) { model.taskDetails.show(part.task.key) }
+                                        }
+                                    }
+                                }
                             }
                         }
                         return@item
@@ -1853,20 +1980,33 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                     }
                 }
+            }
+            // The history, newest lowest, as the list is drawn bottom-up (historyItems).
+            for (entry in history) when (entry) {
+                // A task card after the message it follows in time.
+                is HistoryItem.Card -> item(key = entry.key) {
+                    val task = entry.task
+                    Arriving { TaskCard(task, model.agentLabel(task.assigneeAddress), now) { model.taskDetails.show(task.key) } }
+                }
+                is HistoryItem.Usage -> lines[entry.line].usage?.let { used -> item(key = entry.key) { Arriving { UsageNote(usageLine(used)) } } }
+                is HistoryItem.Entry -> lineItem(entry)
                 // The steps that led to an answer, folded above it.
-                line.steps.takeIf { it.isNotEmpty() }?.let { done ->
-                    item(key = "steps-${line.seq}") {
+                is HistoryItem.Steps -> {
+                    val line = lines[entry.line]
+                    item(key = entry.key) {
                         Arriving {
-                            ToolSteps(done, live = false, expanded = opened[line.seq] == true) {
+                            ToolSteps(line.steps, live = false, expanded = opened[line.seq] == true) {
                                 opened[line.seq] = opened[line.seq] != true
                             }
                         }
                     }
                 }
-                val day = Times.day(line.time)
-                if (i == 0 || Times.day(lines[i - 1].time) != day) item(key = "day-${line.seq}") { Arriving { DaySeparator(day) } }
+                // A day's separator heads the first thing of that day shown, never a line folded away.
+                is HistoryItem.Day -> {
+                    val time = lines[entry.line].time
+                    item(key = entry.key) { Arriving { DaySeparator(Times.day(time)) } }
+                }
             }
-            cardsAt(-1)
         }
         if (conversation.group) {
             // Members to address, as the person types `@`.
@@ -1904,6 +2044,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             if (unsent == null) atNewest = true
         }
         }
+    }
     }
 }
 
@@ -2414,6 +2555,9 @@ object Times {
 
     /** `07:12`. */
     fun clock(seconds: Long): String = date(seconds).format(hm)
+
+    /** The calendar day of [seconds] in the phone's zone: what [day] labels, and what tells two days apart. */
+    fun localDate(seconds: Long): java.time.LocalDate = date(seconds).toLocalDate()
 
     /** In a list: the time today, the weekday this week, else the date. */
     fun inList(seconds: Long): String {

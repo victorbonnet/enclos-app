@@ -124,6 +124,13 @@ fun HomeShell(
     // the two positions outlive the pages and never share a value.
     val inboxPlace = rememberLazyListState()
     val agentsPlace = rememberLazyListState()
+    // The Inbox search's last matches and the search they are for, with its
+    // place: back on the Inbox under that search, its rows are there from the
+    // first frame, at that place, and the search runs again over them; under
+    // another, changed on the agents, they are not shown. Not saved: under a
+    // full screen this shell goes, and the place, restored but not laid out,
+    // waits for the first pass instead.
+    val inboxMatches = remember { mutableStateOf<Matched?>(null) }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
@@ -146,7 +153,7 @@ fun HomeShell(
             HorizontalPager(state = views, modifier = Modifier.fillMaxSize()) { page ->
                 Box(Modifier.fillMaxSize().background(p.bg)) {
                     when (View.entries[page]) {
-                        View.Conversations -> InboxScreen(model, query, unreadOnly, archivedOnly, openChat, start, openAgent, openRoutines, pair, openApproval, state = inboxPlace)
+                        View.Conversations -> InboxScreen(model, query, unreadOnly, archivedOnly, openChat, start, openAgent, openRoutines, pair, openApproval, state = inboxPlace, matches = inboxMatches)
                         View.Agents -> AgentsScreen(model, query, openAgent, openSandbox, pair, createSandbox, openHost, state = agentsPlace)
                     }
                 }
@@ -1051,7 +1058,7 @@ internal fun ForgetAgentAction(model: AppModel, key: AgentKey, label: String) {
     if (asking) {
         ConfirmDialog(
             title = "Forget $label?",
-            text = "This permanently deletes its Home and your conversations with it, their history and files, from the host and your paired phones. Group conversations it was in stay. An agent made again under this name starts with a new Home." +
+            text = "This permanently deletes its Home and your conversations with it, their history and files, from the host and your paired phones. A file you saved to Downloads stays on this phone until you delete it there. Group conversations it was in stay. An agent made again under this name starts with a new Home." +
                 (unavailable ?: model.forgetting.errors[key])?.let { "\n\n$it" }.orEmpty(),
             confirm = "Forget",
             enabled = unavailable == null,
