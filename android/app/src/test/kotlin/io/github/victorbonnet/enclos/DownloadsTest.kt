@@ -835,6 +835,7 @@ class DownloadsTest {
             }
             assertTrue(waiter.idle)
             assertEquals(1, waiterIdle)
+            untilMain { busyStore.beginCalls == 1 }
             assertEquals(1, busyStore.beginCalls)
             gate.countDown()
             untilMain { !holder.saving }
