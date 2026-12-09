@@ -23,4 +23,4 @@ Generic: the check reads no runtime and is the same for every runtime.
 - A link to a host outside the person's tailnet cannot pair, however it reached the phone. A node shared into the tailnet, or another member of it, still can: the card's "Pair only with a host of yours" stays.
 - The app is tied to Tailscale's address ranges. Another transport would add its own ranges here.
 - A bridge reached through a funnel, or with Tailscale off on the phone, does not connect, which is the point.
-- The task board's WebView resolves names on its own. It opens only the address of a host already paired and connected through this check.
+- The task board opens in the browser, not in the app's HTTP client. Its URL uses the paired host's origin, and the browser itself resolves the name outside `TailnetDns` and this check.

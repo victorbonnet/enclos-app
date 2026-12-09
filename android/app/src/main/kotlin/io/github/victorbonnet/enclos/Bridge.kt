@@ -208,10 +208,14 @@ class BridgeConnection(
 
     companion object {
         // To the tailnet only, and straight to it: a proxy would resolve
-        // the bridge's name itself, past [TailnetDns].
-        private val client = OkHttpClient.Builder()
+        // the bridge's name itself, past [TailnetDns], and redirects are
+        // disabled so a 3xx upgrade response fails the handshake instead of
+        // following another target.
+        internal val client = OkHttpClient.Builder()
             .dns(TailnetDns())
             .proxy(java.net.Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .pingInterval(30, TimeUnit.SECONDS)
             .build()
 
