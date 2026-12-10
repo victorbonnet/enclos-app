@@ -20,6 +20,8 @@ Words are enclos's ([GLOSSARY.md](https://github.com/victorbonnet/enclos/blob/ma
 3. The app makes the device's signing key in the platform's key store (StrongBox where the phone has it) and a Noise key pair, wrapped by the key store.
 4. It connects, sends a pairing request (its model name, its public key, a proof from the link's code, and its signing key's signature for pairing on this connection), and shows the terminal's question: `<model> (tailscale login: <your login>) wants to pair. Accept? [y/N]`. The person answers in the terminal; the app shows Paired or why not (refused, or the connection ended). A pairing that ends unpaired deletes the signing key made for it.
 
+The app connects to a bridge at a tailnet address only (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), for a pairing and for every connection after it ([ADR 0016](adr/0016-the-app-connects-to-tailnet-addresses-only.md), proposed): a link whose address resolves anywhere else, as a host on the internet does, ends as `Not paired`, saying that its address is not on the tailnet, before anything is sent to it. Shown by unit tests of the address check; not yet tried on a phone against a host off the tailnet.
+
 The pairing screen has three steps, always in this order: code read, device key made, accept on the host. Its copy states what happens, never how safe it is.
 
 **A link naming a host already paired.** A pairing link gives the host's name itself, so a name proves nothing; the bridge's key, which the Noise handshake checks, tells one bridge from another. When the link names a host this phone is already paired with:

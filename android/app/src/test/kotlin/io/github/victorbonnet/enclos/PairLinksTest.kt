@@ -15,6 +15,12 @@ class PairLinksTest {
     }
 
     @Test
+    fun a_pairing_link_does_not_accept_an_ipv6_literal_even_though_older_stored_data_is_rechecked() {
+        assertNull(bridgeAddress("https://[fd7a:115c:a1e0::1]:443"))
+        assertNull(bridgeAddress("https://[::1]:443"))
+    }
+
+    @Test
     fun an_address_with_a_path_or_no_host_name_is_refused() {
         assertNull(bridgeAddress("https://evil.example/mac.tail1.ts.net"))
         assertNull(bridgeAddress("https://"))

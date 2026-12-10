@@ -88,6 +88,12 @@ class BridgeConnection(
             end("not an address to connect to: $url")
             return
         }
+        // An address in digits is connected to as written, with no lookup
+        // for [TailnetDns] to check.
+        if (isLiteral(request.url.host) && !literalOnTailnet(request.url.host)) {
+            end(OFF_TAILNET)
+            return
+        }
         socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 socket = webSocket
@@ -201,7 +207,15 @@ class BridgeConnection(
     }
 
     companion object {
-        private val client = OkHttpClient.Builder()
+        // To the tailnet only, and straight to it: a proxy would resolve
+        // the bridge's name itself, past [TailnetDns], and redirects are
+        // disabled so a 3xx upgrade response fails the handshake instead of
+        // following another target.
+        internal val client = OkHttpClient.Builder()
+            .dns(TailnetDns())
+            .proxy(java.net.Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .pingInterval(30, TimeUnit.SECONDS)
             .build()
 
