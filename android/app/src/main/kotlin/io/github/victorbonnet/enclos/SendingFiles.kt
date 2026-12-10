@@ -79,7 +79,11 @@ internal class PreparedBudget(val limit: Long) {
 }
 
 /** One message with files, immutable once begun: the same id goes again on an explicit retry. */
-internal class FileSend(val id: String, val host: String, val conversation: String, val text: String, val files: List<SendFile>)
+internal class FileSend(
+    val id: String, val host: String, val conversation: String, val text: String, val files: List<SendFile>,
+    /** A spoken turn: its one file is a voice clip, sent with `spoken` (enclos `docs/protocol.md`, Spoken turns). */
+    val spoken: Boolean = false,
+)
 
 internal sealed interface FilePhase {
     /** No operation: the draft may change. */
@@ -225,6 +229,31 @@ internal class SendingFiles(val budget: PreparedBudget = PreparedBudget.process)
         val send = FileSend(UUID.randomUUID().toString(), key.host, key.conversation, text, now.draft)
         put(key, now.copy(draft = emptyList(), phase = FilePhase.Sending(send, 0), error = null))
         return send
+    }
+
+    /**
+     * A spoken turn's voice clip ([clip], its bytes reserved in [budget]) becomes [key]'s operation,
+     * beside its draft, which it leaves as it is. None when another operation owns the conversation.
+     */
+    fun beginSpoken(key: FileKey, clip: SendFile): FileSend? {
+        val now = get(key)
+        if (now.phase != FilePhase.Draft) return null
+        val send = FileSend(UUID.randomUUID().toString(), key.host, key.conversation, "", listOf(clip), spoken = true)
+        put(key, now.copy(phase = FilePhase.Sending(send, 0)))
+        return send
+    }
+
+    /**
+     * Voice mode drops its clip [id], not begun, refused or of unknown delivery: said aloud there,
+     * it is not left for the composer, and the person says it again. Its bytes are released.
+     */
+    fun dismissSpoken(key: FileKey, id: String) {
+        val now = all[key] ?: return
+        if (now.phase.operation() != id) return
+        if (now.phase.send()?.spoken == false) return
+        cancel(now.phase)
+        now.phase.send()?.let { release(it.files) }
+        put(key, now.copy(phase = FilePhase.Draft, error = null))
     }
 
     /** The same original, same id, from its first byte. */

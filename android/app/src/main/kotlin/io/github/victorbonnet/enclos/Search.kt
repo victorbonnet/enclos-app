@@ -239,9 +239,9 @@ fun byAgent(
  */
 fun words(line: Line): String {
     line.taskEvent?.let { return taskEventText(it, it.assignee?.substringAfter('/')) }
-    val text = if (line.from == "agent") Markdown.plain(line.text) else line.text
-    if (text.isNotBlank() || line.attachments.isEmpty()) return text
-    return line.attachments.joinToString(", ") { if (it.image) "Image" else it.shownName }
+    val text = if (line.from == "agent") Markdown.plain(line.text) else line.shownText
+    if (text.isNotBlank() || line.shownAttachments.isEmpty()) return text
+    return line.shownAttachments.joinToString(", ") { if (it.image) "Image" else it.shownName }
 }
 
 private val MARKS = Regex("\\p{Mn}+")

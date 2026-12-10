@@ -122,6 +122,27 @@ class StoreUpgradeTest {
         }
     }
 
+    @Test
+    fun a_spoken_message_is_kept_with_what_was_heard_in_it() {
+        old(12, tablesAt(12))
+        Store(context).use { store ->
+            val clip = Attachment("a1", "audio/wav", "turn.wav", 96_044)
+            store.message("mac", "c1", Line(8, "person", "", "message", 1_700_000_001, attachments = listOf(clip), spoken = true))
+            store.message("mac", "c1", Line(9, "agent", "", "reply", 1_700_000_002, attachments = listOf(clip.copy(id = "a2", mime = "audio/mpeg")), spoken = true))
+            store.heard("mac", 8, "What is the weather in Paris?")
+            // Only a spoken message has words heard in it.
+            store.heard("mac", 7, "not this one")
+        }
+        for (lines in Store(context).use { listOf(it.recent().lines.getValue("c1"), it.lines().getValue("c1")) }) {
+            val (old, turn, reply) = lines
+            assertFalse(old.spoken)
+            assertNull(old.heard)
+            assertEquals(true to "What is the weather in Paris?", turn.spoken to turn.heard)
+            assertEquals("What is the weather in Paris?", turn.shownText)
+            assertEquals(true to null, reply.spoken to reply.heard)
+        }
+    }
+
     /** The tables at [version]: as recorded, else version 1 with the steps up to it. */
     private fun tablesAt(version: Int): List<String> = when (version) {
         1 -> V1

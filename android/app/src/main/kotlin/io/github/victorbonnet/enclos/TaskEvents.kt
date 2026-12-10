@@ -96,7 +96,7 @@ val Line.taskLine: Boolean get() = taskEvent != null
  * ([previewOf]), and the agent's last active time leaves it out
  * ([lastSpoke], [AppModel.lastActive]).
  */
-val Line.quiet: Boolean get() = status || taskLine
+val Line.quiet: Boolean get() = status || taskLine || unshown
 
 /**
  * A task line's words, without its time: the task's id and title, its
