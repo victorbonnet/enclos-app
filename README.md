@@ -10,7 +10,7 @@ Agents can send [static HTML artefacts](docs/spec.md#5-messages): a self-contain
 
 Conversations can be [archived and restored](docs/spec.md#archived-conversations) across paired devices. Archived conversations stay searchable with their history intact; new activity leaves them archived. The bridge owns the flag, so Hermes and OpenClaw agents use the same behaviour without a runtime-specific archive command.
 
-Supporting agents expose [Routines](docs/spec.md#routines): scheduled instructions, delivery choices and advanced runtime settings, with edit, pause/resume, run and delete controls. The runtime keeps and executes them while the phone is closed. Routines use an optional generic channel contract: a Hermes agent's routines can be created, edited, paused, run and deleted; an OpenClaw agent's are listed and read only.
+Supporting agents expose [Routines](docs/spec.md#routines): scheduled instructions, delivery choices and advanced runtime settings, with edit, pause/resume, run and delete controls. The runtime keeps and executes them while the phone is closed. Routines use an optional generic channel contract: a Hermes agent's routines can be created, edited, paused, deleted and, where the agent announces it, run; an OpenClaw agent's are listed and read only.
 
 Agents can have [shared display names](docs/spec.md#agent-display-names), saved by the host and synchronized across phones. `comptoir-dev` can appear as **Gégé Commit** while keeping its address and `@handle`. Renaming needs a supporting host; updating only the phone does not enable it.
 

@@ -45,7 +45,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 
-/** Host details, its agents' usage in your conversations, and its owner's audit, fetched only while this page is visible. */
+/** Host details, its agents' usage in your conversations, and the host's person's audit, fetched only while this page is visible. */
 @Composable
 fun HostScreen(model: AppModel, name: String, back: () -> Unit, openSandbox: (String) -> Unit) {
     val p = palette
