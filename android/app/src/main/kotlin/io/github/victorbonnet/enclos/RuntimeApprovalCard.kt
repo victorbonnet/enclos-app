@@ -49,10 +49,11 @@ fun RuntimeApprovalCard(client: QuestionClient, question: QuestionInfo) {
         decideRuntimeApproval(
             action,
             screenLock = AppLock.available(context),
-            ask = (context as? MainActivity)?.unlocker?.let { it::ask },
+            ask = context.mainActivity()?.unlocker?.let { it::ask },
             send = {
                 if (client.submit(question, QuestionAnswer.Approval(action)) == null && client.errors[question.key] == null) {
-                    held = "Nothing was sent: this request changed meanwhile. Read it again."
+                    // Why not, in the client's words (the host went away meanwhile, say); else the request itself changed.
+                    held = "Nothing was sent. " + (client.unavailable(question) ?: "This request changed meanwhile. Read it again.")
                 }
             },
             held = { why -> held = listOfNotNull("Nothing was sent.", why).joinToString(" ") },
@@ -130,6 +131,16 @@ internal const val LONG_COMMAND_LINES = 4
 
 /** A command longer than this many characters, as shown, says so too: wrapped, it runs over several lines. */
 internal const val LONG_COMMAND_CHARACTERS = 240
+
+/**
+ * The app's activity behind this context. A sheet or a dialog gives its content a wrapper of
+ * the activity, not the activity itself, and the Needs-you sheet is where this card is answered.
+ */
+internal tailrec fun android.content.Context.mainActivity(): MainActivity? = when (this) {
+    is MainActivity -> this
+    is android.content.ContextWrapper -> baseContext.mainActivity()
+    else -> null
+}
 
 /** The identity prompt's title for [action]. */
 internal fun identityTitle(action: RuntimeApprovalAction): String = "${action.label}: confirm it is you"
