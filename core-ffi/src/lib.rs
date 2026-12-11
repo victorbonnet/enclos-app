@@ -310,6 +310,8 @@ mod tests {
 
     /// The wire names in Kotlin's `DEVICE_CAPABILITIES`, read from the app's
     /// own sources: the list's constants, each resolved to its string.
+    /// It reads one shape: `listOf(` of plain names up to the first `)`,
+    /// each a `const val NAME = "..."`; another shape fails the test.
     fn announced_capabilities() -> Vec<String> {
         let sources = kotlin_sources();
         let list = sources

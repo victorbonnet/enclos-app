@@ -3,7 +3,6 @@
 # type a bridge sends a device. The app's BRIDGE_TYPES must equal it
 # (ProtocolErrorsTest), and it must hold every type of the crate core-ffi pins
 # (core-ffi's tests). Update it from enclos when the pin moves.
-# enclos draft PR #406 (b1d1984, ADR 0080): quiet held decisions and reported feature progress.
 ack
 agent.activity
 agent.avatar
