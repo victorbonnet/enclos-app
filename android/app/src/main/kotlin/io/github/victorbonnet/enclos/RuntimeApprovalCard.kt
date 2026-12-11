@@ -102,7 +102,7 @@ fun RuntimeApprovalCard(client: QuestionClient, question: QuestionInfo) {
 
 internal const val OUTSIDE_ASCII_NOTICE = "This command holds characters outside ASCII, some of which look like others. Check each one."
 
-internal const val REVOKE_ALWAYS = "Always allow saves the grant in the runtime until it is removed there (Hermes: the profile's command_allowlist in config.yaml)."
+internal const val REVOKE_ALWAYS = "Always allow saves the grant in the agent's runtime until it is removed there, in the runtime's own settings."
 
 /** A command longer than this many lines, as shown, says next to the buttons where it starts. */
 internal const val LONG_COMMAND_LINES = 4

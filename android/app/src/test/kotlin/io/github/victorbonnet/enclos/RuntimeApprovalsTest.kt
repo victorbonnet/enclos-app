@@ -21,7 +21,8 @@ class RuntimeApprovalsTest {
         val notes = runtimeApprovalScopeNotes(parsed)
         assertTrue(notes.any { "every command matching: overwrite a file; pipe to shell" in it })
         assertTrue(REVOKE_ALWAYS in notes)
-        assertTrue("command_allowlist" in REVOKE_ALWAYS)
+        // The app names no runtime's own settings: the card is the same for every runtime.
+        assertFalse("Hermes" in REVOKE_ALWAYS || "command_allowlist" in REVOKE_ALWAYS)
         val confirmation = alwaysConfirmation(parsed)
         assertTrue("overwrite a file; pipe to shell" in confirmation && REVOKE_ALWAYS in confirmation)
         assertFalse(runtimeApprovalScopeNotes(approval.copy(actions = listOf(RuntimeApprovalAction.Once, RuntimeApprovalAction.Deny))).any { "matching" in it })

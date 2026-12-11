@@ -142,7 +142,7 @@ data class Conversation(
     val titledBy: String? = null,
     /**
      * The agent's Home, which its bridge keeps: where what has no
-     * conversation of its own goes (cron jobs, the runtime's notices). Shown
+     * conversation of its own goes (routines, the runtime's notices). Shown
      * first, never hidden as empty.
      */
     val home: Boolean = false,
@@ -532,6 +532,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         removed = ::removeConversation,
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         isDraft = { it.id in drafts },
+        cannotDelete = { c -> deletionUnsupported(c) },
     )
     val forgetting = AgentForgetting(
         connected = ::connected,
@@ -775,6 +776,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val replacing = mutableStateOf<Replacing?>(null)
 
     fun hostSupports(host: String, capability: String) = capability in hostCapabilities[host].orEmpty()
+
+    /**
+     * Whether an agent of [c] is known not to delete conversations: the host lists it with what its
+     * channel can do, and `conversation_delete` is not there. An agent the host has not reached yet
+     * lists nothing, and one it no longer lists is not known: the host answers for those.
+     */
+    fun deletionUnsupported(c: Conversation): Boolean =
+        (if (c.group) c.members else listOf(c.agent)).any { name ->
+            agents.any { it.host == c.host && it.name == name && it.capabilities.isNotEmpty() && "conversation_delete" !in it.capabilities }
+        }
 
     fun canReadAudit(host: String) = connected(host) && hostSupports(host, "audit")
 
@@ -1648,7 +1659,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         steps.remove(id)?.let { line = line.copy(steps = it) }
                         turnUsage.remove(id)?.let { line = line.copy(usage = it) }
                     } else if (agents.none { it.host == host.name && it.name == agent && "typing" in it.capabilities }) {
-                        // A message on its own (a cron job's) while the agent
+                        // A message on its own (a routine's) while the agent
                         // works keeps the turn's steps and its working state;
                         // only a runtime that says nothing of its typing has
                         // no other sign that a turn ended.
