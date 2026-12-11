@@ -1,8 +1,9 @@
 # enclos-protocol's TO_DEVICE_TYPES (crates/enclos-protocol/src/device.rs) at
-# 8bcdd756 (enclos main, pause), the commit core-ffi pins: every
+# 04735f7e (enclos main, 2026-12-11), the commit core-ffi pins: every
 # type a bridge sends a device. The app's BRIDGE_TYPES must equal it
 # (ProtocolErrorsTest), and it must hold every type of the crate core-ffi pins
 # (core-ffi's tests). Update it from enclos when the pin moves.
+# enclos draft PR #406 (b1d1984, ADR 0080): quiet held decisions and reported feature progress.
 ack
 agent.activity
 agent.avatar
@@ -10,6 +11,8 @@ agent.name
 agents.list
 agents.removed.list
 approval
+artefact.data
+artefacts.list
 attachment.data
 audit.list
 authenticated
@@ -17,18 +20,23 @@ commands
 conversation
 conversation.deleted
 error
+feature_progress
 group.state
 held_task
 held_task.board.link
 held_task.result
+held_tasks.status
 message
 model.response
+open_item.dismissed
+open_items
 operation.progress
 pair.accepted
 pair.refused
 pause.result
 pause.state
 question
+question.closed
 question.result
 routine.response
 runtime.installed
@@ -45,12 +53,3 @@ tool
 typing
 usage
 usage.report
-
-open_items
-question.closed
-
-open_item.dismissed
-
-# enclos draft PR #406 (b1d1984, ADR 0080): quiet held decisions and reported feature progress.
-held_tasks.status
-feature_progress
