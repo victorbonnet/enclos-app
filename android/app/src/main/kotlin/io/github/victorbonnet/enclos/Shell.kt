@@ -257,7 +257,6 @@ private fun can(capability: String): String? = when (capability) {
     "tools" -> "shows the tools it runs"
     "titles" -> "names conversations"
     "commands" -> "lists its commands"
-    "attachments" -> "sends files"
     "activity" -> "says what it is doing"
     "tasks" -> "reports its tasks"
     "task_details" -> "shares its tasks' details"

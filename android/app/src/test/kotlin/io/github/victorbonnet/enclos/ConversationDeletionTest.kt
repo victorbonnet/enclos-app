@@ -24,8 +24,8 @@ class ConversationDeletionTest {
         val sent = mutableListOf<JSONObject>()
         val client = ConversationDeletion({ true }, { _, m -> sent += m; true }, {}, { _, _ -> }, { false }, { unsupported })
         val chat = Conversation("mac", "lab/main", "c-1")
-        assertEquals("This agent's runtime cannot delete conversations yet.", client.unavailable(chat))
-        assertEquals("An agent of this group runs on a runtime that cannot delete conversations yet.", client.unavailable(chat.copy(members = listOf("lab/main", "lab/other"))))
+        assertEquals("This agent's runtime does not delete conversations. Update it if a newer version does.", client.unavailable(chat))
+        assertEquals("An agent of this group runs on a runtime that does not delete conversations. Update it if a newer version does.", client.unavailable(chat.copy(members = listOf("lab/main", "lab/other"))))
         assertFalse(client.delete(chat))
         assertTrue(sent.isEmpty())
         unsupported = false

@@ -27,7 +27,7 @@ class ConversationDeletion(
         deleted[ConversationKey(c.host, c.id)] == true -> "This conversation was deleted."
         ConversationKey(c.host, c.id) in pending -> "Deleting conversation…"
         !connected(c.host) -> "Connect to ${c.host} to delete this conversation."
-        cannotDelete(c) -> if (c.group) "An agent of this group runs on a runtime that cannot delete conversations yet." else "This agent's runtime cannot delete conversations yet."
+        cannotDelete(c) -> if (c.group) "An agent of this group runs on a runtime that does not delete conversations. Update it if a newer version does." else "This agent's runtime does not delete conversations. Update it if a newer version does."
         else -> null
     }
 
