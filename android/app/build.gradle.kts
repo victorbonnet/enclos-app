@@ -104,11 +104,13 @@ android {
     }
 }
 
-// Every configuration resolves to the versions written in gradle.lockfile,
-// direct and transitive: a build never picks up a version nobody reviewed.
-// After changing a dependency, write the file again:
+// The app's configurations resolve to the versions written in
+// gradle.lockfile, direct and transitive, the lint and Kotlin compiler
+// tools included: a locked configuration that would resolve another version
+// fails the build. After changing a dependency or a plugin, write the file
+// again:
 //   ./gradlew :app:dependencies --write-locks
-// Dependabot updates it with its own pull requests.
+// Dependabot is meant to do so in its own pull requests (not yet seen here).
 dependencyLocking {
     lockAllConfigurations()
 }
