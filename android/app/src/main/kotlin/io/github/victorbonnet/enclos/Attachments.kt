@@ -63,7 +63,7 @@ object Attachments {
 sealed interface Part {
     /** An earlier part again: dropped, the one asked for is still to come. */
     data object Stale : Part
-    /** A part beyond the one asked for, or an empty one before the end: the fetch fails, to be tapped again. */
+    /** A part beyond the one asked for (within the file), or an empty one before the end: the fetch fails, to be tapped again. */
     data object Wrong : Part
     /** A part that says another size than the file's, or goes past it: the fetch fails and what was written is dropped. */
     data object Oversize : Part

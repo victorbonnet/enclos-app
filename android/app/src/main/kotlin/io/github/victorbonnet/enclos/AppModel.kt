@@ -2101,7 +2101,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             Part.Wrong -> return failed(id, "a part of it came out of order")
             Part.Oversize -> {
                 disk.execute { partOf(f.host, f.a).delete() }
-                return failed(id, "the host sent more than the file's size")
+                return failed(id, "the host sent a part that does not fit the file's size")
             }
             is Part.Write -> {
                 // Taken as written: a part repeated meanwhile is stale, not written twice.
@@ -2608,12 +2608,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             lastRead.remove(it)
         }
         reads.edit { ids.forEach { remove(it) } }
-        attached.forEach {
-            val key = AttachmentKey(name, it.id)
-            fetching.remove(key)
-            asked.values.removeAll { asked -> asked == key }
-            files.remove(key)
-        }
+        // Every file of the host, those of lines not read into memory included.
+        fetching.keys.removeAll { it.host == name }
+        asked.values.removeAll { it.host == name }
+        files.keys.filter { it.host == name }.forEach { files.remove(it) }
         // The files, off the main thread, after what is queued: those of the
         // messages shown, and those of messages kept but not read yet (the
         // second pass of the read may not have ended, or failed), before the
