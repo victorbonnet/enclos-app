@@ -416,6 +416,8 @@ fun Bubble(
     files: (@Composable () -> Unit)? = null,
     speaker: String? = null,
     speakerPhoto: PhotoKey? = null,
+    /** A spoken message: a small microphone beside its time. */
+    spoken: Boolean = false,
     content: (@Composable () -> Unit)? = null,
 ) {
     val p = palette
@@ -460,12 +462,11 @@ fun Bubble(
             } else if (text.isNotBlank()) {
                 SelectionContainer { MarkdownText(text, p.text) }
             }
-            Text(
-                time,
-                style = Type.meta,
-                color = if (outgoing) p.buttonText.copy(alpha = 0.8f) else p.textFaint,
-                modifier = Modifier.padding(top = 4.dp),
-            )
+            val quiet = if (outgoing) p.buttonText.copy(alpha = 0.8f) else p.textFaint
+            Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (spoken) Glyph(Glyphs.mic, quiet, Modifier.semantics { contentDescription = "Spoken" }, size = 12.dp)
+                Text(time, style = Type.meta, color = quiet)
+            }
         }
     }
 }
@@ -554,6 +555,8 @@ fun Composer(
     notice: String? = null,
     hasFiles: Boolean = false,
     attachment: (@Composable () -> Unit)? = null,
+    /** Opens voice mode; none where the conversation offers none, and then no button. */
+    onVoice: (() -> Unit)? = null,
     onSend: () -> Unit,
 ) {
     val p = palette
@@ -603,6 +606,12 @@ fun Composer(
                     }
                 },
             )
+            if (onVoice != null) Box(
+                Modifier.size(48.dp).clip(Shapes.control)
+                    .clickable(onClickLabel = "Open voice mode", role = Role.Button, onClick = onVoice)
+                    .semantics { contentDescription = "Voice mode" },
+                contentAlignment = Alignment.Center,
+            ) { Glyph(Glyphs.mic, p.accent) }
             val enabled = (value.isNotBlank() || hasFiles) && canSend
             val ground by animateColorAsState(if (enabled) p.buttonBg else p.surface, Motion.change(), label = "send")
             val arrow by animateColorAsState(if (enabled) p.buttonText else p.textFaint, Motion.change(), label = "arrow")

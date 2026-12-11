@@ -1,0 +1,365 @@
+package io.github.victorbonnet.enclos
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** What voice mode needs of the app: its conversations, their connection, sending and files. [AppModel] gives it. */
+internal interface VoiceHost {
+    /** The conversation, while the phone holds it. */
+    fun conversation(key: ConversationKey): Conversation?
+    fun offersVoice(c: Conversation): Boolean
+    fun connected(host: String): Boolean
+    /** Whether a message with files of any conversation is going over [host]'s connection, which takes one at a time. */
+    fun busy(host: String): Boolean
+    /** Voice mode ended, which kept [host]'s connection up with the app off the screen: it need not stay for it. */
+    fun closed(host: String)
+    /** Sends a spoken turn's words; the id of its frame, or none when it did not go. */
+    fun sendText(c: Conversation, text: String): String?
+    /** Sends a spoken turn's voice clip as a message with one file; why it did not start, or `null`. */
+    fun sendClip(c: Conversation, wav: ByteArray): String?
+    /** The conversation's one message with files, which a voice clip is while it goes. */
+    fun clip(c: Conversation): FilePhase
+    fun dismissClip(c: Conversation, id: String)
+    fun fetch(host: String, audio: Attachment)
+    fun file(id: String): FileState?
+    /** Whether the conversation's agent shows at work. */
+    fun working(conversation: String): Boolean
+    /** How many questions and runtime approvals of the conversation wait for the person. */
+    fun waiting(c: Conversation): Int
+    fun agentLabel(c: Conversation): String
+}
+
+/** Voice mode ended by itself in the conversation [key], and [why], in words safe to show. */
+internal data class VoiceEnded(val key: ConversationKey, val why: String)
+
+/**
+ * Voice mode on the phone: at most one spoken conversation, with its open
+ * microphone, what it plays and the service that keeps it on with the
+ * screen off (all three the [phone]'s). What to do on each event is
+ * [VoiceMode]'s; this does it. Everything here runs on the main thread.
+ *
+ * A turn is sent as any message with a file, so its receipt, refusals and
+ * unknown delivery are those of [SendingFiles]. One goes at a time: a turn
+ * recorded meanwhile waits here ([turns], a few at most) and goes when the
+ * one before is settled. Voice mode retries none itself: a turn refused or
+ * of unknown delivery is said by a cue and on the screen, dropped, and said
+ * again by the person, so none is sent twice.
+ */
+internal class VoiceSession(
+    private val scope: CoroutineScope,
+    private val host: VoiceHost,
+    /** The phone's audio and service; a test gives another, before voice mode opens. */
+    internal var phone: VoicePhone,
+) {
+    /** The conversation in voice mode; none while it is off. */
+    var active by mutableStateOf<ConversationKey?>(null)
+        private set
+
+    /** What its screen shows. */
+    var state by mutableStateOf(VoiceState())
+        private set
+
+    /** Voice mode ended by itself (the microphone failed, the agent takes no spoken turn any more): said in its conversation until it opens again or the person leaves. */
+    var ended by mutableStateOf<VoiceEnded?>(null)
+        private set
+
+    private var mode: VoiceMode? = null
+    private var jobs: Job? = null
+    private var playing: Job? = null
+    /** Counts what was asked to play or to stop: what an earlier reply's fetch or player says later is not this one's. */
+    private var plays = 0
+    /** The ids of the spoken words sent (the catch-up asked for), to know their refusal. */
+    private val texts = mutableSetOf<String>()
+    /** The ids of the voice clips sent, and of those whose failure was said already. */
+    private val clips = mutableSetOf<String>()
+    private val told = mutableSetOf<String>()
+    /**
+     * The clips sent whose stored message has not come back, each with its size in bytes. The
+     * bridge's `message` names no device and no `message.begin` id, so a person's spoken message
+     * is taken as this voice conversation's turn when it comes while a clip of exactly its size
+     * is awaited here, once for each clip: one spoken on another device meanwhile is not.
+     */
+    private val unechoed = LinkedHashMap<String, Int>()
+    /** Turns recorded while a message with files was going to the bridge, oldest first: each goes in its turn. */
+    private val turns = ArrayDeque<ByteArray>()
+
+    private fun conversation(): Conversation? = active?.let(host::conversation)
+
+    /**
+     * Opens voice mode for [c]: the microphone, at once, and the request for
+     * a catch-up. The person granted the microphone just before, and the app
+     * is on screen (a tap), which the service needs to start. Why it did not
+     * open, or `null`; already open for [c] (a second tap), it stays as it is.
+     */
+    fun start(c: Conversation): String? {
+        val key = ConversationKey(c.host, c.id)
+        if (active == key) return null
+        if (!host.offersVoice(c)) return "This agent takes no spoken turns."
+        if (!host.connected(c.host)) return "Not connected to ${c.host}."
+        if (!phone.microphoneGranted()) return MICROPHONE_REFUSED
+        // A turn is sent as the conversation's one message with files: one left unsettled would refuse every turn.
+        val left = host.clip(c)
+        if (left is FilePhase.Failed || left is FilePhase.Unknown) {
+            if (!left.spoken()) return FILE_MESSAGE_FIRST
+            // A voice clip of an earlier voice conversation: dropped, as it would have been there.
+            left.operation()?.let { host.dismissClip(c, it) }
+        }
+        stop()
+        ended = null
+        if (!phone.keepOn(host.agentLabel(c), ::stop)) return "Voice mode could not start."
+        val machine = VoiceMode(phone.catchUp, phone.stopWords)
+        mode = machine
+        active = key
+        phone.listen(
+            onEvent = { event ->
+                when (event) {
+                    TurnEvent.Started -> step { speechStarted() }
+                    TurnEvent.Dropped -> step { speechDropped() }
+                    is TurnEvent.Turn -> {
+                        val room = turns.size < MOST_WAITING
+                        step { turnRecorded(wav(event.pcm), room) }
+                    }
+                }
+            },
+            onPaused = { on -> step { paused(on) } },
+            onFailed = { step { failed(MICROPHONE_FAILED) } },
+        )
+        step { opened() }
+        if (mode !== machine) return null
+        // Started once it is held: on the main thread its first lines run at once, and may end voice mode.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            // The conversation left the phone (deleted, its host forgotten): nothing to talk in.
+            launch { snapshotFlow { active?.let(host::conversation) == null }.first { it }; stop() }
+            launch { snapshotFlow { conversation()?.let(host::waiting) ?: 0 }.collect { count -> step { waiting(count) } } }
+            // The conversation's message with files, or the host's connection, became free: a turn that waited goes.
+            launch { snapshotFlow { conversation()?.let { host.clip(it) to host.busy(it.host) } }.collect { settled() } }
+            while (true) {
+                delay(WORKING_CUE_MS)
+                settled()
+                agentChecked()
+                step { stillWorking(active?.let { host.working(it.id) } == true) }
+            }
+        }
+        jobs = job
+        job.start()
+        return null
+    }
+
+    /** Ends voice mode: the microphone closes, what plays stops, the notification goes. A turn already going to the bridge still goes. */
+    fun stop() = end(closing = false)
+
+    /** The ViewModel ends. */
+    fun close() = end(closing = true)
+
+    private fun end(closing: Boolean) {
+        if (active == null && mode == null) return
+        val was = active
+        jobs?.cancel()
+        jobs = null
+        plays++
+        playing?.cancel()
+        playing = null
+        phone.stopListening()
+        phone.stopPlaying()
+        phone.letGo()
+        mode = null
+        active = null
+        turns.clear()
+        texts.clear()
+        clips.clear()
+        told.clear()
+        unechoed.clear()
+        state = VoiceState()
+        if (!closing && was != null) host.closed(was.host)
+    }
+
+    /** The person left [conversation]'s screen: why voice mode ended there is no longer said. */
+    fun left(conversation: String) {
+        if (ended?.key?.id == conversation) ended = null
+    }
+
+    /** The centre control was tapped. */
+    fun tapped() = step { tapped() }
+
+    /** A message of [conversation] came from [from]'s bridge. */
+    fun received(from: String, conversation: String, line: Line) {
+        if (active != ConversationKey(from, conversation)) return
+        val own = line.from != "agent" && echoed(line)
+        step { message(line, own) }
+    }
+
+    /** Whether [line], a person's message as the bridge stored it, is a clip this voice conversation sent ([unechoed]). */
+    private fun echoed(line: Line): Boolean {
+        if (!line.spoken) return false
+        val size = line.attachments.singleOrNull()?.size ?: return false
+        val id = unechoed.entries.firstOrNull { it.value.toLong() == size }?.key ?: return false
+        unechoed.remove(id)
+        return true
+    }
+
+    /** The runtime said what it heard in the spoken message [seq]. */
+    fun heard(from: String, conversation: String, seq: Long, text: String) {
+        if (active == ConversationKey(from, conversation)) step { heard(seq, text) }
+    }
+
+    /** [from]'s list of agents came: the conversation's agent may be gone, or take no spoken turn any more. */
+    fun agentsListed(from: String) {
+        if (active?.host == from) agentChecked()
+    }
+
+    /**
+     * Voice mode ends, saying why, once its agent takes no spoken turn: removed, or without
+     * `voice`. Only while its host is connected: what the phone knows of a host it lost says
+     * nothing of now.
+     */
+    private fun agentChecked() {
+        val c = conversation() ?: return
+        if (host.connected(c.host) && !host.offersVoice(c)) step { failed(AGENT_TAKES_NONE) }
+    }
+
+    /**
+     * The bridge's `error` about the frame [of]. A voice clip's is said here and left to
+     * [SendingFiles] to settle; the spoken words' (the catch-up asked for) is said here only,
+     * and this returns true: they are put in no field.
+     */
+    fun refused(from: String, of: String, code: String, reason: String): Boolean {
+        if (active?.host != from) return false
+        if (texts.remove(of)) {
+            step { notSent(refusal(code, reason)) }
+            return true
+        }
+        if (of in clips && told.add(of)) step { notSent(refusal(code, reason)) }
+        return false
+    }
+
+    /**
+     * A message with files was settled, or may have been: a clip of this conversation that was
+     * refused, or whose delivery is unknown, is said and dropped, and a turn that waited goes.
+     */
+    fun settled() {
+        val c = conversation() ?: return
+        val phase = host.clip(c)
+        val id = phase.operation()
+        if (id != null && phase.spoken() && (phase is FilePhase.Failed || phase is FilePhase.Unknown)) {
+            if (id in clips && told.add(id)) step { notSent(if (phase is FilePhase.Failed) phase.reason else "Your last turn may not have reached the agent. Say it again.") }
+            unechoed.remove(id)
+            host.dismissClip(c, id)
+        }
+        send()
+    }
+
+    /** [from]'s connection ended: what went over it may not have arrived, and what waited to go is dropped with it. */
+    fun disconnected(from: String) {
+        if (active?.host != from) return
+        // Said once, for all of them.
+        told += clips
+        turns.clear()
+        step { disconnected() }
+        settled()
+    }
+
+    private fun refusal(code: String, reason: String) = when (code) {
+        "agent_unavailable" -> "The agent is not connected: nothing was sent."
+        "unsupported" -> "This agent takes no spoken turns now."
+        else -> reason
+    }
+
+    /**
+     * Sends the oldest turn that waits, unless a message with files is going: the host's
+     * connection takes one at a time, whichever conversation it is of, and this conversation
+     * holds one. It goes once that one is settled ([settled]).
+     */
+    private fun send() {
+        while (mode != null) {
+            val c = conversation() ?: return
+            val next = turns.firstOrNull() ?: return
+            val phase = host.clip(c)
+            if (host.busy(c.host) || phase is FilePhase.Sending || phase is FilePhase.AwaitingAck || phase is FilePhase.Preparing) return
+            turns.removeFirst()
+            val why = host.sendClip(c, next)
+            if (why != null) {
+                step { notSent(why) }
+                continue
+            }
+            host.clip(c).send()?.takeIf { it.spoken }?.let {
+                clips += it.id
+                unechoed[it.id] = next.size
+            }
+            return
+        }
+    }
+
+    private fun play(reply: Attachment) {
+        val c = conversation() ?: return
+        playing?.cancel()
+        playing = null
+        val mine = ++plays
+        if (reply.size > Attachments.MOST_SIZE) return step { playbackEnded(failed = true) }
+        host.fetch(c.host, reply)
+        // Started once it is held: with its file already here it runs at once, to the next reply's own job.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            val fetched = withTimeoutOrNull(FETCH_MS) {
+                snapshotFlow { host.file(reply.id) }.first { it is FileState.Ready || it is FileState.Failed }
+            }
+            if (mine != plays) return@launch
+            val file = (fetched as? FileState.Ready)?.file
+            if (file == null) step { playbackEnded(failed = true) }
+            else phone.play(file) { played -> if (mine == plays) step { playbackEnded(failed = !played) } }
+        }
+        playing = job
+        job.start()
+    }
+
+    /** Has [VoiceMode] take one event, then does what it asks and shows its state. */
+    private fun step(event: VoiceMode.() -> List<VoiceAction>) {
+        val machine = mode ?: return
+        val actions = machine.event()
+        state = machine.state
+        for (action in actions) {
+            if (mode !== machine) return
+            when (action) {
+                is VoiceAction.SendText -> {
+                    val id = conversation()?.let { host.sendText(it, action.text) }
+                    if (id != null) texts += id else step { notSent("Not sent: not connected.") }
+                }
+                is VoiceAction.SendClip -> {
+                    turns.addLast(action.wav)
+                    send()
+                }
+                is VoiceAction.Play -> play(action.audio)
+                VoiceAction.StopPlaying -> {
+                    plays++
+                    playing?.cancel()
+                    playing = null
+                    phone.stopPlaying()
+                }
+                is VoiceAction.Cue -> phone.cue(action.cue)
+                is VoiceAction.End -> {
+                    val key = active
+                    stop()
+                    if (action.why != null && key != null) ended = VoiceEnded(key, action.why)
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val MICROPHONE_REFUSED = "Voice mode needs the microphone. Allow it in the app's settings."
+        const val MICROPHONE_FAILED = "Voice mode ended: the microphone could not be used."
+        const val AGENT_TAKES_NONE = "Voice mode ended: this agent takes no spoken turns now."
+        const val FILE_MESSAGE_FIRST = "Retry or discard the original file message first."
+        /** Turns that may wait for the one being sent; one more is refused, and said. */
+        const val MOST_WAITING = 3
+        private const val WORKING_CUE_MS = 8_000L
+        private const val FETCH_MS = 60_000L
+    }
+}

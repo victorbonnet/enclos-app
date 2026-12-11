@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Voice mode. What the app asks the agent, as a spoken turn's words, when
+         voice mode opens: the agent answers it aloud. -->
+    <string name="voice_catch_up">We are talking by voice now. Catch me up in a few sentences: what happened since we last spoke, what is waiting for me, and what you propose to do next.</string>
+    <!-- Said as a whole turn, each ends voice mode (compared without case or a final full stop). -->
+    <string-array name="voice_stop_words">
+        <item>stop</item>
+    </string-array>
+</resources>

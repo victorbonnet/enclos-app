@@ -1,0 +1,65 @@
+package io.github.victorbonnet.enclos
+
+import android.Manifest
+import android.app.Application
+import android.content.pm.PackageManager
+import java.io.File
+
+/**
+ * What voice mode needs of the phone itself: its microphone, what it plays,
+ * the service that keeps it on, and its words. [AndroidVoicePhone] is the
+ * phone's; a test gives [VoiceSession] another, with no audio.
+ */
+internal interface VoicePhone {
+    /** The request for a catch-up sent as voice mode opens. */
+    val catchUp: String
+    /** The words that, as a whole turn, end voice mode. */
+    val stopWords: List<String>
+
+    fun microphoneGranted(): Boolean
+
+    /** Keeps voice mode on with the screen off, for a conversation with [agent]; [stop] is what its Stop does. Whether it may. */
+    fun keepOn(agent: String, stop: () -> Unit): Boolean
+    /** Voice mode ended: nothing keeps it on. */
+    fun letGo()
+
+    /** Opens the microphone. [onFailed]: it could not be opened, or stopped giving sound. */
+    fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit)
+    /** Closes the microphone; what was being said is dropped. */
+    fun stopListening()
+
+    /** Plays [file], then calls [done] once: whether it played, or could not be. */
+    fun play(file: File, done: (played: Boolean) -> Unit)
+    /** Stops what plays, without calling its `done`. */
+    fun stopPlaying()
+    fun cue(cue: VoiceCue)
+}
+
+/** The phone's own: [VoiceCapture], [VoiceAudio] and [VoiceService]. */
+internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
+    private val audio by lazy { VoiceAudio(app) }
+    private var capture: VoiceCapture? = null
+
+    override val catchUp: String get() = app.getString(R.string.voice_catch_up)
+    override val stopWords: List<String> get() = app.resources.getStringArray(R.array.voice_stop_words).toList()
+
+    override fun microphoneGranted() = app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+    override fun keepOn(agent: String, stop: () -> Unit) = VoiceService.start(app, agent, stop)
+    override fun letGo() = VoiceService.stop()
+
+    @Suppress("MissingPermission") // [VoiceSession.start] opens it only once [microphoneGranted].
+    override fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit) {
+        capture?.stop()
+        capture = VoiceCapture(app, playing = { audio.loud }, onEvent = onEvent, onPaused = onPaused, onFailed = onFailed).also { it.start() }
+    }
+
+    override fun stopListening() {
+        capture?.stop()
+        capture = null
+    }
+
+    override fun play(file: File, done: (played: Boolean) -> Unit) = audio.play(file, done)
+    override fun stopPlaying() = audio.stop()
+    override fun cue(cue: VoiceCue) = audio.cue(cue)
+}

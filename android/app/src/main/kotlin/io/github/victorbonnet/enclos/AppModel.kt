@@ -86,6 +86,10 @@ data class Line(
     val suggestedReplies: List<String> = emptyList(),
     /** With `kind: task_event`, the task and what happened to it: drawn as a task line, never as a bubble. */
     val taskEvent: TaskEvent? = null,
+    /** A spoken turn (enclos `docs/protocol.md`, Spoken turns): the person's voice clip, or the agent's reply to play. */
+    val spoken: Boolean = false,
+    /** What the agent's runtime heard in the person's voice clip, once it said so. */
+    val heard: String? = null,
 )
 
 /** A file of a message, fetched from the bridge when it is shown. */
@@ -184,7 +188,7 @@ fun heldByAnotherHost(conversations: List<Conversation>, host: String, id: Strin
     heldByAnotherHostRow(conversations, host, id) != null
 
 /** The messages whose `conversation` names what this phone keeps by that id: the conversation, its lines, typing, steps, usage, a group's state. */
-val conversationScoped = setOf("conversation", "message", "group.state", "typing", "tool", "usage")
+val conversationScoped = setOf("conversation", "message", "message.heard", "group.state", "typing", "tool", "usage")
 
 /**
  * Whether a message of [type] from [host] about conversation [id] is left out: it names
@@ -532,6 +536,31 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         removedAgent = taskBoardLinks::forget,
     )
+    /** Whether hosts push to this phone: they do only to a person with no device connected. A test says so itself. */
+    internal var pushOn: () -> Boolean = { PushTokens.current(getApplication()) != null }
+
+    /** Voice mode: one spoken conversation at a time, while the app runs ([VoiceSession]). */
+    internal val voice: VoiceSession = VoiceSession(viewModelScope, object : VoiceHost {
+        override fun conversation(key: ConversationKey) = conversations.firstOrNull { it.host == key.host && it.id == key.id }
+        override fun offersVoice(c: Conversation) = this@AppModel.offersVoice(c)
+        override fun connected(host: String) = this@AppModel.connected(host)
+        override fun busy(host: String) = outgoing.files.busy(host)
+        // Kept up for voice mode alone with the app off the screen: with push on it closes as the others did
+        // ([background]), so that the host pushes to this phone again.
+        override fun closed(host: String) {
+            if (!foreground && pushOn()) connections[host]?.close()
+        }
+        override fun sendText(c: Conversation, text: String) = sendSpokenText(c, text)
+        override fun sendClip(c: Conversation, wav: ByteArray) = sendSpokenClip(c, wav)
+        override fun clip(c: Conversation) = outgoing.files.phase(FileKey(c.host, c.id))
+        override fun dismissClip(c: Conversation, id: String) = outgoing.files.dismissSpoken(FileKey(c.host, c.id), id)
+        override fun fetch(host: String, audio: Attachment) = this@AppModel.fetch(host, audio)
+        override fun file(id: String) = files[id]
+        override fun working(conversation: String) = this@AppModel.working(conversation)
+        override fun waiting(c: Conversation) = questions.questions.values.count { it.belongsTo(c) && it.state == QuestionState.Pending }
+        override fun agentLabel(c: Conversation) = this@AppModel.agentLabel("${c.host}/${c.agent}")
+    }, AndroidVoicePhone(application))
+
     private data class ArchiveKey(val host: String, val conversation: String)
     private val archiveRequests = mutableMapOf<String, ArchiveKey>()
     private val archivePending = mutableStateMapOf<ArchiveKey, Boolean>()
@@ -1324,6 +1353,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         links[host.name] = HostLink.Ended(why)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
+        voice.disconnected(host.name)
         conversationWorkEnded(host.name)
         // Its agents' commands come again with the next connection.
         commands.keys.filter { it.startsWith("${host.name}/") }.forEach { commands.remove(it) }
@@ -1336,10 +1366,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             fetching.remove(it)
             files[it] = FileState.Failed("the connection ended")
         }
-        if (!foreground) return
+        // Voice mode goes on with the screen off: its host is connected to again as in the foreground.
+        if (!foreground && voice.active?.host != host.name) return
         val n = failures.getOrDefault(host.name, 0)
         failures[host.name] = n + 1
-        main.postDelayed({ if (foreground && host.name !in connections) reopen(host.name) }, backoff(n))
+        main.postDelayed({ if ((foreground || voice.active?.host == host.name) && host.name !in connections) reopen(host.name) }, backoff(n))
     }
 
     /**
@@ -1377,8 +1408,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun background() {
         foreground = false
         taskBoard.clear()
-        if (PushTokens.current(getApplication()) == null) return
-        connections.values.toList().forEach { it.close() }
+        if (!pushOn()) return
+        // Voice mode goes on with the screen off, over its host's connection: that one stays.
+        connections.filterKeys { it != voice.active?.host }.values.toList().forEach { it.close() }
+    }
+
+    /**
+     * What the runtime heard ([text]) in [host]'s spoken message [seq] of [conversation], from
+     * `message.heard` or from the message itself sent again: its words from now on, kept with it.
+     * Said again, the same, it changes nothing and is told to nobody twice.
+     */
+    private fun heardIn(host: String, conversation: String, seq: Long, text: String) {
+        val now = lines[conversation].orEmpty()
+        val at = now.indexOfFirst { it.seq == seq && it.spoken && it.from != "agent" }
+        if (at < 0 || now[at].heard == text) return
+        lines[conversation] = now.toMutableList().also { it[at] = it[at].copy(heard = text) }
+        save { heard(host, seq, text) }
+        voice.heard(host, conversation, seq, text)
     }
 
     private fun reopen(name: String) {
@@ -1523,6 +1569,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 forgetting.listed(host.name, listed.mapTo(HashSet()) { it.name })
                 // The bridge sends what each agent not idle is doing right after its list.
                 activities.listed(host.name)
+                // Voice mode's agent may be gone from it, or take no spoken turn any more.
+                voice.agentsListed(host.name)
             }
             "agent.activity" -> activities.received(host.name, m)
             // A task, new or changed: at each sync and whenever it changes, to the host's person only.
@@ -1642,6 +1690,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (line.from != "agent") turnUsage.remove(id)
                     lines[id] = (now + line).sortedBy { it.seq }
                     keep(host.name, id, line)
+                    voice.received(host.name, id, line)
+                } else {
+                    // Sent again (a sync) with what the runtime heard since: the `message.heard` was missed.
+                    line.heard?.let { heardIn(host.name, id, line.seq, it) }
                 }
                 // The message the bridge said was read up to has come.
                 val unsettled = unsettledRead[id]
@@ -1649,6 +1701,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     unsettledRead.remove(id)
                     if (unsettled > (lastRead[id] ?: 0L)) read(id, unsettled)
                 }
+            }
+            // What the runtime heard in a spoken message: its words from now on, kept with it.
+            "message.heard" -> {
+                val id = m.getString("conversation")
+                val seq = m.getLong("seq")
+                val text = heardIn(m.getString("text")) ?: return
+                val now = lines[id].orEmpty()
+                heardIn(host.name, id, seq, text)
             }
             // Where a group's discussion is.
             "group.state" -> groups[m.getString("conversation")] = groupStatusOf(host.name, m)
@@ -1689,7 +1749,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             }
             "ack" -> {
                 val request = m.optString("of")
-                outgoing.files.acknowledged(host.name, request)
+                if (outgoing.files.acknowledged(host.name, request)) voice.settled()
                 val archive = archiveRequests[request]?.takeIf { it.host == host.name }
                 if (archive != null) {
                     // The bridge sends canonical metadata directly before this ack.
@@ -1729,7 +1789,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (agentImages.failure(m.optString("of"), m.optString("message"))) return
                 // A message with files, by its id, before or after its receipt: final for a
                 // refusal the bridge names, else of unknown delivery.
-                if (outgoing.files.refused(host.name, m.optString("of"), m.optString("code"), bridgeReason(m.optString("message")))) return
+                // A spoken turn's words (the catch-up asked for) the bridge refused: said in voice mode, put in no field.
+                if (voice.refused(host.name, m.optString("of"), m.optString("code"), bridgeReason(m.optString("message")))) {
+                    unanswered.refused(m.optString("of"))?.let { stillAwaiting(it) }
+                    return
+                }
+                if (outgoing.files.refused(host.name, m.optString("of"), m.optString("code"), bridgeReason(m.optString("message")))) {
+                    // A voice clip is awaited as a typed message is: refused, nothing will answer it.
+                    unanswered.refused(m.optString("of"))?.let { stillAwaiting(it) }
+                    voice.settled()
+                    return
+                }
                 val policyAddress = policyRequests.remove(m.optString("of"))
                 if (policyAddress != null) {
                     policyBusy.remove(policyAddress)
@@ -1807,6 +1877,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** The screen of [conversation] was left: a draft with nothing sent goes, as if never started. */
     fun left(conversation: String) {
+        voice.left(conversation)
         outgoing.leave(conversation)
         if (conversation !in drafts || !lines[conversation].isNullOrEmpty()) return
         // An initiated file send owns this conversation even before its first echo,
@@ -2130,6 +2201,62 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         agents.any { it.host == c.host && it.name == c.agent && "incoming_images" in it.capabilities }
 
     /**
+     * Whether [c] offers voice mode: a direct conversation or Home whose agent takes spoken turns
+     * (`voice`), on a bridge that takes a message with a file, which a voice clip is sent as.
+     * An agent without it has no voice button.
+     */
+    internal fun offersVoice(c: Conversation) = voiceAvailable(c.group, hostSupports(c.host, "message.begin"),
+        agents.any { it.host == c.host && it.name == c.agent && "voice" in it.capabilities })
+
+    /**
+     * Sends [text] in [c] as a spoken turn's words, to answer aloud (`message.send` with `spoken`):
+     * voice mode's own request, never the person's draft, so it is put in no field if it does not
+     * go. Returns its frame's id, or none when it was not handed to the connection.
+     */
+    internal fun sendSpokenText(c: Conversation, text: String): String? {
+        if (!offersVoice(c) || !connected(c.host)) return null
+        val key = ConversationKey(c.host, c.id)
+        if (key in deletion.pending || key in deletion.deleted) return null
+        val connection = connections[c.host] ?: return null
+        val named = conversations.firstOrNull { it.id == c.id } ?: c
+        val frames = firstSent(named, c.id in drafts, text, spoken = true).map { message(it.type, *it.fields.toTypedArray()) }
+        val out = frames.last()
+        if (!fits(out)) return null
+        for ((i, frame) in frames.withIndex()) {
+            if (!connection.send(frame) && (i == 0 || frame === out)) return null
+        }
+        awaitAnswer(out.getString("id"), c.id)
+        return out.getString("id")
+    }
+
+    /**
+     * Sends [wav] in [c] as a spoken turn's voice clip: a message with one file, on the path of
+     * any message with files ([sendFiles]), with its receipt, refusals and unknown delivery. Why
+     * it did not start, or `null`.
+     */
+    internal fun sendSpokenClip(c: Conversation, wav: ByteArray): String? {
+        val state = outgoing.files
+        if (state.busy(c.host)) return "Wait for the current message."
+        if (!state.budget.reserve(wav.size)) return "The phone holds too many files to send."
+        val clip = SendFile(VOICE_NAME, VOICE_MIME, wav)
+        if (state.beginSpoken(FileKey(c.host, c.id), clip) == null) {
+            clip.releaseFrom(state.budget)
+            return "Retry or discard the original file message first."
+        }
+        return sendFiles(c, "", begun = true)
+    }
+
+    /** A message was handed to the connection in [conversation]: its agent shows at work until it answers. */
+    private fun awaitAnswer(frame: String, conversation: String) {
+        unanswered.sent(frame, conversation, SystemClock.elapsedRealtime())
+        awaiting[conversation] = true
+        // A new turn: steps and usage left by one that ended with no answer are not its own.
+        steps.remove(conversation)
+        turnUsage.remove(conversation)
+        main.postDelayed({ stillAwaiting(conversation) }, unanswered.limit)
+    }
+
+    /**
      * A picker's result, for the conversation that asked ([owner], saved
      * state: [pickOwner]), whichever is shown now ([current]). One whose
      * owner was lost, or is gone, is not put in another: [current] says so,
@@ -2167,22 +2294,41 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * original again ([retry]), same id, from byte zero. Its job lives in
      * the ViewModel's scope: leaving the screen or rotating keeps it.
      */
-    private fun sendFiles(c: Conversation, text: String, retry: Boolean = false): String? {
+    private fun sendFiles(c: Conversation, text: String, retry: Boolean = false, begun: Boolean = false): String? {
         val state = outgoing.files
         val key = FileKey(c.host, c.id)
-        if (!offersFiles(c) || !connected(c.host)) return "Files are unavailable for this agent."
-        if (state.busy(c.host)) return "Wait for the current message."
-        val send = (if (retry) state.retry(key) else state.begin(key, text))
+        // A voice clip just begun ([sendSpokenClip]) is this conversation's operation already.
+        val spoken = if (begun) state.phase(key).send() else if (retry) (state.phase(key) as? FilePhase.Unknown)?.send else null
+        if (spoken?.spoken == true) {
+            // Checked again as it goes, a retry included: the agent may have stopped taking spoken turns since.
+            fun refuse(why: String): String {
+                if (begun) state.dismissSpoken(key, spoken.id)
+                return why
+            }
+            if (!offersVoice(c) || !connected(c.host)) return refuse("Voice is unavailable for this agent.")
+            if (!begun && state.busy(c.host)) return "Wait for the current message."
+        } else {
+            if (!offersFiles(c) || !connected(c.host)) return "Files are unavailable for this agent."
+            if (state.busy(c.host)) return "Wait for the current message."
+        }
+        val send = (if (begun) spoken else if (retry) state.retry(key) else state.begin(key, text))
             ?: return if (retry) "No original message to retry." else "Retry or discard the original file message first."
-        fun notBegun(why: String): String { state.notBegun(key, send, why, retry); return why }
+        fun notBegun(why: String): String {
+            // A voice clip never joins the draft: not begun, it is dropped, and the person says it again.
+            if (send.spoken && !retry) state.dismissSpoken(key, send.id) else state.notBegun(key, send, why, retry)
+            return why
+        }
         // Checked again as it goes, a retry included: the agent may have stopped taking images since.
         val images = send.files.filter { it.mime.startsWith("image/") }.map { safeFileName(it.name) }
         if (images.isNotEmpty() && !offersImages(c)) return notBegun(
             if (retry) "This agent does not take images now (${images.joinToString()}): discard the original, or retry once it does."
             else "This agent does not take images now: remove ${images.joinToString()} to send the rest.")
-        if (send.files.size !in 1..MAX_SEND_FILES || send.files.any { !validSendFile(it.name, it.mime, it.bytes.size) }) return notBegun("Invalid files.")
+        val valid = if (send.spoken) send.text.isEmpty() && send.files.size == 1 && send.files.all { validVoiceClip(it.name, it.mime, it.bytes.size) }
+            else send.files.size in 1..MAX_SEND_FILES && send.files.all { validSendFile(it.name, it.mime, it.bytes.size) }
+        if (!valid) return notBegun("Invalid files.")
         val begin = message("message.begin", "conversation" to c.id, "text" to send.text,
             "files" to send.files.map { it.declaration() }).put("id", send.id)
+        if (send.spoken) begin.put("spoken", true)
         if (!fits(begin)) return notBegun("Message is too long.")
         val connection = connections[c.host] ?: return notBegun("Not connected.")
         if (c.id in drafts) {
@@ -2190,8 +2336,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 if (!connection.send(message(frame.type, *frame.fields.toTypedArray()))) return notBegun("Not connected.")
             }
         }
-        // The words now belong to the operation, shown with it until it settles.
-        if (!retry) outgoing.write(c.id, "")
+        // The words now belong to the operation, shown with it until it settles. A voice clip has none: the draft stays.
+        if (!retry && !send.spoken) outgoing.write(c.id, "")
         said.remove(c.host)
         val total = partCount(send.files)
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -2217,6 +2363,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         job.invokeOnCompletion { send.files.forEach { it.retireWorker() } }
         state.started(key, send.id, job)
         job.start()
+        // A spoken turn is answered as a typed one is: its agent shows at work from now.
+        if (send.spoken) awaitAnswer(send.id, c.id)
         return null
     }
 
@@ -2299,12 +2447,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             out.getString("id")
         }
         if (!sent) return "Not sent: not connected to ${conversation.host}. Your message is still here."
-        unanswered.sent(out.getString("id"), conversation.id, SystemClock.elapsedRealtime())
-        awaiting[conversation.id] = true
-        // A new turn: steps and usage left by one that ended with no answer are not its own.
-        steps.remove(conversation.id)
-        turnUsage.remove(conversation.id)
-        main.postDelayed({ stillAwaiting(conversation.id) }, unanswered.limit)
+        awaitAnswer(out.getString("id"), conversation.id)
         return null
     }
 
@@ -2695,6 +2838,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        voice.close()
         outgoing.clear(closing = true)
         main.removeCallbacksAndMessages(null)
         PushTokens.changed = null
@@ -2792,8 +2936,13 @@ fun lineIn(m: JSONObject): Line {
         // A task line offers none: it is not the agent talking.
         suggestedReplies = if (taskEvent != null) emptyList() else suggestedReplies(m.opt("suggested_replies")),
         taskEvent = taskEvent,
+        spoken = m.optBoolean("spoken"),
+        heard = heardIn(m.opt("heard")),
     )
 }
+
+/** What a runtime heard in a voice clip, as shown: hidden characters dropped; none when it is not text or holds no words. */
+internal fun heardIn(value: Any?): String? = (value as? String)?.let { Visible.stripped(it).trim() }?.ifEmpty { null }
 
 /** What the bridge's read position of a conversation means for this device's. */
 internal sealed interface ReadStep {
@@ -2840,12 +2989,13 @@ internal data class OutgoingFrame(val type: String, val fields: List<Pair<String
  * (`conversation.new` first), and with the name the person gave it
  * meanwhile, right after, so the bridge's unnamed confirmation does not stay.
  */
-internal fun firstSent(conversation: Conversation, draft: Boolean, text: String): List<OutgoingFrame> = buildList {
+internal fun firstSent(conversation: Conversation, draft: Boolean, text: String, spoken: Boolean = false): List<OutgoingFrame> = buildList {
     if (draft) {
         add(OutgoingFrame("conversation.new", listOf("conversation" to conversation.id, "agent" to conversation.agent)))
         if (conversation.titledBy == "person" && conversation.title != null) {
             add(OutgoingFrame("conversation.rename", listOf("conversation" to conversation.id, "title" to conversation.title)))
         }
     }
-    add(OutgoingFrame("message.send", listOf("conversation" to conversation.id, "text" to text)))
+    // A spoken turn's words, to answer aloud (enclos `docs/protocol.md`, Spoken turns).
+    add(OutgoingFrame("message.send", listOf("conversation" to conversation.id, "text" to text) + if (spoken) listOf("spoken" to true) else emptyList()))
 }

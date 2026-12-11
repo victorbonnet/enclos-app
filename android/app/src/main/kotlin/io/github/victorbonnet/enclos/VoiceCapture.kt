@@ -1,0 +1,114 @@
+package io.github.victorbonnet.enclos
+
+import android.Manifest
+import android.content.Context
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
+import android.os.Handler
+import android.os.Looper
+import androidx.annotation.RequiresPermission
+
+/**
+ * The open microphone of voice mode: 16 kHz mono 16-bit PCM from the
+ * source Android tunes for conversation, with its echo canceller and noise
+ * suppressor where the phone has them, read a frame at a time on a thread
+ * of its own and given to a [TurnDetector]. Nothing it records is kept
+ * beyond the turn being spoken, which is handed to [onEvent] on the main
+ * thread; nothing is written to the phone's storage.
+ *
+ * While another app holds the audio for a call ([AudioManager.getMode] is
+ * not normal), what the microphone gives is not the person talking to the
+ * agent: nothing is detected, and [onPaused] says so.
+ */
+internal class VoiceCapture(
+    context: Context,
+    /** Whether the phone is playing a reply or a cue now, which the microphone may hear. */
+    private val playing: () -> Boolean,
+    private val onEvent: (TurnEvent) -> Unit,
+    private val onPaused: (Boolean) -> Unit,
+    /** The microphone could not be opened, or stopped giving sound. */
+    private val onFailed: () -> Unit,
+) {
+    private val audio = context.getSystemService(AudioManager::class.java)
+    private val main = Handler(Looper.getMainLooper())
+    @Volatile private var running = false
+    private var thread: Thread? = null
+
+    /** Opens the microphone. The person granted it before ([Manifest.permission.RECORD_AUDIO]). */
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    fun start() {
+        if (running) return
+        running = true
+        thread = Thread({ record() }, "voice-capture").also { it.start() }
+    }
+
+    /** Closes the microphone; what was being said is dropped. */
+    fun stop() {
+        running = false
+        thread?.interrupt()
+        thread = null
+    }
+
+    private fun tell(block: () -> Unit) {
+        main.post { if (running) block() }
+    }
+
+    @RequiresPermission(Manifest.permission.RECORD_AUDIO)
+    private fun record() {
+        val settings = TurnSettings()
+        val samples = settings.frameSamples
+        val least = AudioRecord.getMinBufferSize(settings.sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (least <= 0) return tell(onFailed)
+        val record = try {
+            // Half a second of room, so a slow moment on this thread loses no sound.
+            AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, settings.sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(least, settings.sampleRate))
+        } catch (e: IllegalArgumentException) {
+            return tell(onFailed)
+        }
+        // Each is the phone's own, where it has one; without them the detector's higher bar while a reply plays is what is left.
+        var echo: AcousticEchoCanceler? = null
+        var noise: NoiseSuppressor? = null
+        try {
+            if (record.state != AudioRecord.STATE_INITIALIZED) return tell(onFailed)
+            echo = runCatching { if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(record.audioSessionId)?.apply { enabled = true } else null }.getOrNull()
+            noise = runCatching { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(record.audioSessionId)?.apply { enabled = true } else null }.getOrNull()
+            record.startRecording()
+            if (record.recordingState != AudioRecord.RECORDSTATE_RECORDING) return tell(onFailed)
+            val detector = TurnDetector(settings)
+            var paused = false
+            var frames = 0
+            while (running) {
+                val frame = ShortArray(samples)
+                var got = 0
+                while (got < samples && running) {
+                    val read = record.read(frame, got, samples - got)
+                    if (read < 0) return tell(onFailed)
+                    got += read
+                }
+                if (!running) break
+                // Twice a second: whether a call holds the audio.
+                if (frames++ % 25 == 0) {
+                    val now = audio != null && audio.mode != AudioManager.MODE_NORMAL
+                    if (now != paused) {
+                        paused = now
+                        detector.reset()
+                        tell { onPaused(now) }
+                    }
+                }
+                if (paused) continue
+                detector.feed(frame, playing())?.let { event -> tell { onEvent(event) } }
+            }
+        } catch (e: IllegalStateException) {
+            tell(onFailed)
+        } finally {
+            runCatching { echo?.release() }
+            runCatching { noise?.release() }
+            runCatching { record.stop() }
+            record.release()
+        }
+    }
+}

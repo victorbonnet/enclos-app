@@ -52,3 +52,6 @@ open_item.dismissed
 # enclos draft PR #406 (b1d1984, ADR 0080): quiet held decisions and reported feature progress.
 held_tasks.status
 feature_progress
+
+# enclos ADR 0085 (proposed, not on enclos's main yet): what a runtime heard in a spoken turn.
+message.heard

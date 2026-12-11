@@ -14,6 +14,14 @@
     <!-- Android 13 and later: showing what a host's push says -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+    <!-- Voice mode: the microphone, open while the person talks with an agent,
+         and the foreground service that keeps it open with the screen off.
+         The app works without a microphone: it then has no voice mode. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+
     <!-- Select the person's supporting browser for Custom Tabs on Android 11+. -->
     <queries>
         <intent>
@@ -96,6 +104,12 @@
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
             </intent-filter>
         </service>
+        <!-- Voice mode with the screen off (VoiceService): started by a tap on
+             the voice button, ended by Stop -->
+        <service
+            android:name=".VoiceService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
         <provider
             android:name="com.google.firebase.provider.FirebaseInitProvider"
             android:authorities="${applicationId}.firebaseinitprovider"

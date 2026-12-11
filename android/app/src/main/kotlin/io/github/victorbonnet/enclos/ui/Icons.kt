@@ -65,6 +65,10 @@ object Glyphs {
     val usage = glyph("usage", strokes = listOf("M5 20v-7M12 20V5M19 20v-11"))
     /** Pointing right: something that opens. */
     val chevron = glyph("chevron", strokes = listOf("M9 6l6 6-6 6"))
+    /** Voice mode: a microphone on its stand. An addition to the design's set. */
+    val mic = glyph("mic", strokes = listOf(rect(9f, 3f, 6f, 10f), "M5 10v7h14v-7", "M12 17v4M8 21h8"))
+    /** Stop: a filled square. An addition to the design's set. */
+    val stop = glyph("stop", fills = listOf(rect(6f, 6f, 12f, 12f)))
     /** Clear a field: an addition to the design's set. */
     val clear = glyph("clear", strokes = listOf("M6 6l12 12M18 6L6 18"))
 }

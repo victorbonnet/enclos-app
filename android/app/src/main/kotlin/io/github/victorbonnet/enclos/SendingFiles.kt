@@ -79,7 +79,11 @@ internal class PreparedBudget(val limit: Long) {
 }
 
 /** One message with files, immutable once begun: the same id goes again on an explicit retry. */
-internal class FileSend(val id: String, val host: String, val conversation: String, val text: String, val files: List<SendFile>)
+internal class FileSend(
+    val id: String, val host: String, val conversation: String, val text: String, val files: List<SendFile>,
+    /** A spoken turn: its one file is a voice clip, sent with `spoken` (enclos `docs/protocol.md`, Spoken turns). */
+    val spoken: Boolean = false,
+)
 
 internal sealed interface FilePhase {
     /** No operation: the draft may change. */
@@ -92,7 +96,11 @@ internal sealed interface FilePhase {
      * The bridge refused send [id], saying [reason]: final, nothing to retry.
      * Its bytes are released after its upload worker retires; its words and names stay to say what was not sent.
      */
-    data class Failed(val id: String, val text: String, val names: List<String>, val reason: String) : FilePhase
+    data class Failed(
+        val id: String, val text: String, val names: List<String>, val reason: String,
+        /** It was a spoken turn's voice clip: voice mode's to drop, never the composer's to show. */
+        val spoken: Boolean = false,
+    ) : FilePhase
     /** Delivery unknown: retry the same original, or discard it. */
     data class Unknown(val send: FileSend) : FilePhase
 }
@@ -227,6 +235,31 @@ internal class SendingFiles(val budget: PreparedBudget = PreparedBudget.process)
         return send
     }
 
+    /**
+     * A spoken turn's voice clip ([clip], its bytes reserved in [budget]) becomes [key]'s operation,
+     * beside its draft, which it leaves as it is. None when another operation owns the conversation.
+     */
+    fun beginSpoken(key: FileKey, clip: SendFile): FileSend? {
+        val now = get(key)
+        if (now.phase != FilePhase.Draft) return null
+        val send = FileSend(UUID.randomUUID().toString(), key.host, key.conversation, "", listOf(clip), spoken = true)
+        put(key, now.copy(phase = FilePhase.Sending(send, 0)))
+        return send
+    }
+
+    /**
+     * Voice mode drops its clip [id], not begun, refused or of unknown delivery: said aloud there,
+     * it is not left for the composer, and the person says it again. Its bytes are released.
+     */
+    fun dismissSpoken(key: FileKey, id: String) {
+        val now = all[key] ?: return
+        if (now.phase.operation() != id) return
+        if (!now.phase.spoken()) return
+        cancel(now.phase)
+        now.phase.send()?.let { release(it.files) }
+        put(key, now.copy(phase = FilePhase.Draft, error = null))
+    }
+
     /** The same original, same id, from its first byte. */
     fun retry(key: FileKey): FileSend? {
         val now = get(key)
@@ -314,7 +347,7 @@ internal class SendingFiles(val budget: PreparedBudget = PreparedBudget.process)
         cancel(now.phase)
         if (final) {
             release(send.files)
-            put(key, now.copy(phase = FilePhase.Failed(send.id, send.text, send.files.map { it.name }, reason)))
+            put(key, now.copy(phase = FilePhase.Failed(send.id, send.text, send.files.map { it.name }, reason, send.spoken)))
         } else put(key, now.copy(phase = FilePhase.Unknown(send)))
         return true
     }
@@ -398,6 +431,9 @@ internal fun FilePhase.send(): FileSend? = when (this) {
 
 /** The id of this phase's send, refused included: it owns its conversation until settled. */
 internal fun FilePhase.operation(): String? = (this as? FilePhase.Failed)?.id ?: send()?.id
+
+/** Whether this phase's send is a spoken turn's voice clip, a refused one included. */
+internal fun FilePhase.spoken(): Boolean = (this as? FilePhase.Failed)?.spoken ?: (send()?.spoken == true)
 
 private fun FilePhase.inFlight(): FileSend? = when (this) {
     is FilePhase.Sending -> send

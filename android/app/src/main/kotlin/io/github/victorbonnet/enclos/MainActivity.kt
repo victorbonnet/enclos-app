@@ -72,6 +72,8 @@ internal sealed interface Route {
     data class AskWhy(val key: String, val agent: String) : Route
     /** A conversation; when opened from the policy request [about], Back returns to that request. */
     data class Chat(val id: String, val about: String? = null) : Route
+    /** Voice mode for the conversation [id], over its screen: Back returns to it, as it was opened ([about]). */
+    data class Voice(val id: String, val about: String? = null) : Route
     /** An agent's page (`host/sandbox/agent`), opened from its sandbox's page when [inSandbox]. */
     data class AgentPage(val address: String, val inSandbox: Boolean = false) : Route
     data class RoutinesPage(val address: String, val fromAgent: Boolean = false, val inSandbox: Boolean = false) : Route
@@ -93,12 +95,16 @@ internal sealed interface Route {
         this is PolicyPage -> SandboxPage(address)
         this is AskWhy -> ApprovalPage(key)
         this is Chat && about != null -> ApprovalPage(about)
+        this is Voice -> Chat(id, about)
         this is RoutinesPage && fromAgent -> AgentPage(address, inSandbox)
         this is ModelPage -> AgentPage(address, inSandbox)
         this is FeaturePage -> AgentPage(address, inSandbox)
         this is AgentPage && inSandbox -> SandboxPage(address.substringBeforeLast('/'))
         else -> Tabs
     }
+
+    /** The conversation it shows, if it shows one. */
+    val conversation: String? get() = (this as? Chat)?.id ?: (this as? Voice)?.id
 
     /** How deep it is: a move to a deeper route goes forward. */
     val depth: Int get() = when {
@@ -115,6 +121,8 @@ internal sealed interface Route {
         is ApprovalPage -> "approval:$key"
         is AskWhy -> "ask-why:${joined(key, agent)}"
         is Chat -> about?.let { "request-chat:${joined(it, id)}" } ?: "chat:$id"
+        // Voice mode does not outlive the app: restored, it is its conversation.
+        is Voice -> Chat(id, about).save()
         is AgentPage -> if (inSandbox) "sandbox-agent:$address" else "agent:$address"
         is RoutinesPage -> (if (inSandbox) "sandbox-agent-routines:" else if (fromAgent) "agent-routines:" else "routines:") + address
         is ModelPage -> (if (inSandbox) "sandbox-agent-model:" else "agent-model:") + address
@@ -317,7 +325,10 @@ internal fun Screens(model: AppModel, ask: Ask) {
         // opened: from a policy request, Back still leads to that request.
         val open = routes.targetState
         val to = if (target is Route.Chat && target.about == null && open is Route.Chat && open.id == target.id) open else target
-        val leaving = (open as? Route.Chat)?.takeIf { it.id != (to as? Route.Chat)?.id }
+        // Voice mode is its conversation's: opening or closing it does not leave the conversation.
+        val leaving = open.conversation?.takeIf { it != to.conversation }
+        // Leaving the voice view, however, ends voice mode.
+        if (open is Route.Voice && to != open) model.voice.stop()
         // Going anywhere drops a notification's conversation still to open:
         // it does not take the person away later, once it syncs.
         model.openedConversation.value = null
@@ -325,7 +336,7 @@ internal fun Screens(model: AppModel, ask: Ask) {
         scope.launch {
             routes.animateTo(to)
             // A conversation's screen left, once it slid away: a draft with nothing sent goes.
-            leaving?.let { model.left(it.id) }
+            leaving?.let { model.left(it) }
         }
         Unit
     }
@@ -341,6 +352,7 @@ internal fun Screens(model: AppModel, ask: Ask) {
             progress.collect { event -> routes.seekTo(event.progress, up) }
             saved = up.save()
             val leaving = routes.currentState
+            if (leaving is Route.Voice) model.voice.stop()
             routes.animateTo(up)
             if (leaving is Route.Chat) model.left(leaving.id)
         } catch (_: CancellationException) {
@@ -368,6 +380,12 @@ internal fun Screens(model: AppModel, ask: Ask) {
     val held = notified != null && model.conversations.any { it.id == notified.id && it.host == notified.host }
     LaunchedEffect(notified, held) {
         if (notified != null && held) go(Route.Chat(notified.id))
+    }
+    // Voice mode opened in the conversation shown: its voice view, over it.
+    val spoken = model.voice.active
+    LaunchedEffect(spoken) {
+        val open = routes.targetState
+        if (spoken != null && open is Route.Chat && open.id == spoken.id) go(Route.Voice(open.id, open.about))
     }
     // A decision reminder tapped: the first screen, where Needs you leads the conversations.
     val reminded = model.openedNeedsYou.value
@@ -431,6 +449,7 @@ internal fun Screens(model: AppModel, ask: Ask) {
                         )
                     }
                     is Route.Chat -> ConversationScreen(model, route.id, back = { go(route.up) })
+                    is Route.Voice -> VoiceScreen(model, route.id, back = { go(route.up) })
                     Route.Settings -> Column(Modifier.fillMaxSize()) {
                         AppBar { IconButton(Glyphs.back, "Back", { go(Route.Tabs) }) }
                         SettingsScreen(model, pair = { go(Route.Pair) }, ask = ask, openHost = { go(Route.HostPage(it, fromSettings = true)) })
