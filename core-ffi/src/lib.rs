@@ -287,26 +287,85 @@ mod tests {
         assert_eq!(sandboxes.len(), 2);
     }
 
+    /// The Kotlin sources of the app, each file's text.
+    fn kotlin_sources() -> Vec<String> {
+        fn walk(dir: &std::path::Path, into: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("a source directory") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    walk(&path, into);
+                } else if path.extension().is_some_and(|e| e == "kt") {
+                    into.push(std::fs::read_to_string(&path).expect("a Kotlin file"));
+                }
+            }
+        }
+        let mut sources = Vec::new();
+        let main = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../android/app/src/main/kotlin"
+        );
+        walk(std::path::Path::new(main), &mut sources);
+        sources
+    }
+
+    /// The wire names in Kotlin's `DEVICE_CAPABILITIES`, read from the app's
+    /// own sources: the list's constants, each resolved to its string.
+    /// It reads one shape: `listOf(` of plain names up to the first `)`,
+    /// each a `const val NAME = "..."`; another shape fails the test.
+    fn announced_capabilities() -> Vec<String> {
+        let sources = kotlin_sources();
+        let list = sources
+            .iter()
+            .find_map(|s| {
+                s.split_once("val DEVICE_CAPABILITIES = listOf(")
+                    .map(|(_, rest)| rest)
+            })
+            .and_then(|rest| rest.split_once(')'))
+            .map(|(names, _)| names)
+            .expect("Kotlin declares DEVICE_CAPABILITIES as one listOf(...)");
+        list.split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                let declared = format!("const val {name} = \"");
+                sources
+                    .iter()
+                    .find_map(|s| s.split_once(&declared).map(|(_, rest)| rest))
+                    .and_then(|rest| rest.split_once('"'))
+                    .map(|(value, _)| value.to_owned())
+                    .unwrap_or_else(|| panic!("{name} is a const val with a string value"))
+            })
+            .collect()
+    }
+
     /// Every capability the app names in its `auth` (Kotlin's
-    /// `DEVICE_CAPABILITIES`) is one the pinned crate knows: a name it does
+    /// `DEVICE_CAPABILITIES`, read from the Kotlin sources, so a name added
+    /// there is checked here) is one the pinned crate knows: a name it does
     /// not know would be ignored by the bridge, and the feature left off.
     #[test]
     fn the_capabilities_the_app_announces_are_known_to_the_pinned_crate() {
         use enclos_protocol::device::{FromDevice, decode_from_device};
         use enclos_protocol::plugin::Capability;
-        let auth = br#"{"v":1,"id":"a-1","type":"auth","device":"d-1","sig":"c2ln","capabilities":["runtime_approval_scopes","task_events","pause","pause.subset"]}"#;
-        let FromDevice::Auth { capabilities, .. } = decode_from_device(auth).unwrap().body else {
+        let names = announced_capabilities();
+        assert!(!names.is_empty(), "the app announces capabilities");
+        let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+        let auth = format!(
+            r#"{{"v":1,"id":"a-1","type":"auth","device":"d-1","sig":"c2ln","capabilities":[{}]}}"#,
+            quoted.join(",")
+        );
+        let FromDevice::Auth { capabilities, .. } =
+            decode_from_device(auth.as_bytes()).unwrap().body
+        else {
             panic!("an auth");
         };
-        assert_eq!(
-            capabilities,
-            [
-                Capability::RuntimeApprovalScopes,
-                Capability::TaskEvents,
-                Capability::Pause,
-                Capability::PauseSubset,
-            ]
-        );
+        assert_eq!(capabilities.len(), names.len());
+        for (name, capability) in names.iter().zip(capabilities) {
+            assert_ne!(
+                capability,
+                Capability::Unknown,
+                "the pinned crate does not know the capability {name}"
+            );
+        }
     }
 
     /// The app reads a task event's `event` by the names in this copy, which
