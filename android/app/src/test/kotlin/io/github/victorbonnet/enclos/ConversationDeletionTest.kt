@@ -19,6 +19,21 @@ class ConversationDeletionTest {
         fun deleted(host: String = "mac", id: String = "c-1") = client.received(host, JSONObject().put("type", "conversation.deleted").put("conversation", id))
     }
 
+    @Test fun an_agent_whose_runtime_cannot_delete_offers_a_stated_disabled_action() {
+        var unsupported = true
+        val sent = mutableListOf<JSONObject>()
+        val client = ConversationDeletion({ true }, { _, m -> sent += m; true }, {}, { _, _ -> }, { false }, { unsupported })
+        val chat = Conversation("mac", "lab/main", "c-1")
+        assertEquals("This agent's runtime cannot delete conversations yet.", client.unavailable(chat))
+        assertEquals("An agent of this group runs on a runtime that cannot delete conversations yet.", client.unavailable(chat.copy(members = listOf("lab/main", "lab/other"))))
+        assertFalse(client.delete(chat))
+        assertTrue(sent.isEmpty())
+        unsupported = false
+        assertNull(client.unavailable(chat))
+        assertTrue(client.delete(chat))
+        assertEquals(1, sent.size)
+    }
+
     @Test fun only_confirmed_deletion_removes_history_and_replayed_records_are_idempotent() {
         val f = Fixture()
         assertTrue(f.client.delete(f.chat))

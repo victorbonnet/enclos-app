@@ -341,7 +341,7 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(if (home.archived) "Home · Archived" else "Home", style = Type.name, color = p.text)
-                                Text("Cron jobs and the agent's notices come here.", style = Type.small, color = p.textMuted)
+                                Text("Routines and the agent's notices come here.", style = Type.small, color = p.textMuted)
                             }
                             Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
                         }
