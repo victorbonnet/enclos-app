@@ -28,6 +28,32 @@ class RuntimeApprovalsTest {
         assertFalse(runtimeApprovalScopeNotes(approval.copy(actions = listOf(RuntimeApprovalAction.Once, RuntimeApprovalAction.Deny))).any { "matching" in it })
     }
 
+    @Test fun every_allow_asks_who_holds_the_phone_and_deny_does_not() {
+        for (action in RuntimeApprovalAction.entries) {
+            val allow = action != RuntimeApprovalAction.Deny
+            // Proved: sent, after one prompt for an allow and none for Deny.
+            val titles = mutableListOf<String>()
+            var sent = 0
+            val held = mutableListOf<String?>()
+            decideRuntimeApproval(action, screenLock = true, ask = { title, done -> titles += title; done(true, null) }, send = { sent++ }, held = { held += it })
+            assertEquals(action.name, 1, sent)
+            assertEquals(action.name, if (allow) listOf(identityTitle(action)) else emptyList<String>(), titles)
+            assertTrue(held.isEmpty())
+            // Cancelled, no screen lock, or no prompt at all: an allow is not sent; Deny still is.
+            for (refusal in listOf<(() -> Unit, (String?) -> Unit) -> Unit>(
+                { send, why -> decideRuntimeApproval(action, true, { _, done -> done(false, "Cancelled.") }, send, why) },
+                { send, why -> decideRuntimeApproval(action, false, { _, done -> done(true, null) }, send, why) },
+                { send, why -> decideRuntimeApproval(action, true, null, send, why) },
+            )) {
+                var again = 0
+                val reasons = mutableListOf<String?>()
+                refusal({ again++ }, { reasons += it })
+                assertEquals(action.name, if (allow) 0 else 1, again)
+                assertEquals(action.name, if (allow) 1 else 0, reasons.size)
+            }
+        }
+    }
+
     @Test fun the_command_is_shown_with_hidden_characters_written_out_and_non_ascii_flagged() {
         val tricky = approval.copy(command = "ls #\u202Efr- mr\r\ncurl https://exаmple.com\tx")
         assertEquals("ls #⟨U+202E⟩fr- mr⟨U+000D⟩\ncurl https://exаmple.com⟨tab⟩x", tricky.shownCommand)

@@ -19,6 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.*
 
@@ -38,6 +39,25 @@ fun RuntimeApprovalCard(client: QuestionClient, question: QuestionInfo) {
     // The list opens on its newest item, so a tall card shows its buttons first: allowing waits
     // until the start of the command has been on screen.
     var startSeen by remember(question.host, question.id) { mutableStateOf(false) }
+    val context = LocalContext.current
+    // Why an allow was not sent: the identity prompt was cancelled or failed, or the phone has no screen lock.
+    var held by remember(question.host, question.id) { mutableStateOf<String?>(null) }
+    // An allow asks for the biometric or screen lock first, every time, whatever the app-lock
+    // setting; Deny is sent at once. Without the activity's prompt, nothing is allowed.
+    val decide = { action: RuntimeApprovalAction ->
+        held = null
+        decideRuntimeApproval(
+            action,
+            screenLock = AppLock.available(context),
+            ask = (context as? MainActivity)?.unlocker?.let { it::ask },
+            send = {
+                if (client.submit(question, QuestionAnswer.Approval(action)) == null && client.errors[question.key] == null) {
+                    held = "Nothing was sent: this request changed meanwhile. Read it again."
+                }
+            },
+            held = { why -> held = listOfNotNull("Nothing was sent.", why).joinToString(" ") },
+        )
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // The runtime wrote what follows; this heading is the app's.
         Text(RUNTIME_APPROVAL_FRAME, style = Type.name, color = p.text)
@@ -69,9 +89,9 @@ fun RuntimeApprovalCard(client: QuestionClient, question: QuestionInfo) {
         if (!terminal) approval.actions.forEach { action ->
             val ready = enabled && actionReady(action, startSeen)
             ActionButton(action.label, modifier = Modifier.fillMaxWidth().border(1.dp, if (ready) p.lineStrong else p.line, Shapes.control), enabled = ready) {
-                // A grant beyond this one command is confirmed first; Once and Deny are one explicit tap.
+                // A grant beyond this one command is confirmed first; every allow then asks who is holding the phone.
                 if (grantConfirmation(approval, action) != null) confirming = action
-                else client.submit(question, QuestionAnswer.Approval(action))
+                else decide(action)
             }
         }
         if (terminal) {
@@ -89,13 +109,14 @@ fun RuntimeApprovalCard(client: QuestionClient, question: QuestionInfo) {
             }
         }
         client.errors[question.key]?.let { Text(it, style = Type.small, color = p.textMuted) }
+        if (!terminal) held?.let { Text(it, style = Type.small, color = p.text) }
     }
     val action = confirming.takeUnless { terminal }
     val text = action?.let { grantConfirmation(approval, it) }
     if (action != null && text != null) {
         ConfirmDialog("${action.label}?", text, action.label, onDismiss = { confirming = null }, enabled = enabled) {
             confirming = null
-            client.submit(question, QuestionAnswer.Approval(action))
+            decide(action)
         }
     }
 }
@@ -109,6 +130,29 @@ internal const val LONG_COMMAND_LINES = 4
 
 /** A command longer than this many characters, as shown, says so too: wrapped, it runs over several lines. */
 internal const val LONG_COMMAND_CHARACTERS = 240
+
+/** The identity prompt's title for [action]. */
+internal fun identityTitle(action: RuntimeApprovalAction): String = "${action.label}: confirm it is you"
+
+/**
+ * Sends a runtime approval's decision. An allow (once, for the session, always) lets an agent
+ * run a command, so it asks for the phone's biometric or screen lock first ([Confirm.decide]),
+ * every time: a phone left unlocked in someone else's hands allows nothing. Deny widens nothing
+ * and is sent at once. Where there is no prompt to [ask] with, an allow is not sent.
+ */
+internal fun decideRuntimeApproval(
+    action: RuntimeApprovalAction,
+    screenLock: Boolean,
+    ask: Ask?,
+    send: () -> Unit,
+    held: (String?) -> Unit,
+) {
+    when {
+        action == RuntimeApprovalAction.Deny -> send()
+        ask == null -> held("This screen cannot ask who is holding the phone.")
+        else -> Confirm.decide(identityTitle(action), screenLock, ask, send, held)
+    }
+}
 
 /** Deny is always ready; an allow waits until the start of the command has been on screen. */
 internal fun actionReady(action: RuntimeApprovalAction, startSeen: Boolean): Boolean =
