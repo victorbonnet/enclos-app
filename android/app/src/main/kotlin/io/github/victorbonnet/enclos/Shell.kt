@@ -264,7 +264,6 @@ private fun can(capability: String): String? = when (capability) {
     "tools" -> "shows the tools it runs"
     "titles" -> "names conversations"
     "commands" -> "lists its commands"
-    "attachments" -> "sends files"
     "activity" -> "says what it is doing"
     "tasks" -> "reports its tasks"
     "task_details" -> "shares its tasks' details"
@@ -314,8 +313,16 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             }
             return@GlassScaffold
         }
-        val activity = model.activityOf(agent.address)
-        val working = model.workingOn(agent).isNotEmpty() || activity != null
+        val live = model.connected(agent.host)
+        val sandboxPause = agentPagePause(
+            model.pause.states[agent.host],
+            model.sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state,
+            agent.sandbox,
+            live,
+        )
+        // A paused sandbox runs nothing: no activity held from before the pause shows as work.
+        val activity = model.activityOf(agent.address)?.takeIf { sandboxPause.showsWork }
+        val working = sandboxPause.showsWork && (model.workingOn(agent).isNotEmpty() || activity != null)
         val conversations = model.conversations.filter { it.host == agent.host && it.agent == agent.name }
         val home = conversations.firstOrNull { it.home }
         val others = conversations.count { !it.home && !it.archived && model.listed(it) }
@@ -337,6 +344,14 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                     }
                 }
             }
+            sandboxPause.notice?.let { notice ->
+                Text(
+                    notice,
+                    style = Type.small,
+                    color = p.textMuted,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             AgentNameControls(model, agent)
             AgentPhotoControls(model, agent)
             Section("Conversations") {
@@ -348,7 +363,7 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(if (home.archived) "Home · Archived" else "Home", style = Type.name, color = p.text)
-                                Text("Cron jobs and the agent's notices come here.", style = Type.small, color = p.textMuted)
+                                Text("Routines and the agent's notices come here.", style = Type.small, color = p.textMuted)
                             }
                             Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
                         }
@@ -411,7 +426,8 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             Section("Runs on") {
                 Info("Runtime", runtimeName(agent.runtime))
                 Info("Sandbox", agent.sandbox)
-                Info("Host", "${agent.host} · ${if (model.connected(agent.host)) "connected" else model.links[agent.host].shown()}")
+                Info("Host", "${agent.host} · ${if (live) "connected" else model.links[agent.host].shown()}")
+                sandboxPause.state?.let { Info("State", it) }
                 // Choosing the model is the host's person's alone.
                 val does = agent.capabilities.filter { it != "model" || agent.offersModel }.mapNotNull(::can)
                 Info("Can", if (does.isEmpty()) "known once its host reaches it" else does.joinToString(", "))
@@ -686,6 +702,7 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
                 Text(sandbox, style = Type.heading, color = p.text)
                 Text("${runtimeShown ?: "No runtime installed"} · $host", style = Type.code, color = p.textFaint)
             }
+            SandboxPauseSection(model, host, sandbox, listed, agents.size)
             if (runtime == null) {
                 Gap(24.dp)
                 RuntimeInstallation(model, host, sandbox)
@@ -737,7 +754,8 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
                 )
             }
             Info("Host", "$host · ${if (live) "connected" else model.links[host].shown()}")
-            listed?.state?.let { Info("State", it) }
+            val runsOnState = sandboxStateWord(model.pause.states[host], listed?.state, sandbox, live)
+            runsOnState?.let { Info("State", it) }
             Text(
                 "Its sessions show on the host: enclos sandbox show $sandbox.",
                 style = Type.small,

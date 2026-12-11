@@ -14,6 +14,8 @@ class ConversationDeletion(
     private val removed: (ConversationKey) -> Unit,
     private val later: (Long, () -> Unit) -> Unit,
     private val isDraft: (Conversation) -> Boolean = { false },
+    /** Whether an agent of the conversation is known not to delete conversations (its runtime lacks `conversation_delete`). */
+    private val cannotDelete: (Conversation) -> Boolean = { false },
 ) {
     val deleted = mutableStateMapOf<ConversationKey, Boolean>()
     val pending = mutableStateMapOf<ConversationKey, String>()
@@ -25,6 +27,7 @@ class ConversationDeletion(
         deleted[ConversationKey(c.host, c.id)] == true -> "This conversation was deleted."
         ConversationKey(c.host, c.id) in pending -> "Deleting conversation…"
         !connected(c.host) -> "Connect to ${c.host} to delete this conversation."
+        cannotDelete(c) -> if (c.group) "An agent of this group runs on a runtime that does not delete conversations. Update it if a newer version does." else "This agent's runtime does not delete conversations. Update it if a newer version does."
         else -> null
     }
 

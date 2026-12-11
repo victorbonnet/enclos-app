@@ -184,6 +184,17 @@ class MainActivity : ComponentActivity() {
     private fun unlock() = unlocker.ask("Unlock Enclos") { ok, why -> model.lock.unlocked(ok, why) }
 
     /**
+     * Another app's window drawn over this one could cover what a button
+     * says and let a tap through to it (tapjacking). From Android 12 no
+     * such window shows while this one does; before, a touch that comes
+     * through one is dropped by the app's content.
+     */
+    private fun shield() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
+        findViewById<android.view.View>(android.R.id.content).filterTouchesWhenObscured = true
+    }
+
+    /**
      * While the lock is on, the window is secure: no screenshot, recording
      * or cast shows the app, nor does the recent apps' picture of it (all
      * versions; the app's dialogs inherit it). From Android 13 the recent
@@ -247,6 +258,7 @@ class MainActivity : ComponentActivity() {
         applyTheme(this, model.theme.value)
         // Before the first frame, so none is drawn unsecured.
         secure(model.lock.on.value)
+        shield()
         // Not again when the activity is recreated: the link was handled.
         if (savedInstanceState == null) open(intent)
         // The launch screen stays until what the phone kept for the first

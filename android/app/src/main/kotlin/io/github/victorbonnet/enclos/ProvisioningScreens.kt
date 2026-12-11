@@ -178,6 +178,9 @@ internal fun ProvisioningStatus(operation: SandboxOperation) {
             if (operation.busy) WorkingWave()
             Text(operation.error ?: operation.message, style = Type.small, color = if (operation.busy) p.accent else p.textMuted)
         }
+        if (!operation.busy && operation.error == null) {
+            operation.note?.let { Text(it, style = Type.small, color = p.textMuted) }
+        }
         operation.login?.let { login ->
             Text("Continue login and setup on the host, then restart the bridge:", style = Type.small, color = p.textMuted)
             SelectionContainer { Text(login, style = Type.code, color = p.text) }

@@ -21,10 +21,37 @@ class RuntimeApprovalsTest {
         val notes = runtimeApprovalScopeNotes(parsed)
         assertTrue(notes.any { "every command matching: overwrite a file; pipe to shell" in it })
         assertTrue(REVOKE_ALWAYS in notes)
-        assertTrue("command_allowlist" in REVOKE_ALWAYS)
+        // The app names no runtime's own settings: the card is the same for every runtime.
+        assertFalse("Hermes" in REVOKE_ALWAYS || "command_allowlist" in REVOKE_ALWAYS)
         val confirmation = alwaysConfirmation(parsed)
         assertTrue("overwrite a file; pipe to shell" in confirmation && REVOKE_ALWAYS in confirmation)
         assertFalse(runtimeApprovalScopeNotes(approval.copy(actions = listOf(RuntimeApprovalAction.Once, RuntimeApprovalAction.Deny))).any { "matching" in it })
+    }
+
+    @Test fun every_allow_asks_who_holds_the_phone_and_deny_does_not() {
+        for (action in RuntimeApprovalAction.entries) {
+            val allow = action != RuntimeApprovalAction.Deny
+            // Proved: sent, after one prompt for an allow and none for Deny.
+            val titles = mutableListOf<String>()
+            var sent = 0
+            val held = mutableListOf<String?>()
+            decideRuntimeApproval(action, screenLock = true, ask = { title, done -> titles += title; done(true, null) }, send = { sent++ }, held = { held += it })
+            assertEquals(action.name, 1, sent)
+            assertEquals(action.name, if (allow) listOf(identityTitle(action)) else emptyList<String>(), titles)
+            assertTrue(held.isEmpty())
+            // Cancelled, no screen lock, or no prompt at all: an allow is not sent; Deny still is.
+            for (refusal in listOf<(() -> Unit, (String?) -> Unit) -> Unit>(
+                { send, why -> decideRuntimeApproval(action, true, { _, done -> done(false, "Cancelled.") }, send, why) },
+                { send, why -> decideRuntimeApproval(action, false, { _, done -> done(true, null) }, send, why) },
+                { send, why -> decideRuntimeApproval(action, true, null, send, why) },
+            )) {
+                var again = 0
+                val reasons = mutableListOf<String?>()
+                refusal({ again++ }, { reasons += it })
+                assertEquals(action.name, if (allow) 0 else 1, again)
+                assertEquals(action.name, if (allow) 1 else 0, reasons.size)
+            }
+        }
     }
 
     @Test fun the_command_is_shown_with_hidden_characters_written_out_and_non_ascii_flagged() {
@@ -179,7 +206,7 @@ class RuntimeApprovalsTest {
         val fields = authFields("device-1", "c2ln").toMap()
         assertEquals("device-1", fields["device"])
         assertEquals("c2ln", fields["sig"])
-        assertEquals(listOf("runtime_approval_scopes", "task_events", "held_task_decisions"), fields["capabilities"])
+        assertEquals(listOf("runtime_approval_scopes", "task_events", "held_task_decisions", "pause", "pause.subset"), fields["capabilities"])
     }
 
     @Test fun a_native_scope_description_is_shown_with_its_hidden_characters_written_out() {

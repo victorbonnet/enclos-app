@@ -39,8 +39,9 @@ fun message(type: String, vararg fields: Pair<String, Any?>): JSONObject {
  * only. [HELD_TASK_DECISIONS] opts this phone into quiet held decisions (enclos ADR 0080): its
  * host then sends it the generic `held_decision_reminder` preview ([Push.preview]) in place of an
  * immediate alert for a snapshot source's held decision. An older bridge ignores the name.
+ * [PAUSE_CAPABILITY] and [PAUSE_SUBSET_CAPABILITY] let it pause and resume one sandbox.
  */
-internal val DEVICE_CAPABILITIES = listOf(NATIVE_APPROVAL_SCOPES, TASK_EVENTS, HELD_TASK_DECISIONS)
+internal val DEVICE_CAPABILITIES = listOf(NATIVE_APPROVAL_SCOPES, TASK_EVENTS, HELD_TASK_DECISIONS, PAUSE_CAPABILITY, PAUSE_SUBSET_CAPABILITY)
 
 /** The fields of the device's `auth`: its id, its signature of the handshake, and [DEVICE_CAPABILITIES]. */
 internal fun authFields(device: String, signature: String): Array<Pair<String, Any?>> =
@@ -86,6 +87,12 @@ class BridgeConnection(
             Request.Builder().url(url.replaceFirst("https://", "wss://") + "/").build()
         } catch (e: IllegalArgumentException) {
             end("not an address to connect to: $url")
+            return
+        }
+        // An address in digits is connected to as written, with no lookup
+        // for [TailnetDns] to check.
+        if (isLiteral(request.url.host) && !literalOnTailnet(request.url.host)) {
+            end(OFF_TAILNET)
             return
         }
         socket = client.newWebSocket(request, object : WebSocketListener() {
@@ -201,7 +208,15 @@ class BridgeConnection(
     }
 
     companion object {
-        private val client = OkHttpClient.Builder()
+        // To the tailnet only, and straight to it: a proxy would resolve
+        // the bridge's name itself, past [TailnetDns], and redirects are
+        // disabled so a 3xx upgrade response fails the handshake instead of
+        // following another target.
+        internal val client = OkHttpClient.Builder()
+            .dns(TailnetDns())
+            .proxy(java.net.Proxy.NO_PROXY)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .pingInterval(30, TimeUnit.SECONDS)
             .build()
 

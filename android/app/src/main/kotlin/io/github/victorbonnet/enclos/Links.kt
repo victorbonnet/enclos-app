@@ -75,6 +75,22 @@ data class LinkDestination(val host: String, val address: String)
 fun taskBoardDestination(text: String): LinkDestination? =
     WebLinks.destination(text.trim())?.takeIf { it.address.startsWith("https://") }
 
+/** A `mailto:` link in an agent's text: it leaves for the mail app only once the person saw all of it. */
+object MailLinks {
+    /** The longest address the confirmation shows whole; a longer one is not opened. */
+    const val MOST_SHOWN = 2_000
+
+    fun accepts(url: String): Boolean = url.startsWith("mailto:", ignoreCase = true)
+
+    /**
+     * [url] as the confirmation shows it: all of it, recipients, subject and
+     * body included, with hidden characters written out. None for a link
+     * that is not `mailto:` or is too long to show whole.
+     */
+    fun shown(url: String): String? =
+        if (accepts(url)) Visible.revealed(url).takeIf { it.length <= MOST_SHOWN } else null
+}
+
 /** What a tap on a message's web link does: open it, ask first, or refuse it. */
 sealed interface MessageLink {
     data class Open(val address: String) : MessageLink

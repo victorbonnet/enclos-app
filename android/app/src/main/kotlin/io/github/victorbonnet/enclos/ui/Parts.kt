@@ -404,7 +404,7 @@ fun statusText(source: String, text: String): String {
  * A message: the person's on `button-bg` at the right, the agent's on
  * `surface` with a hairline at the left; 16dp corners but the speaker's
  * bottom one, which stays square, the logo's corner. A message the agent
- * sent on its own (a cron job's, say) carries [header] above its text.
+ * sent on its own (a routine's, say) carries [header] above its text.
  * Long messages use at most 90% of the chat width, capped at 640dp;
  * short messages keep their natural width.
  */

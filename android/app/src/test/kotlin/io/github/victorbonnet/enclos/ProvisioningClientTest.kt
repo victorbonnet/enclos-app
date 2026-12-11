@@ -21,8 +21,10 @@ class ProvisioningClientTest {
         }
     }
 
-    private fun result(operation: SandboxOperation, type: String = "runtime.installed", sandbox: String = "home", runtime: String = "hermes") =
-        JSONObject().put("type", type).put("of", operation.request).put("sandbox", sandbox).put("runtime", runtime).put("login", "enclos connect home -- hermes setup")
+    private fun result(operation: SandboxOperation, type: String = "runtime.installed", sandbox: String = "home", runtime: String = "hermes", note: String? = null) =
+        JSONObject().put("type", type).put("of", operation.request).put("sandbox", sandbox).put("runtime", runtime)
+            .put("login", "enclos connect home -- hermes setup")
+            .apply { if (note != null) put("note", note) }
 
     @Test fun mismatched_terminal_replies_fail_instead_of_leaving_progress_busy() {
         for (reply in listOf<(SandboxOperation) -> JSONObject>(
@@ -187,6 +189,70 @@ class ProvisioningClientTest {
         assertEquals("Hermes", runtimeName("hermes"))
         assertEquals("OpenClaw", runtimeName("openclaw"))
         assertEquals("Codex", runtimeName("codex"))
+    }
+
+    @Test fun install_completion_carries_optional_host_note_without_changing_success() {
+        val f = Fixture(); f.ready(); val operation = f.install()
+        val note = "Settings created on first install no longer hold their default."
+        assertTrue(f.client.received("mac", result(operation, note = note)))
+        val completed = f.client.provisioning.getValue("mac/home")
+        assertTrue(completed.done)
+        assertFalse(completed.busy)
+        assertNull(completed.error)
+        assertEquals("Hermes installed.", completed.message)
+        assertEquals(note, completed.note)
+        assertEquals("enclos connect home -- hermes setup", completed.login)
+        assertEquals("hermes", f.client.sandboxesOf("mac").single().runtime)
+        assertEquals(listOf("sandboxes", "runtimes", "agents"), f.sent.takeLast(3).map { it.second.getString("type") })
+    }
+
+    @Test fun absent_blank_or_null_install_note_leaves_note_null() {
+        for (reply in listOf<(SandboxOperation) -> JSONObject>(
+            { result(it) },
+            { result(it, note = "") },
+            { result(it, note = "   ") },
+            { result(it).put("note", JSONObject.NULL) },
+        )) {
+            val f = Fixture(); f.ready(); val operation = f.install()
+            assertTrue(f.client.received("mac", reply(operation)))
+            val completed = f.client.provisioning.getValue("mac/home")
+            assertTrue(completed.done)
+            assertNull(completed.note)
+        }
+    }
+
+    @Test fun mismatched_install_reply_with_note_still_fails_without_showing_note() {
+        val note = "Settings created on first install could not be read."
+        for (reply in listOf<(SandboxOperation) -> JSONObject>(
+            { result(it, runtime = "other", note = note) },
+            { result(it, sandbox = "different", note = note) },
+        )) {
+            val f = Fixture(); f.ready(); val operation = f.install()
+            assertTrue(f.client.received("mac", reply(operation)))
+            val failed = f.client.provisioning.getValue("mac/home")
+            assertFalse(failed.busy)
+            assertFalse(failed.done)
+            assertNotNull(failed.error)
+            assertNull(failed.note)
+            assertNull(f.client.sandboxesOf("mac").single().runtime)
+        }
+    }
+
+    @Test fun sandbox_created_ignores_a_stray_note() {
+        val f = Fixture(); f.ready()
+        assertTrue(f.client.createSandbox("mac", "new-home", "minimal"))
+        val command = f.sent.last().second
+        val reply = JSONObject()
+            .put("type", "sandbox.created")
+            .put("of", command.getString("id"))
+            .put("sandbox", "new-home")
+            .put("note", "Stray note")
+        assertTrue(f.client.received("mac", reply))
+        val completed = f.client.provisioning.getValue("mac")
+        assertTrue(completed.done)
+        assertFalse(completed.busy)
+        assertNull(completed.error)
+        assertNull(completed.note)
     }
 
 }
