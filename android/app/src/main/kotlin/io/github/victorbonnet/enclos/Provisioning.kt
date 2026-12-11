@@ -48,13 +48,15 @@ data class SandboxOperation(
     val done: Boolean = false,
     /** The host's remaining setup command, if its runtime needs an interactive login. */
     val login: String? = null,
+    /** The host's optional note on a completed runtime install, absent otherwise. */
+    val note: String? = null,
 ) {
     fun progress(of: String, operation: String, sandbox: String, message: String): SandboxOperation =
         if (busy && request == of && this.operation == operation && this.sandbox == sandbox) copy(message = message) else this
 
-    fun completed(of: String, operation: String, sandbox: String, message: String, login: String? = null): SandboxOperation =
+    fun completed(of: String, operation: String, sandbox: String, message: String, login: String? = null, note: String? = null): SandboxOperation =
         if (busy && request == of && this.operation == operation && this.sandbox == sandbox) {
-            copy(busy = false, message = message, done = true, login = login)
+            copy(busy = false, message = message, done = true, login = login, note = note)
         } else this
 
     fun failed(of: String, why: String): SandboxOperation =
