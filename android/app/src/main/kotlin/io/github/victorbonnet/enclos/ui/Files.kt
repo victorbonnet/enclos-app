@@ -117,7 +117,7 @@ fun Files(host: String, attachments: List<Attachment>, states: Map<AttachmentKey
                     stateOf = { states[AttachmentKey(host, a.id)] },
                 ) { opened = Opened(a, it, asImage = true) }
             } else {
-                OtherFile(a, state, itself, { fetch(a) }, { opened = Opened(a, it, asImage = false) }, stateOf = { states[a.id] })
+                OtherFile(a, state, itself, { fetch(a) }, { opened = Opened(a, it, asImage = false) }, stateOf = { states[AttachmentKey(host, a.id)] })
             }
         }
     }
