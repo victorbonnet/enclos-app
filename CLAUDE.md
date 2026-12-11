@@ -10,6 +10,15 @@ The enclos mobile app: Android first, then iOS. It talks to the agents of every 
 - Keep three kinds of statement apart: decided (the spec's text, an accepted ADR), proposed (an ADR with `status: proposed`), and to verify (the spec's "To verify" list). When a test or a run on a phone settles an item, move it out of that list.
 - enclos's side (the bridge, the protocol, the runtimes' plugins) is in enclos's `docs/design.md` and ADRs; link to them rather than restating them.
 
+## Generic or runtime-specific
+
+enclos runs more than one runtime (Hermes, OpenClaw). The same rule as enclos's `CLAUDE.md` holds here.
+
+- The app speaks enclos's generic concepts (a held task, a question, a runtime approval, a routine) and never a runtime's own feature names. How Hermes or OpenClaw provides one is enclos's side: link to it.
+- Check support where it is announced: an agent's capabilities in the agent list, or the bridge's `authenticated.capabilities`. Never branch on a runtime's name. Where a feature is missing, hide the control or show a stated fallback, and the spec says which.
+- A spec section or ADR that touches runtimes has a "Runtimes" part: the generic concept, what each supported runtime's agents have ("not supported, because …" and "to verify" are valid answers), and what a person sees where it is missing.
+- The app shows the stages and labels a runtime or agent reports and defines none of its own.
+
 ## Layout
 
 - `core-ffi/`: the Rust core, exported to Kotlin (and later Swift) through UniFFI. It wraps `enclos-protocol` from the enclos repository, pinned to a commit (a git dependency, allowed for that repository alone in `deny.toml`) until the crate is on crates.io; it holds no logic of its own beyond that glue.

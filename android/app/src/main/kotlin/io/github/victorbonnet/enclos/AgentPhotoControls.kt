@@ -50,7 +50,7 @@ fun AgentPhotoControls(model: AppModel, agent: Agent) {
         val hint = when {
             !model.connected(agent.host) -> "Connect to the host to update this photo."
             !agent.supportsAvatars -> "Update the host to enable shared agent photos."
-            !agent.canEditAvatar -> "Only the host owner can change this shared photo."
+            !agent.canEditAvatar -> "Only the host's person can change this shared photo."
             else -> null
         }
         hint?.let { Text(it, style = Type.small, color = palette.textFaint) }

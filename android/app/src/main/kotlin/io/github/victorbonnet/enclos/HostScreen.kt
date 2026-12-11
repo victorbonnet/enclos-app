@@ -170,7 +170,7 @@ fun HostScreen(model: AppModel, name: String, back: () -> Unit, openSandbox: (St
                     Text("State-changing commands on this host, newest first.", style = Type.small, color = p.textMuted)
                     when {
                         !live -> Text(if (audit.loaded) "Saved in memory. Reconnect to refresh." else "Connect to this host to see its audit.", style = Type.small, color = p.textMuted)
-                        !available -> Text("Audit viewing is unavailable. Update the host and connect as its owner.", style = Type.small, color = p.textMuted)
+                        !available -> Text("Audit viewing is unavailable. Update the host and connect as the host's person.", style = Type.small, color = p.textMuted)
                     }
                     audit.error?.let { Text(it, style = Type.small, color = p.textMuted) }
                     if (audit.loaded && audit.entries.isEmpty()) Text("No audit entries yet.", style = Type.small, color = p.textMuted)
