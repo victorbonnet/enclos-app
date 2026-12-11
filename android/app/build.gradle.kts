@@ -104,6 +104,15 @@ android {
     }
 }
 
+// Every configuration resolves to the versions written in gradle.lockfile,
+// direct and transitive: a build never picks up a version nobody reviewed.
+// After changing a dependency, write the file again:
+//   ./gradlew :app:dependencies --write-locks
+// Dependabot updates it with its own pull requests.
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

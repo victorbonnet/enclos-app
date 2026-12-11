@@ -34,6 +34,8 @@ It builds the Rust core for `arm64-v8a` and `x86_64`, generates its Kotlin bindi
 
 `just screenshots` draws the app's screens to PNGs on the JVM, with no phone or emulator, for design ([how](docs/design-screens.md)); it needs the same tools and writes to `android/app/build/screenshots/`.
 
+The Android dependencies are locked: `android/app/gradle.lockfile` names the version of every dependency, direct and transitive, and a build that would resolve another fails. After changing one, write the file again with `./gradlew :app:dependencies --write-locks` (from `android/`); Dependabot does it in its own pull requests. The artifacts' checksums are not verified.
+
 Debug builds are signed with the project's one debug key, so any build installs over any other ([ADR 0004](docs/adr/0004-one-debug-signing-key-kept-out-of-git.md)). The key is not in git: put the keystore at `~/.android/enclos-debug.keystore` (or point `ENCLOS_DEBUG_KEYSTORE` at it); CI reads it from the `ENCLOS_DEBUG_KEYSTORE_B64` secret. A new machine gets it copied from one that has it, over a private channel (never the repository, an issue or a chat); `*.keystore` and `*.jks` are ignored by git. Without it, a build is signed with the machine's own debug key and installs only after uninstalling the app, which forgets its pairings.
 
 Push notifications need Firebase's settings for the project the hosts send with ([ADR 0010](docs/adr/0010-firebase-settings-come-from-outside-git-and-push-is-off-without-them.md)), in `~/.android/enclos-firebase.properties` (or a file `ENCLOS_FIREBASE_PROPERTIES` names); CI reads it from the `ENCLOS_FIREBASE_PROPERTIES_B64` secret. Take the values from the Firebase console, Project settings, the Android app `io.github.victorbonnet.enclos`:
