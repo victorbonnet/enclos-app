@@ -38,6 +38,41 @@ class AttachmentsTest {
     }
 
     @Test
+    fun a_file_never_grows_past_the_size_its_message_gave() {
+        // The part says another size than the message did.
+        assertEquals(Part.Oversize, part(0, 0, 45_000, size = 5_000_000_000, declared = 100_000))
+        assertEquals(Part.Oversize, part(0, 0, 10, size = 50, declared = 100))
+        // The part goes past the end.
+        assertEquals(Part.Oversize, part(90_000, 90_000, 45_000, size = 100_000, declared = 100_000))
+        // An earlier part again is still only stale.
+        assertEquals(Part.Stale, part(90_000, 45_000, 45_000, size = 5_000_000_000, declared = 100_000))
+        assertEquals(Part.Write(100_000, complete = true), part(90_000, 90_000, 10_000, size = 100_000, declared = 100_000))
+        assertTrue(Attachments.fetchable(0))
+        assertTrue(Attachments.fetchable(Attachments.MOST_SIZE))
+        assertFalse(Attachments.fetchable(Attachments.MOST_SIZE + 1))
+        assertFalse(Attachments.fetchable(-1))
+    }
+
+    @Test
+    fun two_hosts_files_with_one_id_are_two_files() {
+        val states = mutableMapOf<AttachmentKey, FileState>()
+        states[AttachmentKey("mac", "a1")] = FileState.Failed("not connected")
+        states[AttachmentKey("pi", "a1")] = FileState.Loading(0, 10)
+        assertEquals(2, states.size)
+        assertEquals(FileState.Loading(0, 10), states[AttachmentKey("pi", "a1")])
+    }
+
+    @Test
+    fun a_mail_link_is_shown_whole_or_not_opened() {
+        assertEquals("mailto:a@example.com?subject=Hi&body=x", MailLinks.shown("mailto:a@example.com?subject=Hi&body=x"))
+        assertEquals("MAILTO:a@example.com", MailLinks.shown("MAILTO:a@example.com"))
+        assertTrue("⟨U+202E⟩" in MailLinks.shown("mailto:a@example.com?subject=\u202Ex")!!)
+        assertEquals(null, MailLinks.shown("mailto:a@example.com?body=" + "x".repeat(MailLinks.MOST_SHOWN)))
+        assertEquals(null, MailLinks.shown("tel:123"))
+        assertFalse(MailLinks.accepts("https://example.com"))
+    }
+
+    @Test
     fun parts_are_written_in_order_until_the_size() {
         assertEquals(Part.Write(45_000, complete = false), part(0, 0, 45_000, 100_000))
         assertEquals(Part.Write(90_000, complete = false), part(45_000, 45_000, 45_000, 100_000))

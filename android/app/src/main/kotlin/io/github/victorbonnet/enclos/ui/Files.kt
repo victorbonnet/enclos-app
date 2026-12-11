@@ -67,6 +67,7 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import io.github.victorbonnet.enclos.Attachment
 import io.github.victorbonnet.enclos.Attachments
+import io.github.victorbonnet.enclos.AttachmentKey
 import io.github.victorbonnet.enclos.FileState
 import io.github.victorbonnet.enclos.Images
 import io.github.victorbonnet.enclos.shareAttachment
@@ -86,7 +87,7 @@ private data class Opened(val attachment: Attachment, val file: File, val asImag
  * says it waits: a large file on a metered network.
  */
 @Composable
-fun Files(attachments: List<Attachment>, states: Map<String, FileState>, fetch: (Attachment) -> Unit) {
+fun Files(host: String, attachments: List<Attachment>, states: Map<AttachmentKey, FileState>, fetch: (Attachment) -> Unit) {
     var opened by remember { mutableStateOf<Opened?>(null) }
     val metered = rememberMetered()
     opened?.let { (a, file, asImage) ->
@@ -98,7 +99,7 @@ fun Files(attachments: List<Attachment>, states: Map<String, FileState>, fetch: 
     }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         attachments.forEach { a ->
-            val state = states[a.id]
+            val state = states[AttachmentKey(host, a.id)]
             // Fetched when first shown, and again when the system cleared
             // the cache since it was here: each time the message is shown.
             // A large one waits for a tap on a metered network, so an agent
@@ -113,7 +114,7 @@ fun Files(attachments: List<Attachment>, states: Map<String, FileState>, fetch: 
                 ImageFile(
                     a, state, itself, { fetch(a) },
                     openFile = { opened = Opened(a, it, asImage = false) },
-                    stateOf = { states[a.id] },
+                    stateOf = { states[AttachmentKey(host, a.id)] },
                 ) { opened = Opened(a, it, asImage = true) }
             } else {
                 OtherFile(a, state, itself, { fetch(a) }, { opened = Opened(a, it, asImage = false) }, stateOf = { states[a.id] })

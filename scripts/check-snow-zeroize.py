@@ -1,5 +1,14 @@
 #!/usr/bin/env python3
-"""Verify the cipher package and features in the default Android core build."""
+"""Verify the cipher package and features in the default Android core build.
+
+What this shows: the one chacha20poly1305 the Android builds use has its
+`zeroize` feature, so the cipher wipes its own key material when dropped.
+
+What it does not show: that the device's keys are wiped. The static Noise
+private key leaves Rust as plain bytes (`generate_noise_keypair` in
+core-ffi copies it out of its zeroizing wrapper for the binding), and the
+copies the binding and Kotlin then hold are not wiped by anything here.
+"""
 
 import json
 from pathlib import Path

@@ -62,6 +62,9 @@ pub struct NoiseKeyPair {
 #[uniffi::export]
 pub fn generate_noise_keypair() -> Result<NoiseKeyPair, CoreError> {
     let keys = noise::generate_keypair().map_err(refused)?;
+    // The private key leaves its zeroizing wrapper here: the binding takes
+    // plain bytes. This copy, the binding's buffer and the app's array are
+    // not wiped; scripts/check-snow-zeroize.py does not claim they are.
     Ok(NoiseKeyPair {
         private_key: keys.private.to_vec(),
         public_key: keys.public,
