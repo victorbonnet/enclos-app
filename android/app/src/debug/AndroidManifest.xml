@@ -1,7 +1,24 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <application>
         <activity android:name=".AgentListProbeActivity" android:exported="false" />
         <activity android:name=".NeedsYouProbeActivity" android:exported="false" />
         <activity android:name=".HeldTaskProbeActivity" android:exported="false" />
+
+        <!-- The debug build is the one on phones, and two libraries it
+             adds each declare an activity any other app may start, outside
+             the app lock and its secure window.
+             Compose tooling's PreviewActivity draws the composable an
+             intent names: removed. The preview pane of Android Studio does
+             not use it; "Run preview" on a device does, and no longer works.
+             The test manifest's ComponentActivity is what Compose tests
+             start, from the app's own process: kept, for the app alone. -->
+        <activity
+            android:name="androidx.compose.ui.tooling.PreviewActivity"
+            tools:node="remove" />
+        <activity
+            android:name="androidx.activity.ComponentActivity"
+            android:exported="false"
+            tools:replace="android:exported" />
     </application>
 </manifest>
