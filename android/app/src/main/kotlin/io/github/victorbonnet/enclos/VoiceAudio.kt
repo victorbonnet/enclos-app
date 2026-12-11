@@ -65,7 +65,10 @@ internal class VoiceAudio(context: Context) {
         if (manager == null || manager.requestAudioFocus(request) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return finish(false)
         focus = request
         try {
-            player = MediaPlayer().apply {
+            // Held before anything that may throw, so that [stop] releases it then too.
+            val made = MediaPlayer()
+            player = made
+            made.apply {
                 setAudioAttributes(speech)
                 setDataSource(file.path)
                 setOnPreparedListener {

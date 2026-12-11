@@ -192,11 +192,11 @@ class VoiceModeTest {
             mode.turnRecorded(byteArrayOf(1))
             val stored = turn()
             mode.message(stored)
-            assertEquals(said, listOf(VoiceAction.StopPlaying, VoiceAction.End), mode.heard(stored.seq, said))
+            assertEquals(said, listOf(VoiceAction.StopPlaying, VoiceAction.End()), mode.heard(stored.seq, said))
         }
         val mode = caughtUp()
         mode.turnRecorded(byteArrayOf(1))
-        assertEquals("heard with the message itself, at a sync", listOf(VoiceAction.StopPlaying, VoiceAction.End), mode.message(turn("stop")))
+        assertEquals("heard with the message itself, at a sync", listOf(VoiceAction.StopPlaying, VoiceAction.End()), mode.message(turn("stop")))
         for (said in listOf("stop the build", "don't stop", "stopped", "")) assertFalse(said, asksToStop(said, listOf("stop")))
         assertTrue("another language's word, when the app has one", asksToStop("Arrête.", listOf("stop", "arrête")))
     }
@@ -221,6 +221,102 @@ class VoiceModeTest {
         assertEquals(listOf(cue(VoiceCue.Error)), mode.disconnected())
         assertEquals(VoicePhase.Listening, mode.state.phase)
         assertEquals("The connection to the host ended.", mode.state.problem)
+    }
+
+    @Test fun a_microphone_that_fails_ends_voice_mode_saying_why() {
+        val mode = mode().apply { opened(); message(spokenReply()) }
+        val why = "Voice mode ended: the microphone could not be used."
+        assertEquals(listOf(VoiceAction.StopPlaying, cue(VoiceCue.Error), VoiceAction.End(why)), mode.failed(why))
+        assertEquals(why, mode.state.problem)
+    }
+
+    @Test fun a_reply_that_comes_while_another_plays_plays_after_it() {
+        val mode = mode().apply { opened() }
+        val second = Attachment("a3", "audio/mpeg", "more.mp3", 30_000)
+        val third = Attachment("a4", "audio/mpeg", "last.mp3", 10_000)
+        assertEquals(listOf(VoiceAction.Play(audio)), mode.message(spokenReply("First.")))
+        assertTrue("the one playing is not cut", mode.message(spokenReply("Second.").copy(attachments = listOf(second))).isEmpty())
+        assertTrue(mode.message(spokenReply("Third.").copy(attachments = listOf(third))).isEmpty())
+        assertEquals("the words of what plays", VoicePhase.Speaking to "First.", mode.state.phase to mode.state.reply)
+        assertEquals(listOf(VoiceAction.Play(second)), mode.playbackEnded())
+        assertEquals(VoicePhase.Speaking to "Second.", mode.state.phase to mode.state.reply)
+        // One that cannot be played is said, and the next still plays.
+        assertEquals(listOf(cue(VoiceCue.Error), VoiceAction.Play(third)), mode.playbackEnded(failed = true))
+        assertEquals(VoicePhase.Speaking to "Third.", mode.state.phase to mode.state.reply)
+        assertTrue(mode.playbackEnded().isEmpty())
+        assertEquals(VoicePhase.Listening, mode.state.phase)
+    }
+
+    @Test fun interrupting_a_reply_drops_those_that_waited_behind_it() {
+        val second = Attachment("a3", "audio/mpeg", "more.mp3", 30_000)
+        fun speaking() = mode().apply {
+            opened()
+            message(spokenReply("First."))
+            message(spokenReply("Second.").copy(attachments = listOf(second)))
+        }
+        val spoken = speaking()
+        assertEquals(listOf(VoiceAction.StopPlaying), spoken.speechStarted())
+        assertTrue("what stopped starts nothing", spoken.playbackEnded().isEmpty())
+        assertEquals(VoicePhase.Hearing, spoken.state.phase)
+        val tapped = speaking()
+        assertEquals(listOf(VoiceAction.StopPlaying), tapped.tapped())
+        assertTrue(tapped.playbackEnded().isEmpty())
+        assertEquals(VoicePhase.Listening, tapped.state.phase)
+        val called = speaking()
+        assertEquals(listOf(VoiceAction.StopPlaying), called.paused(true))
+        assertTrue(called.playbackEnded().isEmpty())
+        assertTrue(called.paused(false).isEmpty())
+        assertEquals(VoicePhase.Listening, called.state.phase)
+    }
+
+    @Test fun a_waiting_reply_without_words_takes_them_and_shows_them_when_it_plays() {
+        val mode = mode().apply { opened() }
+        val second = Attachment("a3", "audio/mpeg", "more.mp3", 30_000)
+        mode.message(spokenReply("First."))
+        assertTrue(mode.message(spokenReply("").copy(attachments = listOf(second))).isEmpty())
+        assertTrue("its words: no cue", mode.message(textReply("Second.")).isEmpty())
+        assertEquals("not shown over the reply that plays", "First.", mode.state.reply)
+        assertEquals(listOf(VoiceAction.Play(second)), mode.playbackEnded())
+        assertEquals("Second.", mode.state.reply)
+    }
+
+    @Test fun a_turn_with_no_room_to_wait_is_said_and_is_not_waited_for() {
+        val mode = caughtUp()
+        mode.speechStarted()
+        assertEquals(listOf(cue(VoiceCue.Error)), mode.turnRecorded(byteArrayOf(1), room = false))
+        assertEquals(VoicePhase.Listening to VoiceMode.TOO_MANY_TURNS, mode.state.phase to mode.state.problem)
+        // Nothing was sent: no reply is waited for, and no working cue marks one.
+        assertTrue(mode.stillWorking(working = true).isEmpty())
+        mode.turnRecorded(byteArrayOf(2))
+        mode.speechStarted()
+        mode.turnRecorded(byteArrayOf(3), room = false)
+        assertEquals("the turn before still waits for its reply", VoicePhase.Working, mode.state.phase)
+        mode.message(spokenReply())
+        mode.playbackEnded()
+        assertEquals(VoicePhase.Listening, mode.state.phase)
+    }
+
+    @Test fun no_working_cue_sounds_over_a_call() {
+        val mode = caughtUp()
+        mode.turnRecorded(byteArrayOf(1))
+        mode.paused(true)
+        assertEquals(VoicePhase.Working, mode.state.phase)
+        assertTrue(mode.stillWorking(working = true).isEmpty())
+        mode.paused(false)
+        assertEquals(listOf(cue(VoiceCue.Working)), mode.stillWorking(working = true))
+    }
+
+    @Test fun a_spoken_message_of_another_device_is_not_this_conversations_turn() {
+        val mode = caughtUp()
+        mode.turnRecorded(byteArrayOf(1))
+        val theirs = turn("stop")
+        assertTrue("it ends nothing here", mode.message(theirs, own = false).isEmpty())
+        assertTrue(mode.heard(theirs.seq, "stop").isEmpty())
+        assertNull(mode.state.heard)
+        val mine = turn()
+        mode.message(mine, own = true)
+        mode.heard(mine.seq, "What is the weather?")
+        assertEquals("What is the weather?", mode.state.heard)
     }
 
     @Test fun a_spoken_message_shows_what_was_heard_and_never_its_audio_as_a_file() {

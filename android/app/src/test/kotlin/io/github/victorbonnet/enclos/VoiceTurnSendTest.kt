@@ -5,6 +5,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -178,6 +179,85 @@ class VoiceTurnSendTest {
             model.receive(c.host, JSONObject(heard.toString()).put("seq", 45).put("text", "not heard"))
             model.receive(c.host, JSONObject(heard.toString()).put("seq", 99))
             assertEquals(listOf("What is the weather in Paris?", null), model.lines.getValue(c.id).map { it.heard })
+        }
+    }
+
+    @Test fun what_was_heard_said_again_changes_nothing_and_a_message_sent_again_brings_it() {
+        withAgent(listOf("voice")) { model, c, _ ->
+            val stored = fixture("to_device_message_spoken").put("conversation", c.id).put("agent", c.agent)
+            model.receive(c.host, JSONObject(stored.toString()).apply { remove("heard") })
+            assertNull(model.lines.getValue(c.id).single().heard)
+            // The `message.heard` was missed (the phone was away): the message comes again at a sync, with it.
+            model.receive(c.host, stored)
+            assertEquals("What is the weather in Paris?", model.lines.getValue(c.id).single().heard)
+            // The same words again, either way: nothing is written or told twice.
+            val kept = model.lines.getValue(c.id)
+            model.receive(c.host, fixture("to_device_message_heard").put("conversation", c.id))
+            model.receive(c.host, stored)
+            assertSame(kept, model.lines.getValue(c.id))
+        }
+    }
+
+    @Test fun a_turn_said_in_voice_mode_is_known_by_its_stored_message_and_another_devices_is_not() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val phone = FakeVoicePhone()
+            model.voice.phone = phone
+            assertNull(model.voice.start(c))
+            phone.say(1_600)
+            settle { model.outgoing.files.phase(FileKey(c.host, c.id)) is FilePhase.AwaitingAck }
+            val id = bridge.ofType("message.begin").single().getString("id")
+            fun echo(seq: Long, size: Int) = fixture("to_device_message_spoken").put("conversation", c.id).put("agent", c.agent)
+                .put("id", "m-$seq").put("seq", seq).apply {
+                    remove("heard")
+                    getJSONArray("attachments").getJSONObject(0).put("size", size).put("id", java.util.UUID.randomUUID().toString())
+                }
+            // Spoken on another device meanwhile: its "stop" ends nothing here.
+            model.receive(c.host, echo(60, 96_044))
+            model.receive(c.host, message("message.heard", "conversation" to c.id, "seq" to 60, "text" to "stop"))
+            assertEquals(ConversationKey(c.host, c.id), model.voice.active)
+            assertNull(model.voice.state.heard)
+            // This phone's clip, as the bridge stored it: its message, then its receipt.
+            model.receive(c.host, echo(61, wav(ShortArray(1_600)).size))
+            model.receive(c.host, message("ack", "of" to id))
+            model.receive(c.host, message("message.heard", "conversation" to c.id, "seq" to 61, "text" to "Stop."))
+            assertNull("the person said so", model.voice.active)
+        }
+    }
+
+    @Test fun voice_mode_ending_off_the_screen_closes_the_connection_it_kept_only_with_push_on() {
+        fun ended(push: Boolean, onScreen: Boolean): Int {
+            var closes = -1
+            withAgent(listOf("voice")) { model, c, bridge ->
+                model.voice.phone = FakeVoicePhone()
+                model.pushOn = { push }
+                assertNull(model.voice.start(c))
+                if (onScreen) model.foreground() else model.background()
+                assertEquals("voice mode's host stays connected", 0, bridge.closes.get())
+                model.voice.stop()
+                closes = bridge.closes.get()
+            }
+            return closes
+        }
+        assertEquals("so that the host pushes to this phone again", 1, ended(push = true, onScreen = false))
+        assertEquals("on screen, it stays", 0, ended(push = true, onScreen = true))
+        assertEquals("without push, it stays while the phone lets it", 0, ended(push = false, onScreen = false))
+    }
+
+    @Test fun an_agent_listed_without_voice_ends_voice_mode_and_its_conversation_says_why_until_left() {
+        withAgent(listOf("voice")) { model, c, _ ->
+            val phone = FakeVoicePhone()
+            model.voice.phone = phone
+            assertNull(model.voice.start(c))
+            fun listed(vararg capabilities: String) = message("agents.list").put("agents", org.json.JSONArray().put(
+                JSONObject().put("agent", "box/agent").put("runtime", "hermes").put("capabilities", org.json.JSONArray(capabilities.toList()))))
+            model.receive(c.host, listed("voice", "typing"))
+            assertEquals(ConversationKey(c.host, c.id), model.voice.active)
+            model.receive(c.host, listed("typing"))
+            assertNull(model.voice.active)
+            assertFalse(phone.listening)
+            assertEquals(VoiceEnded(ConversationKey(c.host, c.id), VoiceSession.AGENT_TAKES_NONE), model.voice.ended)
+            model.left(c.id)
+            assertNull(model.voice.ended)
         }
     }
 

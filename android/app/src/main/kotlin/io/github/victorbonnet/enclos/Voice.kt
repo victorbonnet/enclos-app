@@ -97,8 +97,8 @@ sealed interface VoiceAction {
     data class Play(val audio: Attachment) : VoiceAction
     data object StopPlaying : VoiceAction
     data class Cue(val cue: VoiceCue) : VoiceAction
-    /** Voice mode ends: the person said so. */
-    data object End : VoiceAction
+    /** Voice mode ends: the person said so, or, with [why] in words safe to show, the phone cannot go on. */
+    data class End(val why: String? = null) : VoiceAction
 }
 
 /**
@@ -108,7 +108,9 @@ sealed interface VoiceAction {
  *
  * A turn is the person's clip, sent when they pause; the agent's reply
  * comes as a spoken message whose audio plays, or as text alone when the
- * runtime could not synthesize it. Speaking while a reply plays stops it.
+ * runtime could not synthesize it. Replies play in the order they come, one
+ * after the other. Speaking while a reply plays stops it, and drops those
+ * that waited behind it.
  * A runtime approval or a question is announced and left for the screen:
  * the words of a spoken turn decide nothing (enclos ADR 0085).
  */
@@ -125,6 +127,11 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     /** How many [stillWorking] in a row found the agent not working. */
     private var idle = 0
     private var waitingFor = 0
+    /** Spoken replies that came while another played, in the order they came: each plays after the one before. */
+    private val toPlay = ArrayDeque<Waiting>()
+
+    /** A reply waiting to be played: its audio, and its words once known. */
+    private class Waiting(val audio: Attachment, var text: String?)
 
     /** Voice mode opened: the agent is asked for a catch-up, to answer aloud. */
     fun opened(): List<VoiceAction> {
@@ -134,9 +141,10 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         return listOf(VoiceAction.SendText(catchUp))
     }
 
-    /** The person started to speak: a reply that plays stops. */
+    /** The person started to speak: a reply that plays stops, and those waiting behind it are not played. */
     fun speechStarted(): List<VoiceAction> {
         val playing = state.phase == VoicePhase.Speaking
+        toPlay.clear()
         state = state.copy(phase = VoicePhase.Hearing)
         return if (playing) listOf(VoiceAction.StopPlaying) else emptyList()
     }
@@ -147,8 +155,17 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         return emptyList()
     }
 
-    /** The person paused: their turn goes, whether or not the agent is still working on the one before. */
-    fun turnRecorded(wav: ByteArray): List<VoiceAction> {
+    /**
+     * The person paused: their turn goes, whether or not the agent is still working on the one
+     * before. Without [room] (too many turns already wait to go to the bridge) it is not taken:
+     * said, and for the person to say again.
+     */
+    fun turnRecorded(wav: ByteArray, room: Boolean = true): List<VoiceAction> {
+        if (!room) {
+            state = state.copy(problem = TOO_MANY_TURNS)
+            if (state.phase == VoicePhase.Hearing) rest()
+            return listOf(VoiceAction.Cue(VoiceCue.Error))
+        }
         pending++
         idle = 0
         wordsToCome = false
@@ -164,17 +181,25 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         return listOf(VoiceAction.Cue(VoiceCue.Error))
     }
 
-    /** The phone could not do its part (the microphone would not open): [why], in words safe to show. */
+    /**
+     * Voice mode cannot go on (the microphone would not open or stopped giving sound, the agent
+     * takes no spoken turn any more): [why], in words safe to show. It ends, saying so: a voice
+     * view left listening with no microphone would hear nothing and say nothing of it.
+     */
     fun failed(why: String): List<VoiceAction> {
+        toPlay.clear()
         state = state.copy(problem = why)
-        return listOf(VoiceAction.Cue(VoiceCue.Error))
+        return listOf(VoiceAction.StopPlaying, VoiceAction.Cue(VoiceCue.Error), VoiceAction.End(why))
     }
 
-    /** A message of the conversation came from the bridge. */
-    fun message(line: Line): List<VoiceAction> {
+    /**
+     * A message of the conversation came from the bridge. A person's spoken one is this voice
+     * conversation's turn only when [own]: one spoken on another device is not what was said here.
+     */
+    fun message(line: Line, own: Boolean = true): List<VoiceAction> {
         if (line.from != "agent") {
             // The person's own spoken turn, as the bridge stored it.
-            if (!line.spoken || line.attachments.isEmpty() || line.seq < lastTurn) return emptyList()
+            if (!own || !line.spoken || line.attachments.isEmpty() || line.seq < lastTurn) return emptyList()
             lastTurn = line.seq
             return line.heard?.let { heard(line.seq, it) } ?: emptyList()
         }
@@ -183,6 +208,11 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         if (audio != null) {
             pending = (pending - 1).coerceAtLeast(0)
             wordsToCome = line.text.isBlank()
+            // One plays already: this one plays after it, and shows its words then.
+            if (state.phase == VoicePhase.Speaking) {
+                toPlay.addLast(Waiting(audio, line.text.ifBlank { null }))
+                return emptyList()
+            }
             state = state.copy(reply = line.text.ifBlank { null }, problem = null)
             // The person is speaking: what they interrupt before it starts is shown, not played.
             if (state.phase == VoicePhase.Hearing || state.paused) return emptyList()
@@ -190,11 +220,15 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
             return listOf(VoiceAction.Play(audio))
         }
         if (line.text.isBlank()) return emptyList()
-        state = state.copy(reply = line.text, problem = null)
         if (wordsToCome) {
             wordsToCome = false
+            // The words of a reply that still waits to be played: shown when it plays.
+            val waits = toPlay.lastOrNull()
+            if (waits != null && waits.text == null) waits.text = line.text
+            else state = state.copy(reply = line.text, problem = null)
             return emptyList()
         }
+        state = state.copy(reply = line.text, problem = null)
         if (pending == 0) return emptyList()
         // The reply to a spoken turn, with nothing to play: a cue, and its text on the screen.
         pending--
@@ -206,7 +240,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     fun heard(seq: Long, text: String): List<VoiceAction> {
         if (seq != lastTurn) return emptyList()
         state = state.copy(heard = text)
-        return if (asksToStop(text, stopWords)) listOf(VoiceAction.StopPlaying, VoiceAction.End) else emptyList()
+        return if (asksToStop(text, stopWords)) listOf(VoiceAction.StopPlaying, VoiceAction.End()) else emptyList()
     }
 
     /**
@@ -218,7 +252,8 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         if (state.phase != VoicePhase.Working) return emptyList()
         if (working) {
             idle = 0
-            return listOf(VoiceAction.Cue(VoiceCue.Working))
+            // Another app holds the audio (a call): no sound over it.
+            return if (state.paused) emptyList() else listOf(VoiceAction.Cue(VoiceCue.Working))
         }
         if (++idle < 2) return emptyList()
         pending = 0
@@ -226,17 +261,32 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         return emptyList()
     }
 
-    /** The reply stopped playing: at its end, or because it could not be played ([failed]). */
+    /**
+     * The reply stopped playing: at its end, or because it could not be played ([failed]). One
+     * that waited behind it plays next.
+     */
     fun playbackEnded(failed: Boolean = false): List<VoiceAction> {
-        if (state.phase == VoicePhase.Speaking) rest()
-        if (!failed) return emptyList()
-        state = state.copy(problem = "The reply could not be played. Its text is in the conversation.")
-        return listOf(VoiceAction.Cue(VoiceCue.Error))
+        val actions = mutableListOf<VoiceAction>()
+        if (failed) {
+            state = state.copy(problem = "The reply could not be played. Its text is in the conversation.")
+            actions += VoiceAction.Cue(VoiceCue.Error)
+        }
+        if (state.phase != VoicePhase.Speaking) return actions
+        val next = toPlay.removeFirstOrNull()
+        if (next == null) {
+            rest()
+            return actions
+        }
+        // Its words; one without them yet shows the reply before until they come.
+        if (next.text != null) state = state.copy(reply = next.text)
+        actions += VoiceAction.Play(next.audio)
+        return actions
     }
 
-    /** The centre control was tapped: a reply that plays stops. */
+    /** The centre control was tapped: a reply that plays stops, and those waiting behind it are not played. */
     fun tapped(): List<VoiceAction> {
         if (state.phase != VoicePhase.Speaking) return emptyList()
+        toPlay.clear()
         rest()
         return listOf(VoiceAction.StopPlaying)
     }
@@ -253,6 +303,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     fun paused(on: Boolean): List<VoiceAction> {
         if (on == state.paused) return emptyList()
         val playing = state.phase == VoicePhase.Speaking
+        if (on) toPlay.clear()
         state = state.copy(paused = on)
         if (on && (playing || state.phase == VoicePhase.Hearing)) rest()
         return if (on && playing) listOf(VoiceAction.StopPlaying) else emptyList()
@@ -270,5 +321,9 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     /** Back to waiting for the reply still to come, else to listening. */
     private fun rest() {
         state = state.copy(phase = if (pending > 0) VoicePhase.Working else VoicePhase.Listening)
+    }
+
+    companion object {
+        const val TOO_MANY_TURNS = "Too many turns wait to be sent: this one was not. Say it again in a moment."
     }
 }

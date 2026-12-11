@@ -2026,6 +2026,8 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         val askMicrophone = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) startVoice() else voiceRefused = VoiceSession.MICROPHONE_REFUSED
         }
+        // Voice mode ended by itself here (its microphone failed, its agent takes no spoken turn any more): why.
+        val voiceEnded = model.voice.ended?.takeIf { it.key == ConversationKey(conversation.host, id) }?.why
         val voiceContext = androidx.compose.ui.platform.LocalContext.current
         val offersVoice = live && model.offersVoice(conversation) &&
             ConversationKey(conversation.host, id).let { it !in model.deletion.pending && it !in model.deletion.deleted }
@@ -2044,7 +2046,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 if (voiceContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startVoice()
                 else askMicrophone.launch(android.Manifest.permission.RECORD_AUDIO)
             }),
-            notice = listOfNotNull(unsent, notSent, voiceRefused, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
+            notice = listOfNotNull(unsent, notSent, voiceRefused, voiceEnded, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
         ) {
             // Cleared once handed to the connection; else it stays, to send again.
             unsent = model.send(conversation, draft.trim())

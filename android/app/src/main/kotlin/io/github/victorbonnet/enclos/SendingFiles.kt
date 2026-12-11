@@ -96,7 +96,11 @@ internal sealed interface FilePhase {
      * The bridge refused send [id], saying [reason]: final, nothing to retry.
      * Its bytes are released after its upload worker retires; its words and names stay to say what was not sent.
      */
-    data class Failed(val id: String, val text: String, val names: List<String>, val reason: String) : FilePhase
+    data class Failed(
+        val id: String, val text: String, val names: List<String>, val reason: String,
+        /** It was a spoken turn's voice clip: voice mode's to drop, never the composer's to show. */
+        val spoken: Boolean = false,
+    ) : FilePhase
     /** Delivery unknown: retry the same original, or discard it. */
     data class Unknown(val send: FileSend) : FilePhase
 }
@@ -250,7 +254,7 @@ internal class SendingFiles(val budget: PreparedBudget = PreparedBudget.process)
     fun dismissSpoken(key: FileKey, id: String) {
         val now = all[key] ?: return
         if (now.phase.operation() != id) return
-        if (now.phase.send()?.spoken == false) return
+        if (!now.phase.spoken()) return
         cancel(now.phase)
         now.phase.send()?.let { release(it.files) }
         put(key, now.copy(phase = FilePhase.Draft, error = null))
@@ -343,7 +347,7 @@ internal class SendingFiles(val budget: PreparedBudget = PreparedBudget.process)
         cancel(now.phase)
         if (final) {
             release(send.files)
-            put(key, now.copy(phase = FilePhase.Failed(send.id, send.text, send.files.map { it.name }, reason)))
+            put(key, now.copy(phase = FilePhase.Failed(send.id, send.text, send.files.map { it.name }, reason, send.spoken)))
         } else put(key, now.copy(phase = FilePhase.Unknown(send)))
         return true
     }
@@ -427,6 +431,9 @@ internal fun FilePhase.send(): FileSend? = when (this) {
 
 /** The id of this phase's send, refused included: it owns its conversation until settled. */
 internal fun FilePhase.operation(): String? = (this as? FilePhase.Failed)?.id ?: send()?.id
+
+/** Whether this phase's send is a spoken turn's voice clip, a refused one included. */
+internal fun FilePhase.spoken(): Boolean = (this as? FilePhase.Failed)?.spoken ?: (send()?.spoken == true)
 
 private fun FilePhase.inFlight(): FileSend? = when (this) {
     is FilePhase.Sending -> send

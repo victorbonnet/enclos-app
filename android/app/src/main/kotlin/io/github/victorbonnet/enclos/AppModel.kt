@@ -536,11 +536,20 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         removedAgent = taskBoardLinks::forget,
     )
+    /** Whether hosts push to this phone: they do only to a person with no device connected. A test says so itself. */
+    internal var pushOn: () -> Boolean = { PushTokens.current(getApplication()) != null }
+
     /** Voice mode: one spoken conversation at a time, while the app runs ([VoiceSession]). */
-    internal val voice: VoiceSession = VoiceSession(application, viewModelScope, object : VoiceHost {
+    internal val voice: VoiceSession = VoiceSession(viewModelScope, object : VoiceHost {
         override fun conversation(key: ConversationKey) = conversations.firstOrNull { it.host == key.host && it.id == key.id }
         override fun offersVoice(c: Conversation) = this@AppModel.offersVoice(c)
         override fun connected(host: String) = this@AppModel.connected(host)
+        override fun busy(host: String) = outgoing.files.busy(host)
+        // Kept up for voice mode alone with the app off the screen: with push on it closes as the others did
+        // ([background]), so that the host pushes to this phone again.
+        override fun closed(host: String) {
+            if (!foreground && pushOn()) connections[host]?.close()
+        }
         override fun sendText(c: Conversation, text: String) = sendSpokenText(c, text)
         override fun sendClip(c: Conversation, wav: ByteArray) = sendSpokenClip(c, wav)
         override fun clip(c: Conversation) = outgoing.files.phase(FileKey(c.host, c.id))
@@ -550,7 +559,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun working(conversation: String) = this@AppModel.working(conversation)
         override fun waiting(c: Conversation) = questions.questions.values.count { it.belongsTo(c) && it.state == QuestionState.Pending }
         override fun agentLabel(c: Conversation) = this@AppModel.agentLabel("${c.host}/${c.agent}")
-    })
+    }, AndroidVoicePhone(application))
 
     private data class ArchiveKey(val host: String, val conversation: String)
     private val archiveRequests = mutableMapOf<String, ArchiveKey>()
@@ -1344,7 +1353,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         links[host.name] = HostLink.Ended(why)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
-        voice.ended(host.name)
+        voice.disconnected(host.name)
         conversationWorkEnded(host.name)
         // Its agents' commands come again with the next connection.
         commands.keys.filter { it.startsWith("${host.name}/") }.forEach { commands.remove(it) }
@@ -1399,9 +1408,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun background() {
         foreground = false
         taskBoard.clear()
-        if (PushTokens.current(getApplication()) == null) return
+        if (!pushOn()) return
         // Voice mode goes on with the screen off, over its host's connection: that one stays.
         connections.filterKeys { it != voice.active?.host }.values.toList().forEach { it.close() }
+    }
+
+    /**
+     * What the runtime heard ([text]) in [host]'s spoken message [seq] of [conversation], from
+     * `message.heard` or from the message itself sent again: its words from now on, kept with it.
+     * Said again, the same, it changes nothing and is told to nobody twice.
+     */
+    private fun heardIn(host: String, conversation: String, seq: Long, text: String) {
+        val now = lines[conversation].orEmpty()
+        val at = now.indexOfFirst { it.seq == seq && it.spoken && it.from != "agent" }
+        if (at < 0 || now[at].heard == text) return
+        lines[conversation] = now.toMutableList().also { it[at] = it[at].copy(heard = text) }
+        save { heard(host, seq, text) }
+        voice.heard(host, conversation, seq, text)
     }
 
     private fun reopen(name: String) {
@@ -1546,6 +1569,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 forgetting.listed(host.name, listed.mapTo(HashSet()) { it.name })
                 // The bridge sends what each agent not idle is doing right after its list.
                 activities.listed(host.name)
+                // Voice mode's agent may be gone from it, or take no spoken turn any more.
+                voice.agentsListed(host.name)
             }
             "agent.activity" -> activities.received(host.name, m)
             // A task, new or changed: at each sync and whenever it changes, to the host's person only.
@@ -1666,6 +1691,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     lines[id] = (now + line).sortedBy { it.seq }
                     keep(host.name, id, line)
                     voice.received(host.name, id, line)
+                } else {
+                    // Sent again (a sync) with what the runtime heard since: the `message.heard` was missed.
+                    line.heard?.let { heardIn(host.name, id, line.seq, it) }
                 }
                 // The message the bridge said was read up to has come.
                 val unsettled = unsettledRead[id]
@@ -1680,11 +1708,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 val seq = m.getLong("seq")
                 val text = heardIn(m.getString("text")) ?: return
                 val now = lines[id].orEmpty()
-                val at = now.indexOfFirst { it.seq == seq && it.spoken && it.from != "agent" }
-                if (at < 0) return
-                lines[id] = now.toMutableList().also { it[at] = it[at].copy(heard = text) }
-                save { heard(host.name, seq, text) }
-                voice.heard(host.name, id, seq, text)
+                heardIn(host.name, id, seq, text)
             }
             // Where a group's discussion is.
             "group.state" -> groups[m.getString("conversation")] = groupStatusOf(host.name, m)
@@ -1853,6 +1877,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** The screen of [conversation] was left: a draft with nothing sent goes, as if never started. */
     fun left(conversation: String) {
+        voice.left(conversation)
         outgoing.leave(conversation)
         if (conversation !in drafts || !lines[conversation].isNullOrEmpty()) return
         // An initiated file send owns this conversation even before its first echo,
