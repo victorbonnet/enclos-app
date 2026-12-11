@@ -375,7 +375,7 @@ internal class PauseClient(
         // stays this host's one operation until its answer or the connection's end.
         later(PAUSE_SLOW_MS) {
             val still = inFlight[host]
-            if (still?.requestId == id && !still.slow) {
+            if (still != null && still.requestId == id && !still.slow) {
                 inFlight[host] = still.copy(slow = true)
                 refresh(host)
             }
