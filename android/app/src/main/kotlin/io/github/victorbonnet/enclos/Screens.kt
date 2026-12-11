@@ -1950,7 +1950,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                     if (drawn == Drawn.TaskLine && event != null) {
                         Arriving {
                             TaskLineItem(conversation.host, line, event, { model.agentLabel(it) }, { model.tasks[it] }, { model.taskDetails.show(it) }) {
-                                Files(line.attachments, model.files) { model.fetch(conversation.host, it) }
+                                Files(conversation.host, line.attachments, model.files) { model.fetch(conversation.host, it) }
                             }
                         }
                         return@item
@@ -1970,7 +1970,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             // `host/sandbox/agent`, its host known here: the rest is the member.
                             speakerPhoto = line.agent?.let { PhotoKey(conversation.host, it.removePrefix("${conversation.host}/")) },
                             files = line.attachments.takeIf { it.isNotEmpty() }?.let { attached ->
-                                { Files(attached, model.files) { model.fetch(conversation.host, it) } }
+                                { Files(conversation.host, attached, model.files) { model.fetch(conversation.host, it) } }
                             },
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)

@@ -120,6 +120,9 @@ fun cachedFileName(name: String): String {
     return (safe.dropLast(extension.length).take(80 - extension.length) + extension).ifBlank { "file" }
 }
 
+/** A file a host keeps: its id is that host's alone, so two hosts' files with one id are two files. */
+data class AttachmentKey(val host: String, val id: String)
+
 /** Where a file stands on this phone. */
 sealed interface FileState {
     /** Being fetched: [done] of its bytes. */
@@ -1364,8 +1367,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         tasks.ended(host.name)
         taskDetails.ended(host.name)
         // Files being fetched from it stop; asked again, they go on from where they were.
-        fetching.filterValues { it.host == host.name }.keys.forEach {
+        fetching.keys.filter { it.host == host.name }.forEach {
             fetching.remove(it)
+            asked.values.removeAll { key -> key == it }
             files[it] = FileState.Failed("the connection ended")
         }
         if (!foreground) return
@@ -1781,7 +1785,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 // An error about a file asked for fails that file; else it is the bridge's word.
-                val file = asked.remove(m.optString("of"))
+                // Only the host a file was asked of answers for it.
+                val file = asked[m.optString("of")]?.takeIf { it.host == host.name }?.also { asked.remove(m.optString("of")) }
                 if (file != null) {
                     fetching.remove(file)
                     files[file] = FileState.Failed(m.optString("message"))
@@ -2004,16 +2009,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     // part at a time, into the app's cache (never backed up), one folder per
     // attachment under the file's own name, which sharing shows.
 
-    /** By attachment id: on the phone, being fetched, or failed; none until it is asked for. */
-    val files = mutableStateMapOf<String, FileState>()
+    /** By host and attachment id: on the phone, being fetched, or failed; none until it is asked for. */
+    val files = mutableStateMapOf<AttachmentKey, FileState>()
     /** A file being fetched: from [host], [at] bytes of it written so far. */
     private class Fetch(val host: String, val a: Attachment, val at: Long)
 
-    /** By attachment id: the file being fetched. */
-    private val fetching = mutableMapOf<String, Fetch>()
+    /** By host and attachment id: the file being fetched. */
+    private val fetching = mutableMapOf<AttachmentKey, Fetch>()
     private val retiredFiles = mutableSetOf<Pair<String, String>>()
     /** By the id of the `attachment.get` sent for a file, the one part asked for at a time: its attachment. */
-    private val asked = mutableMapOf<String, String>()
+    private val asked = mutableMapOf<String, AttachmentKey>()
     /** Files are written here, one part after another, never on the main thread. */
     private val disk = Executors.newSingleThreadExecutor()
 
@@ -2030,8 +2035,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Fetches [a] from [host]'s bridge, or finds it on the phone; again after a failure. */
     fun fetch(host: String, a: Attachment) {
         if ((host to a.id) in retiredFiles) return
-        if (a.id in fetching) return
-        files[a.id] = FileState.Loading(0, a.size)
+        val key = AttachmentKey(host, a.id)
+        if (key in fetching) return
+        // No host sends a larger file: one that says so is not fetched, whatever it would send.
+        if (!Attachments.fetchable(a.size)) {
+            files[key] = FileState.Failed("it is larger than a host sends")
+            return
+        }
+        files[key] = FileState.Loading(0, a.size)
         // What a broken fetch left is kept: it goes on from there.
         disk.execute {
             val done = fileOf(host, a)
@@ -2044,42 +2055,54 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             ui {
                 if ((host to a.id) in retiredFiles) return@ui
                 when {
-                    found != null -> files[a.id] = FileState.Ready(found)
-                    a.id in fetching -> {}
+                    found != null -> files[key] = FileState.Ready(found)
+                    key in fetching -> {}
+                    // What was kept is more than the file: not a part of it. A tap starts again.
+                    have > a.size -> {
+                        disk.execute { partOf(host, a).delete() }
+                        files[key] = FileState.Failed("what was kept of it was not this file")
+                    }
                     else -> {
-                        files[a.id] = FileState.Loading(have, a.size)
-                        fetching[a.id] = Fetch(host, a, have)
-                        ask(host, a.id, have)
+                        files[key] = FileState.Loading(have, a.size)
+                        fetching[key] = Fetch(host, a, have)
+                        ask(key, have)
                     }
                 }
             }
         }
     }
 
-    private fun ask(host: String, id: String, offset: Long) {
-        val get = message("attachment.get", "attachment" to id, "offset" to offset)
-        asked.values.removeAll { it == id }
-        asked[get.getString("id")] = id
-        if (connections[host]?.send(get) != true) failed(id, "not connected")
+    private fun ask(key: AttachmentKey, offset: Long) {
+        val get = message("attachment.get", "attachment" to key.id, "offset" to offset)
+        asked.values.removeAll { it == key }
+        asked[get.getString("id")] = key
+        if (connections[key.host]?.send(get) != true) failed(key, "not connected")
     }
 
     /** The fetch of [id] stopped: a tap asks again, from what was written. */
-    private fun failed(id: String, why: String) {
+    private fun failed(id: AttachmentKey, why: String) {
         fetching.remove(id)
         asked.values.removeAll { it == id }
         files[id] = FileState.Failed(why)
     }
 
-    private fun received(host: Host, id: String, offset: Long, size: Long, data: String) {
+    private fun received(host: Host, attachment: String, offset: Long, size: Long, data: String) {
+        // Only the host the file was asked of sends its parts.
+        val id = AttachmentKey(host.name, attachment)
         val f = fetching[id] ?: return
         val bytes = try {
             decodeBytes(data)
         } catch (e: Exception) {
             return failed(id, "a part of it could not be read")
         }
-        when (val next = part(f.at, offset, bytes.size, size)) {
+        // The file is as large as its message said: no part makes it another size, or goes past it.
+        when (val next = part(f.at, offset, bytes.size, size, f.a.size)) {
             Part.Stale -> return
             Part.Wrong -> return failed(id, "a part of it came out of order")
+            Part.Oversize -> {
+                disk.execute { partOf(f.host, f.a).delete() }
+                return failed(id, "the host sent a part that does not fit the file's size")
+            }
             is Part.Write -> {
                 // Taken as written: a part repeated meanwhile is stale, not written twice.
                 fetching[id] = Fetch(f.host, f.a, next.at)
@@ -2103,7 +2126,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         when (outcome) {
                             null -> {
                                 files[id] = FileState.Loading(next.at, size)
-                                ask(host.name, id, next.at)
+                                ask(id, next.at)
                             }
                             is FileState.Failed -> failed(id, outcome.why)
                             else -> {
@@ -2383,7 +2406,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun retireFiles(host: String, ids: Collection<String>) {
         ids.forEach { id ->
             retiredFiles += host to id
-            fetching.remove(id); files.remove(id); asked.values.removeAll { it == id }
+            val key = AttachmentKey(host, id)
+            fetching.remove(key); files.remove(key); asked.values.removeAll { it == key }
         }
     }
 
@@ -2584,10 +2608,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             lastRead.remove(it)
         }
         reads.edit { ids.forEach { remove(it) } }
-        attached.forEach {
-            fetching.remove(it.id)
-            files.remove(it.id)
-        }
+        // Every file of the host, those of lines not read into memory included.
+        fetching.keys.removeAll { it.host == name }
+        asked.values.removeAll { it.host == name }
+        files.keys.filter { it.host == name }.forEach { files.remove(it) }
         // The files, off the main thread, after what is queued: those of the
         // messages shown, and those of messages kept but not read yet (the
         // second pass of the read may not have ended, or failed), before the

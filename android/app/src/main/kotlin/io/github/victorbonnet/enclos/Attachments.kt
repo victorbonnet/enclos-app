@@ -15,6 +15,9 @@ object Attachments {
     /** The largest file the bridge sends (25 MiB): on an unmetered network, any file up to it comes by itself. */
     const val MOST_SIZE = 25L * 1024 * 1024
 
+    /** Whether a file of [size] bytes is one a host sends: not empty beyond what a count can be, and at most [MOST_SIZE]. */
+    fun fetchable(size: Long): Boolean = size in 0..MOST_SIZE
+
     /**
      * Whether a file of [size] bytes is fetched as soon as it is shown, or
      * waits for a tap: on an unmetered network, any file up to [MOST_SIZE];
@@ -60,18 +63,23 @@ object Attachments {
 sealed interface Part {
     /** An earlier part again: dropped, the one asked for is still to come. */
     data object Stale : Part
-    /** A part beyond the one asked for, or an empty one before the end: the fetch fails, to be tapped again. */
+    /** A part beyond the one asked for (within the file), or an empty one before the end: the fetch fails, to be tapped again. */
     data object Wrong : Part
+    /** A part that says another size than the file's, or goes past it: the fetch fails and what was written is dropped. */
+    data object Oversize : Part
     /** Written; then the next part from [at] is asked for, or the file is complete. */
     data class Write(val at: Long, val complete: Boolean) : Part
 }
 
 /**
  * A part of [bytes] at [offset], for a file of [size] bytes whose next part
- * starts at [expected] (what is written so far).
+ * starts at [expected] (what is written so far). [declared] is the size the
+ * file's message gave: the part must say the same, and the file never grows
+ * past it, so a host cannot fill the phone through one file.
  */
-fun part(expected: Long, offset: Long, bytes: Int, size: Long): Part {
+fun part(expected: Long, offset: Long, bytes: Int, size: Long, declared: Long = size): Part {
     if (offset < expected) return Part.Stale
+    if (size != declared || offset + bytes > declared) return Part.Oversize
     if (offset > expected || (bytes == 0 && expected < size)) return Part.Wrong
     val at = expected + bytes
     return Part.Write(at, at >= size)
