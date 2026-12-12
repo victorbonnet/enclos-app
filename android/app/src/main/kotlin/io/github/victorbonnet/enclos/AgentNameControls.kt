@@ -19,7 +19,7 @@ fun AgentNameControls(model: AppModel, agent: Agent) {
         val hint = when {
             !model.connected(agent.host) -> "Connect to ${agent.host} to change this shared name."
             !agent.supportsNames -> "Update the host to enable shared agent names."
-            !agent.canEditName -> "Only the host owner can change this shared name."
+            !agent.canEditName -> "Only the host's person can change this shared name."
             else -> null
         }
         hint?.let { Text(it, style = Type.small, color = palette.textFaint) }
@@ -60,7 +60,7 @@ private fun AgentNameEditor(model: AppModel, agent: Agent, close: () -> Unit) {
                 when {
                     !model.connected(agent.host) -> Text("Connect to ${agent.host} to change this shared name.", style = Type.small, color = p.textMuted)
                     !agent.supportsNames -> Text("Update the host to enable shared agent names.", style = Type.small, color = p.textMuted)
-                    !agent.canEditName -> Text("Only the host owner can change this shared name.", style = Type.small, color = p.textMuted)
+                    !agent.canEditName -> Text("Only the host's person can change this shared name.", style = Type.small, color = p.textMuted)
                 }
                 if (original != null) {
                     FormField(name, { name = it }, label = "Display name", placeholder = agent.agent, enabled = enabled)

@@ -147,7 +147,7 @@ import io.github.victorbonnet.enclos.ui.WorkingWave
 import io.github.victorbonnet.enclos.ui.palette
 import kotlinx.coroutines.delay
 
-/** The header of a message an agent sent on its own, such as a cron job's: the protocol does not say which job. */
+/** The header of a message an agent sent on its own, such as a routine's: the protocol does not say which routine. */
 private const val ON_ITS_OWN = "on its own"
 
 
@@ -683,7 +683,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                 val text = when {
                     at != null && entry.homeMatch == null -> model.doing(at.id) ?: "working"
                     activity != null && entry.homeMatch == null && !taskShown -> activity.label ?: "working"
-                    shown == null -> if (home != null) "Cron jobs and the agent's notices come here." else ""
+                    shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
                     else -> "You: ${shown.text}"
                 }
@@ -1147,7 +1147,7 @@ private fun AgentRow(model: AppModel, entry: AgentEntry, query: String, onOpen: 
                             entry.homeMatch != null,
                             query,
                             unread > 0,
-                            if (home != null) "Cron jobs and the agent's notices come here." else "${entry.others} conversations",
+                            if (home != null) "Routines and the agent's notices come here." else "${entry.others} conversations",
                             home?.let(model::statusSource).orEmpty(),
                             Modifier.weight(1f),
                         )
@@ -1950,7 +1950,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                     if (drawn == Drawn.TaskLine && event != null) {
                         Arriving {
                             TaskLineItem(conversation.host, line, event, { model.agentLabel(it) }, { model.tasks[it] }, { model.taskDetails.show(it) }) {
-                                Files(line.attachments, model.files) { model.fetch(conversation.host, it) }
+                                Files(conversation.host, line.attachments, model.files) { model.fetch(conversation.host, it) }
                             }
                         }
                         return@item
@@ -1970,7 +1970,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             // `host/sandbox/agent`, its host known here: the rest is the member.
                             speakerPhoto = line.agent?.let { PhotoKey(conversation.host, it.removePrefix("${conversation.host}/")) },
                             files = line.attachments.takeIf { it.isNotEmpty() }?.let { attached ->
-                                { Files(attached, model.files) { model.fetch(conversation.host, it) } }
+                                { Files(conversation.host, attached, model.files) { model.fetch(conversation.host, it) } }
                             },
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
