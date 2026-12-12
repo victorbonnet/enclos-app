@@ -14,6 +14,14 @@ import kotlinx.coroutines.delay
 internal fun GoalSignal.label(attention: Int) = when (this) {
     GoalSignal.Attention -> "Needs you ($attention)"
     GoalSignal.Overdue -> "Review overdue"
+    GoalSignal.Offline -> "Host offline · check task later"
+    GoalSignal.Unsupported -> "Task reports unavailable"
+    GoalSignal.Missing -> "Task no longer reported · you can stop tracking it"
+    GoalSignal.Blocked -> "Task blocked through the review interval"
+    GoalSignal.Failed -> "Task failed"
+    GoalSignal.Cancelled -> "Task cancelled"
+    GoalSignal.Done -> "Task done · verify the goal"
+    GoalSignal.Unchanged -> "No reported state change during the review interval"
     GoalSignal.Calls -> "Call threshold reached"
 }
 
@@ -22,8 +30,20 @@ private fun AppModel.callsFor(agent: Agent, now: Long): Long? =
         connected(agent.host) && it.error == null && it.at?.let { time -> now - time in 0..300 } == true
     }?.of(agent.name)?.total?.calls
 
-internal fun AppModel.goalSignals(agent: Agent, now: Long) =
-    goals[agent.address]?.signals(now, callsFor(agent, now), attentionCount(agent.address)).orEmpty()
+private fun AppModel.watchedTask(agent: Agent, watch: WatchedTask): AgentTask? =
+    tasks[TaskKey(agent.host, agent.sandbox, watch.id)]?.takeIf { watch.matches(agent, it) }
+
+internal fun AppModel.goalSignals(agent: Agent, now: Long): List<GoalSignal> {
+    val goal = goals[agent.address] ?: return emptyList()
+    val reviews = goal.signals(now, callsFor(agent, now), attentionCount(agent.address))
+    val watch = goal.watched ?: return reviews
+    if (goal.complete) return reviews
+    val live = connected(agent.host)
+    val signal = goal.taskWarning(watchedTask(agent, watch), now, live, offersTasks(agent.address),
+        paused = !agentPagePause(pause.states[agent.host],
+            sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state, agent.sandbox, live).showsWork)
+    return reviews + listOfNotNull(signal)
+}
 
 @Composable
 internal fun GoalControls(model: AppModel, agent: Agent, home: Conversation?, openChat: (String) -> Unit) {
@@ -53,6 +73,27 @@ internal fun GoalControls(model: AppModel, agent: Agent, home: Conversation?, op
                             val count = model.callsFor(agent, now)?.toString() ?: "unknown"
                             Text("Reported calls in ${goalUsageWindow.label} · $count / $limit", color = palette.textMuted)
                         }
+                        val watch = goal.watched
+                        if (watch != null) {
+                            val task = model.watchedTask(agent, watch)
+                            Text(task?.let { "Last report · ${it.title} · ${taskStatus(it, now)}" } ?: "Task ${watch.id}", color = palette.textMuted)
+                            TextLink("Stop tracking task") { model.goals.set(address, goal.copy(watched = null)) }
+                        } else if (model.connected(agent.host) && model.offersTasks(address)) {
+                            var picking by remember(address) { mutableStateOf(false) }
+                            TextLink(if (picking) "Close task list" else "Track a task") { picking = !picking }
+                            if (picking) {
+                                val choices = model.tasksOf(address).filterNot { it.state.ended }
+                                if (choices.isEmpty()) Text("No active tasks reported", color = palette.textMuted)
+                                var limit by remember(address) { mutableStateOf(10) }
+                                choices.take(limit).forEach { task ->
+                                    TextLink("${task.title} · ${task.id}") {
+                                        model.goals.set(address, goal.copy(watched = WatchedTask(task.id, task.placed)))
+                                        picking = false
+                                    }
+                                }
+                                if (choices.size > limit) TextLink("Show more tasks") { limit += 10 }
+                            }
+                        }
                         if (home != null) {
                             TextLink("Draft instructions in Home") {
                                 if (!model.outgoing.prefill(home.id, goal.assignment())) {
@@ -81,7 +122,7 @@ private fun GoalEditor(goal: Goal?, save: (Goal?) -> Unit, close: () -> Unit) {
     val valid = objective.isNotBlank() && done.isNotBlank() && hours.toIntOrNull() in 1..720 &&
         (calls.isEmpty() || (calls.toLongOrNull() ?: 0) > 0)
     fun update(complete: Boolean, reviewed: Boolean = true) = save(Goal(objective.trim(), done.trim(), hours.toInt(),
-        if (reviewed || goal == null) System.currentTimeMillis() / 1000 else goal.checked, calls.toLongOrNull(), progress.trim(), complete))
+        if (reviewed || goal == null) System.currentTimeMillis() / 1000 else goal.checked, calls.toLongOrNull(), progress.trim(), complete, goal?.watched))
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Track work you assigned in chat. Marking a review starts a new period. These reminders appear only in the app and never stop work.", color = palette.textMuted)
         OutlinedTextField(objective, { objective = it.take(240) }, label = { Text("Objective") })

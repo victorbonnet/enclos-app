@@ -5,6 +5,8 @@ import org.json.JSONObject
 
 internal enum class GoalSignal(val review: Boolean) {
     Attention(false), Overdue(true), Calls(true),
+    Offline(false), Unsupported(false), Missing(false),
+    Blocked(true), Failed(true), Cancelled(true), Done(true), Unchanged(true),
 }
 
 internal val goalUsageWindow = UsageWindow.Day
@@ -23,6 +25,7 @@ internal data class Goal(
     val calls: Long? = null,
     val progress: String = "",
     val complete: Boolean = false,
+    val watched: WatchedTask? = null,
 ) {
     init {
         require(objective.isNotBlank() && objective.length <= 240)
@@ -51,14 +54,16 @@ internal data class Goal(
 
     fun encode(): String = JSONObject().put("objective", objective).put("done", doneWhen)
         .put("hours", hours).put("checked", checked).put("calls", calls)
-        .put("progress", progress).put("complete", complete).toString()
+        .put("progress", progress).put("complete", complete)
+        .put("task", watched?.id).put("placed", watched?.placed).toString()
 
     companion object {
         fun decode(raw: String): Goal? = runCatching {
             val obj = JSONObject(raw)
             Goal(obj.getString("objective"), obj.getString("done"), obj.getInt("hours"),
                 obj.getLong("checked"), if (obj.has("calls")) obj.getLong("calls") else null,
-                obj.getString("progress"), obj.getBoolean("complete"))
+                obj.getString("progress"), obj.getBoolean("complete"),
+                if (obj.has("task")) WatchedTask(obj.getString("task"), obj.getLong("placed")) else null)
         }.getOrNull()
     }
 }
@@ -77,4 +82,28 @@ internal class Goals(private val save: (String, String?) -> Unit) {
     }
     fun forget(host: String) = entries.keys.filter { AgentKey.of(it).host == host }.forEach { set(it, null) }
     fun clear() = entries.keys.toList().forEach { set(it, null) }
+}
+
+internal data class WatchedTask(val id: String, val placed: Long) {
+    fun matches(agent: Agent, task: AgentTask) =
+        task.assigneeAddress == agent.address && task.id == id && task.placed == placed
+}
+
+/** State age is a reason to check, never proof the agent stopped working. */
+internal fun Goal.taskWarning(
+    task: AgentTask?, now: Long, connected: Boolean = true, supported: Boolean = true, paused: Boolean = false,
+): GoalSignal? {
+    if (complete || watched == null) return null
+    if (!connected) return GoalSignal.Offline
+    if (!supported) return GoalSignal.Unsupported
+    if (paused) return null
+    if (task == null) return GoalSignal.Missing
+    val overdue = task.since > 0 && task.since <= now && now - task.since >= hours * 3600L && now >= due
+    return when (task.state) {
+        TaskState.Blocked -> if (overdue) GoalSignal.Blocked else null
+        TaskState.Failed -> GoalSignal.Failed
+        TaskState.Cancelled -> GoalSignal.Cancelled
+        TaskState.Done -> GoalSignal.Done
+        TaskState.Running, TaskState.Queued -> if (overdue) GoalSignal.Unchanged else null
+    }
 }
