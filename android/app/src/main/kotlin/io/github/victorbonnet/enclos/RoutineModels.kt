@@ -176,3 +176,23 @@ fun RoutineSchedule.label(): String = when (this) {
     }
     is RoutineSchedule.Once -> "Once · $at"
 }
+
+internal const val GOAL_REVIEW_NAME = "Goal review"
+
+/** One scheduled review. The runtime manages recurrence and delivery after explicit creation. */
+internal fun Goal.reviewRoutine(home: String): RoutineDefinition {
+    require(!complete && home.isNotBlank())
+    return RoutineDefinition(
+        name = GOAL_REVIEW_NAME,
+        schedule = RoutineSchedule.Interval(hours * 60L),
+        delivery = home,
+        prompt = listOf(
+            "Review progress only. Do not start new work, repeat an action, or change permissions.",
+            "Objective: $objective",
+            "Completion criterion: $doneWhen",
+            "Compare available evidence with the last checkpoint. If evidence is unavailable, say what is missing.",
+            "Report completed steps, the next step and any blocker. If a decision is needed, include options, a recommendation and what is waiting.",
+            "If complete, present evidence and remind me to stop this routine.",
+        ).joinToString("\n\n"),
+    )
+}
