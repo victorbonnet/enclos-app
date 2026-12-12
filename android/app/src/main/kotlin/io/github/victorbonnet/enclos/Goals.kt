@@ -12,6 +12,7 @@ internal data class Goal(
     val calls: Long? = null,
     val progress: String = "",
     val complete: Boolean = false,
+    val watched: WatchedTask? = null,
 ) {
     init {
         require(objective.isNotBlank() && objective.length <= 240)
@@ -40,14 +41,16 @@ internal data class Goal(
 
     fun encode(): String = JSONObject().put("objective", objective).put("done", doneWhen)
         .put("hours", hours).put("checked", checked).put("calls", calls)
-        .put("progress", progress).put("complete", complete).toString()
+        .put("progress", progress).put("complete", complete)
+        .put("task", watched?.id).put("placed", watched?.placed).toString()
 
     companion object {
         fun decode(raw: String): Goal? = runCatching {
             val obj = JSONObject(raw)
             Goal(obj.getString("objective"), obj.getString("done"), obj.getInt("hours"),
                 obj.getLong("checked"), if (obj.has("calls")) obj.getLong("calls") else null,
-                obj.getString("progress"), obj.getBoolean("complete"))
+                obj.getString("progress"), obj.getBoolean("complete"),
+                if (obj.has("task")) WatchedTask(obj.getString("task"), obj.getLong("placed")) else null)
         }.getOrNull()
     }
 }
@@ -66,4 +69,23 @@ internal class Goals(private val save: (String, String?) -> Unit) {
     }
     fun forget(host: String) = entries.keys.filter { AgentKey.of(it).host == host }.forEach { set(it, null) }
     fun clear() = entries.keys.toList().forEach { set(it, null) }
+}
+
+internal data class WatchedTask(val id: String, val placed: Long) {
+    fun matches(agent: Agent, task: AgentTask) =
+        task.assigneeAddress == agent.address && task.id == id && task.placed == placed
+}
+
+/** State age is a reason to check, never proof the agent stopped working. */
+internal fun Goal.taskWarning(task: AgentTask?, now: Long): String? {
+    if (task == null) return "Task no longer reported"
+    return when (task.state) {
+        TaskState.Blocked -> "Task blocked · check who can act"
+        TaskState.Failed -> "Task failed"
+        TaskState.Cancelled -> "Task cancelled"
+        TaskState.Done -> "Task done · verify the goal"
+        TaskState.Running, TaskState.Queued -> if (task.since > 0 && task.since <= now &&
+            now - task.since >= hours * 3600L && now >= due
+        ) "No reported state change in ${hours} h" else null
+    }
 }
