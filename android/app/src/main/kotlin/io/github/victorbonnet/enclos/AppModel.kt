@@ -889,7 +889,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis() / 1000
         val current = recentUsage[host] ?: RecentUsage()
         if (!current.due(now)) return
-        val request = message("usage.get", "since" to (now - UsageWindow.Day.seconds).coerceAtLeast(0))
+        val request = message("usage.get", "since" to (now - goalUsageWindow.seconds).coerceAtLeast(0))
         if (hostSupports(host, "usage.cost")) request.put("cost", true)
         val id = request.getString("id")
         recentUsage[host] = current.loading(id, now)
