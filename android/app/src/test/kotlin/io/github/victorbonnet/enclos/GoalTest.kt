@@ -12,11 +12,24 @@ class GoalTest {
     }
     @Test fun thresholdsAndUnknownUsage() {
         assertTrue(goal.signals(3699, null, 0).isEmpty())
-        assertEquals(listOf("Needs you (1)", "Review overdue", "Call threshold reached"),
+        assertEquals(listOf(GoalSignal.Attention, GoalSignal.Overdue, GoalSignal.Calls),
             goal.signals(3700, 8, 1))
         assertTrue(goal.copy(progress = "tag", complete = true).signals(4000, 9, 1).isEmpty())
         assertTrue(runCatching { goal.copy(complete = true) }.isFailure)
     }
+    @Test fun rosterKeepsIdleAgentsAndExcludesAttentionAlone() {
+        val agent = Agent("lab", "team/a", "hermes", emptyList())
+        fun rows(query: String, now: Long) = reviewRoster(listOf("lab"), listOf(agent), query) { goal.signals(now, null, 1) }
+        assertTrue(rows("", 100).isEmpty())
+        assertEquals(listOf(agent), rows("team", goal.due))
+        assertTrue(rows("other", goal.due).isEmpty())
+    }
+
+    @Test fun optionalLimitAndCompletedGoalRoundTrip() {
+        val done = goal.copy(calls = null, progress = "release tag", complete = true)
+        assertEquals(done, Goal.decode(done.encode()))
+    }
+
     @Test fun persistenceAndHostIsolation() {
         val records = mutableMapOf<String, String?>()
         val store = Goals { key, value -> records[key] = value }

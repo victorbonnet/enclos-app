@@ -3,6 +3,19 @@ package io.github.victorbonnet.enclos
 import androidx.compose.runtime.mutableStateMapOf
 import org.json.JSONObject
 
+internal enum class GoalSignal(val review: Boolean) {
+    Attention(false), Overdue(true), Calls(true),
+    Offline(false), Unsupported(false), Missing(false),
+    Blocked(true), Failed(true), Cancelled(true), Done(true), Unchanged(true),
+}
+
+internal val goalUsageWindow = UsageWindow.Day
+
+internal fun reviewRoster(paired: List<String>, agents: List<Agent>, query: String, signals: (Agent) -> List<GoalSignal>): List<Agent> {
+    val words = searchWords(query)
+    return roster(paired, agents).filter { agentFound(it, words) && signals(it).any(GoalSignal::review) }
+}
+
 /** A person's checkpoint on this phone. Only the person can move the review clock. */
 internal data class Goal(
     val objective: String,
@@ -24,11 +37,11 @@ internal data class Goal(
 
     val due get() = checked + hours * 3600L
 
-    fun signals(now: Long, used: Long?, attention: Int): List<String> = buildList {
+    fun signals(now: Long, used: Long?, attention: Int): List<GoalSignal> = buildList {
         if (complete) return@buildList
-        if (attention > 0) add("Needs you ($attention)")
-        if (now >= due) add("Review overdue")
-        if (calls != null && used != null && used >= calls) add("Call threshold reached")
+        if (attention > 0) add(GoalSignal.Attention)
+        if (now >= due) add(GoalSignal.Overdue)
+        if (calls != null && used != null && used >= calls) add(GoalSignal.Calls)
     }
 
     fun assignment() = listOf(
@@ -77,15 +90,20 @@ internal data class WatchedTask(val id: String, val placed: Long) {
 }
 
 /** State age is a reason to check, never proof the agent stopped working. */
-internal fun Goal.taskWarning(task: AgentTask?, now: Long): String? {
-    if (task == null) return "Task no longer reported"
+internal fun Goal.taskWarning(
+    task: AgentTask?, now: Long, connected: Boolean = true, supported: Boolean = true, paused: Boolean = false,
+): GoalSignal? {
+    if (complete || watched == null) return null
+    if (!connected) return GoalSignal.Offline
+    if (!supported) return GoalSignal.Unsupported
+    if (paused) return null
+    if (task == null) return GoalSignal.Missing
+    val overdue = task.since > 0 && task.since <= now && now - task.since >= hours * 3600L && now >= due
     return when (task.state) {
-        TaskState.Blocked -> "Task blocked · check who can act"
-        TaskState.Failed -> "Task failed"
-        TaskState.Cancelled -> "Task cancelled"
-        TaskState.Done -> "Task done · verify the goal"
-        TaskState.Running, TaskState.Queued -> if (task.since > 0 && task.since <= now &&
-            now - task.since >= hours * 3600L && now >= due
-        ) "No reported state change in ${hours} h" else null
+        TaskState.Blocked -> if (overdue) GoalSignal.Blocked else null
+        TaskState.Failed -> GoalSignal.Failed
+        TaskState.Cancelled -> GoalSignal.Cancelled
+        TaskState.Done -> GoalSignal.Done
+        TaskState.Running, TaskState.Queued -> if (overdue) GoalSignal.Unchanged else null
     }
 }

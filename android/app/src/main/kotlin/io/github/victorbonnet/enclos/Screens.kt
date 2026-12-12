@@ -1253,8 +1253,7 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
         item(key = "agents-header") {
             AgentsHeader(view.total, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
         }
-        val reviews = view.hosts.flatMap { it.sandboxes }.flatMap { it.agents }
-            .filter { model.goalSignals(it, now).isNotEmpty() }
+        val reviews = reviewRoster(model.paired.map { it.name }, model.agents, query) { model.goalSignals(it, now) }
             .sortedBy { model.goals[it.address]?.due }
         if (reviews.isNotEmpty()) {
             item(key = "goal-reviews") { ListHeading("Goals to review", note = reviews.size.toString()) }
@@ -1264,7 +1263,7 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
                     Text(agent.label, style = Type.name, color = palette.text)
                     Text(agent.address, style = Type.small, color = palette.textMuted)
                     Text(model.goals[agent.address]?.objective.orEmpty(), style = Type.body, color = palette.text)
-                    Text(model.goalSignals(agent, now).joinToString(" · "), style = Type.small, color = palette.accent)
+                    Text(model.goalSignals(agent, now).filter(GoalSignal::review).joinToString(" · ") { it.label(0) }, style = Type.small, color = palette.accent)
                 }
             }
         }
