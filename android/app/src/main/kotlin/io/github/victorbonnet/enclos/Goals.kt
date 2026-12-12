@@ -3,6 +3,17 @@ package io.github.victorbonnet.enclos
 import androidx.compose.runtime.mutableStateMapOf
 import org.json.JSONObject
 
+internal enum class GoalSignal(val review: Boolean) {
+    Attention(false), Overdue(true), Calls(true),
+}
+
+internal val goalUsageWindow = UsageWindow.Day
+
+internal fun reviewRoster(paired: List<String>, agents: List<Agent>, query: String, signals: (Agent) -> List<GoalSignal>): List<Agent> {
+    val words = searchWords(query)
+    return roster(paired, agents).filter { agentFound(it, words) && signals(it).any(GoalSignal::review) }
+}
+
 /** A person's checkpoint on this phone. Only the person can move the review clock. */
 internal data class Goal(
     val objective: String,
@@ -23,11 +34,11 @@ internal data class Goal(
 
     val due get() = checked + hours * 3600L
 
-    fun signals(now: Long, used: Long?, attention: Int): List<String> = buildList {
+    fun signals(now: Long, used: Long?, attention: Int): List<GoalSignal> = buildList {
         if (complete) return@buildList
-        if (attention > 0) add("Needs you ($attention)")
-        if (now >= due) add("Review overdue")
-        if (calls != null && used != null && used >= calls) add("Call threshold reached")
+        if (attention > 0) add(GoalSignal.Attention)
+        if (now >= due) add(GoalSignal.Overdue)
+        if (calls != null && used != null && used >= calls) add(GoalSignal.Calls)
     }
 
     fun assignment() = listOf(

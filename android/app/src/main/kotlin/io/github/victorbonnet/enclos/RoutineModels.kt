@@ -177,11 +177,13 @@ fun RoutineSchedule.label(): String = when (this) {
     is RoutineSchedule.Once -> "Once · $at"
 }
 
+internal const val GOAL_REVIEW_NAME = "Goal review"
+
 /** One scheduled review. The runtime manages recurrence and delivery after explicit creation. */
 internal fun Goal.reviewRoutine(home: String): RoutineDefinition {
     require(!complete && home.isNotBlank())
     return RoutineDefinition(
-        name = "Goal review",
+        name = GOAL_REVIEW_NAME,
         schedule = RoutineSchedule.Interval(hours * 60L),
         delivery = home,
         prompt = listOf(

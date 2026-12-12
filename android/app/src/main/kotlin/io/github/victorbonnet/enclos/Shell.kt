@@ -348,6 +348,13 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             AgentNameControls(model, agent)
             AgentPhotoControls(model, agent)
             GoalControls(model, agent, home, openChat)
+            if (agent.offersRoutines && model.goals[address]?.complete != false &&
+                model.routines.lists[address]?.items.orEmpty().any { it.name == GOAL_REVIEW_NAME && it.enabled }
+            ) {
+                SettingRow(Modifier.clickable(onClickLabel = "Open routines", onClick = openRoutines)) {
+                    Text("Goal review is still enabled · open Routines", style = Type.small, color = p.accent)
+                }
+            }
             Section("Conversations") {
                 model.clashNote(agent)?.let { note ->
                     SettingRow { Text(note, style = Type.small, color = p.textMuted) }
