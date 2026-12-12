@@ -28,7 +28,9 @@ class ConnectionGoneTest {
             field.type.declaredMethods.any { it.name == "ended" && it.parameterTypes.firstOrNull() == String::class.java }
         }.map { it.name.substringBefore('$') }.filter { it !in elsewhere }
         assertTrue("found the clients: $clients", clients.size >= 15)
-        val missing = clients.filter { "$it.ended(host)" !in gone }
+        // `provisioningClient` is reset through the model's own one-line `provisioningEnded`.
+        assertTrue("private fun provisioningEnded(host: String) = provisioningClient.ended(host)" in source)
+        val missing = clients.filter { "$it.ended(host)" !in gone && !(it == "provisioningClient" && "provisioningEnded(host)" in gone) }
         assertTrue("connectionGone leaves these as they were: $missing", missing.isEmpty())
     }
 
