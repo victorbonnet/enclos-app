@@ -142,6 +142,7 @@ private fun RoutineEditor(model: AppModel, address: String, routine: Routine?, o
     val initial = remember(editKey) { routine?.definition ?: RoutineDefinition(null, "", RoutineSchedule.Cron("0 9 * * *"), null) }
     val editorTimezone = remember(editKey) { options.timezone }
     val initialSchedule = remember(editKey) { RoutineScheduleDraft.from(initial.schedule, editorTimezone) }
+    var fromGoal by remember(editKey) { mutableStateOf(false) }
     var draft by remember(editKey) { mutableStateOf(initial) }
     var schedule by remember(editKey) { mutableStateOf(initialSchedule) }
     var advanced by rememberSaveable(editKey) { mutableStateOf(false) }
@@ -172,6 +173,22 @@ private fun RoutineEditor(model: AppModel, address: String, routine: Routine?, o
             if (routine != null && (Visible.hasHidden(initial.prompt, lines = true) || Visible.hasHidden(initial.name.orEmpty())))
                 Text("This routine's name or instruction holds invisible or control characters that change how it reads. They are kept as they are when you save.", style = Type.small, color = p.text)
             if (!client.canChange(address) && !busy) ActionButton("Refresh routines", enabled = client.available(address), onClick = { client.refresh(address) })
+            val goal = model.goals[address]
+            val home = model.conversations.firstOrNull {
+                it.home && "${it.host}/${it.agent}" == address && deliveries.any { target -> target.id == it.id }
+            }
+            val namedReview = client.lists[address]?.items.orEmpty().any { it.name == GOAL_REVIEW_NAME }
+            val onlyNameEdited = draft.copy(name = initial.name) == initial && schedule == initialSchedule
+            if (original == null && editable && goal != null && !goal.complete && home != null && onlyNameEdited && !namedReview) {
+                ActionButton("Use goal review · every ${goal.hours} h", enabled = enabled, onClick = {
+                    draft = goal.reviewRoutine(home.id).copy(name = draft.name ?: GOAL_REVIEW_NAME)
+                    fromGoal = true
+                    schedule = RoutineScheduleDraft.from(draft.schedule, editorTimezone)
+                })
+            }
+            if (fromGoal) {
+                Text("Check the schedule and destination. This runs with the agent’s normal access, even after you complete or remove the goal. Disable it in Routines when finished.", style = Type.small, color = p.textMuted)
+            }
             FormField(draft.name.orEmpty(), { draft = draft.copy(name = it.takeUnless(String::isBlank)) }, enabled = enabled, label = "Name (optional)", singleLine = true, modifier = Modifier.fillMaxWidth())
             RoutineScheduleFields(schedule, { schedule = it }, editorTimezone, enabled)
             FormField(draft.prompt, { draft = draft.copy(prompt = it) }, enabled = enabled && !draft.scriptOnly, label = "What should it do?", singleLine = false, minLines = 3, modifier = Modifier.fillMaxWidth())

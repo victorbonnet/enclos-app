@@ -379,6 +379,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val said = mutableStateMapOf<String, String>()
     private val policyCache = application.getSharedPreferences("sandbox-policies", Context.MODE_PRIVATE)
     private val approvalCache = application.getSharedPreferences("policy-requests", Context.MODE_PRIVATE)
+    private val goalPrefs = application.getSharedPreferences("agent-goals", Context.MODE_PRIVATE)
+    internal val goals = Goals { address, value ->
+        saving.execute { goalPrefs.edit { putString(address, value) } }
+    }
     private val taskBoardPrefs = application.getSharedPreferences("task-board-links", Context.MODE_PRIVATE)
     internal val taskBoardLinks = TaskBoardLinks { changes ->
         saving.execute {
@@ -542,7 +546,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         supported = { host -> hostSupports(host, AGENT_FORGET) },
         send = { host, command -> connections[host]?.send(command) == true },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
-        removedAgent = taskBoardLinks::forget,
+        removedAgent = { taskBoardLinks.forget(it); goals.set(it.address, null) },
     )
     private data class ArchiveKey(val host: String, val conversation: String)
     private val archiveRequests = mutableMapOf<String, ArchiveKey>()
@@ -583,10 +587,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             val cachedTasks = taskCache.all.values.mapNotNull { (it as? String)?.let { json -> AgentTask.kept(json) } }
                 .filter { t -> paired.any { it.name == t.host } }
             val recent = read { recent() }
+            val savedGoals = goalPrefs.all
             val savedBoardLinks = taskBoardPrefs.all
             // The connections open next: their HTTP client is built here, not on the main thread.
             BridgeConnection.prepare()
             ui {
+                goals.restore(savedGoals.filterKeys { key -> paired.any { it.name == AgentKey.of(key).host } })
                 taskBoardLinks.restore(savedBoardLinks)
                 cachedRequests.forEach { approvals[it.key] = it }
                 cachedPolicies.forEach { sandboxPolicies[it.address] = it }
@@ -883,7 +889,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis() / 1000
         val current = recentUsage[host] ?: RecentUsage()
         if (!current.due(now)) return
-        val request = message("usage.get", "since" to (now - UsageWindow.Day.seconds).coerceAtLeast(0))
+        val request = message("usage.get", "since" to (now - goalUsageWindow.seconds).coerceAtLeast(0))
         if (hostSupports(host, "usage.cost")) request.put("cost", true)
         val id = request.getString("id")
         recentUsage[host] = current.loading(id, now)
@@ -1269,24 +1275,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * message after the newest kept. [foreground] opens it, and [ended] again.
      */
     fun connect(host: Host) {
-        provisioningEnded(host.name)
-        pause.ended(host.name)
-        auditEnded(host.name)
-        usageEnded(host.name)
-        agentNames.ended(host.name)
-        routines.ended(host.name)
-        models.ended(host.name)
-        questions.ended(host.name)
-        needsYou.ended(host.name)
-        reminderDismissals.ended(host.name)
-        heldTasks.ended(host.name)
-        quietDecisions.ended(host.name)
-        featureProgress.ended(host.name)
-        taskBoard.ended(host.name)
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
-        activities.ended(host.name)
-        tasks.ended(host.name)
-        taskDetails.ended(host.name)
+        connectionGone(host.name)
         // A connection replaced says nothing more ([ended] is not called): what went over it may be lost.
         connections.remove(host.name)?.let {
             it.close()
@@ -1329,49 +1319,60 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Everything that lived on [host]'s connection and is unknown without it:
+     * requests in flight end, and what only the bridge can say is asked again
+     * by the next connection. The one list: [connect] runs it for the
+     * connection it replaces, and [ended] for the one that ended, so a client
+     * added here is reset on both paths.
+     */
+    private fun connectionGone(host: String) {
+        auditEnded(host)
+        usageEnded(host)
+        provisioningEnded(host)
+        pause.ended(host)
+        deletion.ended(host)
+        forgetting.ended(host)
+        clearArchiveRequests(host, "The connection ended before the archive state was confirmed. Reconnect to check it.")
+        routines.ended(host)
+        models.ended(host)
+        questions.ended(host)
+        needsYou.ended(host)
+        reminderDismissals.ended(host)
+        heldTasks.ended(host)
+        quietDecisions.ended(host)
+        featureProgress.ended(host)
+        taskBoard.ended(host)
+        agentNames.ended(host)
+        agentImages.ended(host)
+        approvalsFresh[host] = false
+        policyConnectionEnded(host)
+        pendingApprovalActions.keys.filter { it.startsWith("$host/") }.forEach { pendingApprovalActions.remove(it) }
+        // Its agents' commands come again with the next connection.
+        commands.keys.filter { it.startsWith("$host/") }.forEach { commands.remove(it) }
+        // What its agents were doing is live state: unknown until the next connection says it.
+        activities.ended(host)
+        tasks.ended(host)
+        taskDetails.ended(host)
+        // Files being fetched from it stop; asked again, they go on from where they were.
+        fetching.keys.filter { it.host == host }.forEach {
+            fetching.remove(it)
+            asked.values.removeAll { key -> key == it }
+            files[it] = FileState.Failed("the connection ended")
+        }
+    }
+
+    /**
      * [host]'s connection ended: says why, and tries again while the app is
      * in the foreground, waiting longer after each failure (2 s, 4 s, … 60 s).
      * The phone ends connections on its own, such as when it locks.
      */
     private fun ended(host: Host, why: String) {
-        auditEnded(host.name)
-        usageEnded(host.name)
         connections.remove(host.name)
-        provisioningEnded(host.name)
-        pause.ended(host.name)
-        deletion.ended(host.name)
-        forgetting.ended(host.name)
-        clearArchiveRequests(host.name, "The connection ended before the archive state was confirmed. Reconnect to check it.")
-        routines.ended(host.name)
-        models.ended(host.name)
-        questions.ended(host.name)
-        needsYou.ended(host.name)
-        reminderDismissals.ended(host.name)
-        heldTasks.ended(host.name)
-        quietDecisions.ended(host.name)
-        featureProgress.ended(host.name)
-        taskBoard.ended(host.name)
-        agentNames.ended(host.name)
-        agentImages.ended(host.name)
-        approvalsFresh[host.name] = false
-        policyConnectionEnded(host.name)
-        pendingApprovalActions.keys.filter { it.startsWith("${host.name}/") }.forEach { pendingApprovalActions.remove(it) }
+        connectionGone(host.name)
         links[host.name] = HostLink.Ended(why)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
         conversationWorkEnded(host.name)
-        // Its agents' commands come again with the next connection.
-        commands.keys.filter { it.startsWith("${host.name}/") }.forEach { commands.remove(it) }
-        // What its agents were doing is live state: unknown until the next connection says it.
-        activities.ended(host.name)
-        tasks.ended(host.name)
-        taskDetails.ended(host.name)
-        // Files being fetched from it stop; asked again, they go on from where they were.
-        fetching.keys.filter { it.host == host.name }.forEach {
-            fetching.remove(it)
-            asked.values.removeAll { key -> key == it }
-            files[it] = FileState.Failed("the connection ended")
-        }
         if (!foreground) return
         val n = failures.getOrDefault(host.name, 0)
         failures[host.name] = n + 1
@@ -2659,6 +2660,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         approvalErrors.clear()
         saving.execute { approvalCache.edit { clear() } }
         activities.clear()
+        goals.clear()
+        saving.execute { goalPrefs.edit { clear() } }
         tasks.clear()
         taskDetails.close()
         saving.execute { taskCache.edit { clear() } }
@@ -2705,6 +2708,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         provisioningEnded(host)
         pause.forget(host)
         taskBoard.ended(host)
+        goals.forget(host)
         taskBoardLinks.forget(host)
         unreadable.remove(host)
         sandboxes.remove(host)
