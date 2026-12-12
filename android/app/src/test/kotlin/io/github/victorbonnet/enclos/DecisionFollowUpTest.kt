@@ -23,4 +23,26 @@ class DecisionFollowUpTest {
             assertEquals(size / FOLLOW_UP_PAGE, pages.size)
         }
     }
+
+    @Test fun onlyMatchingHomesCountTowardThePage() {
+        val cards = (1..11).map { answer.copy(task = "$it") }
+        val home = Conversation("host", "box/a", "home", home = true)
+        val unrelated = listOf(home.copy(host = "other"), home.copy(agent = "box/b"), home.copy(home = false))
+        assertEquals(0, FollowUpPage(cards, unrelated, FOLLOW_UP_PAGE).total)
+        val first = FollowUpPage(cards, unrelated + home, FOLLOW_UP_PAGE)
+        assertEquals(11, first.total)
+        assertEquals(cards.take(10), first.visible)
+        assertTrue(first.more)
+        assertFalse(FollowUpPage(cards, listOf(home), 2 * FOLLOW_UP_PAGE).more)
+    }
+
+    @Test fun aDecisionHasAtMostOneLocation() {
+        val row = OpenItem("host", "task", "held_task", "box/a", "home", "", 0, false, "held:2")
+        for (item in listOf(row, row.copy(version = "held:3"), row.copy(version = "bad"),
+            row.copy(expired = true), row.copy(waitsOnTeam = true))) {
+            val location = decisionLocation(answer, item)
+            assertEquals(location == DecisionLocation.Waiting, waitingOnAgents(listOf(answer), mapOf(item.key to item)).isNotEmpty())
+            assertEquals(location == DecisionLocation.NeedsYou, withoutAnswered(listOf(item), mapOf(answer.key to answer)).isNotEmpty())
+        }
+    }
 }

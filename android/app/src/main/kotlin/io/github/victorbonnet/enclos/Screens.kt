@@ -406,12 +406,10 @@ fun InboxScreen(
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
-    val waiting = if (narrowed) emptyList() else {
-        val homes = sorted.filter { it.home }.map { Triple(it.host, it.agent, it.id) }.toSet()
-        waitingOnAgents(model.heldTasks.cards.values, model.needsYou.items)
-            .filter { Triple(it.host, it.agent, it.conversation) in homes }
-    }
     var followUpLimit by remember(narrowed) { mutableStateOf(FOLLOW_UP_PAGE) }
+    val waiting = if (narrowed) null else FollowUpPage(
+        waitingOnAgents(model.heldTasks.cards.values, model.needsYou.items), sorted, followUpLimit,
+    )
     val limited = if (narrowed) emptyList() else model.quietDecisions.statuses
         .filterValues { it.truncated }.keys.sortedBy { it.address }
     // Groups have their own section; the agents' trees hold one-to-one conversations.
@@ -466,19 +464,21 @@ fun InboxScreen(
                             item(key = "needs-you-gap") { Gap(8.dp) }
                         }
                         items(limited, key = { "limited/${it.address}" }) { key ->
-                            SettingRow(Modifier.clickable { openAgent(key.address) }) {
-                                Text("Some held tasks were omitted · ${key.address}", style = Type.small, color = palette.textMuted)
+                            val last = model.quietDecisions.statuses[key]?.observedAt?.let { " · ${Times.ago(it, now)}" }.orEmpty()
+                            SettingRow {
+                                Text("${model.agentLabel(key.address)} · Some held tasks were omitted at last check$last. Check the runtime’s task board.", style = Type.small, color = palette.textMuted)
                             }
                         }
-                        if (waiting.isNotEmpty()) {
-                            item(key = "waiting-on-agents") { ListHeading("Answered · awaiting an update", note = waiting.size.toString()) }
-                            items(waiting.take(followUpLimit), key = { "follow-up/" + heldItemKey(it) }) { card ->
+                        if (waiting != null && waiting.total > 0) {
+                            item(key = "waiting-on-agents") { ListHeading("Answered · waiting on the agent", note = waiting.total.toString()) }
+                            items(waiting.visible, key = { "follow-up/" + heldItemKey(it) }) { card ->
                                 SettingRow(Modifier.clickable { open(card.conversation) }) {
                                     Text(card.ask?.decision ?: card.title, style = Type.name, color = palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    Text("${card.host}/${card.agent} · last known hold ${Times.ago(card.since, now)}", style = Type.small, color = palette.textMuted)
+                                    val offline = if (model.connected(card.host)) "" else "Offline · last known · "
+                                    Text("$offline${card.host}/${card.agent} · held since ${Times.ago(card.since, now)}", style = Type.small, color = palette.textMuted)
                                 }
                             }
-                            if (waiting.size > followUpLimit) item(key = "more-follow-up") {
+                            if (waiting.more) item(key = "more-follow-up") {
                                 SettingRow { TextLink("Show more answers") { followUpLimit += FOLLOW_UP_PAGE } }
                             }
                         }
