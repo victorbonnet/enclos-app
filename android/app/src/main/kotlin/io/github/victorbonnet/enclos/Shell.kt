@@ -347,6 +347,7 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             }
             AgentNameControls(model, agent)
             AgentPhotoControls(model, agent)
+            GoalControls(model, agent, home, openChat)
             Section("Conversations") {
                 model.clashNote(agent)?.let { note ->
                     SettingRow { Text(note, style = Type.small, color = p.textMuted) }

@@ -1253,6 +1253,21 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
         item(key = "agents-header") {
             AgentsHeader(view.total, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
         }
+        val reviews = view.hosts.flatMap { it.sandboxes }.flatMap { it.agents }
+            .filter { model.goalSignals(it, now).isNotEmpty() }
+            .sortedBy { model.goals[it.address]?.due }
+        if (reviews.isNotEmpty()) {
+            item(key = "goal-reviews") { ListHeading("Goals to review", note = reviews.size.toString()) }
+            items(reviews.size, key = { "goal/" + reviews[it].address }) { index ->
+                val agent = reviews[index]
+                SettingRow(Modifier.clickable { openAgent(agent.address) }) {
+                    Text(agent.label, style = Type.name, color = palette.text)
+                    Text(agent.address, style = Type.small, color = palette.textMuted)
+                    Text(model.goals[agent.address]?.objective.orEmpty(), style = Type.body, color = palette.text)
+                    Text(model.goalSignals(agent, now).joinToString(" · "), style = Type.small, color = palette.accent)
+                }
+            }
+        }
         view.hosts.forEach { group ->
             val host = group.host
             val live = model.connected(host)
