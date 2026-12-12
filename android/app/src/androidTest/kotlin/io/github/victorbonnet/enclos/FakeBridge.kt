@@ -325,6 +325,34 @@ internal class FakeBridge(
     fun receivedAll(): List<JSONObject> = sessions.flatMap { it.received }
 
     /**
+     * A bounded snapshot for a timeout's message, read only: each connection
+     * accepted (its index, phase, whether its socket is closed on the bridge's
+     * side, whether its thread is alive), the authenticated sessions (each
+     * registered, and its phase set to `authenticated`, just before the bridge
+     * sends `authenticated`), the authenticated queue [nextSession] reads (a
+     * session is published there only after that send returned, and leaves it
+     * once [nextSession] took it), then the problems. It does not say whether
+     * the `authenticated` message was written to the socket or read by the
+     * app: the bridge keeps no trace of that send's outcome, beyond a session
+     * registered but never published (its send threw, or is still under way).
+     * Synthetic names only; at most [limit] entries of each list, each problem
+     * cut to 200 characters.
+     */
+    fun diagnostic(limit: Int = 8): String {
+        val connections = accepted
+        val shown = connections.take(limit).joinToString { c ->
+            "#${c.index} phase=${c.phase} socketClosed=${c.socketClosed} workerAlive=${c.worker?.isAlive ?: "none"}"
+        }
+        val moreConnections = if (connections.size > limit) " (+${connections.size - limit} more)" else ""
+        val authenticatedSessions = synchronized(this) { sessions.map { "connection ${it.index} session ${it.number}" } }
+        val issues = problems.toList()
+        return "$name: listening=$listening closing=$closing; accepted ${connections.size} [$shown]$moreConnections; " +
+            "authenticated sessions ${authenticatedSessions.size} ${authenticatedSessions.take(limit)}; " +
+            "authenticated queue (published, not yet taken) ${authenticated.size}; " +
+            "problems ${issues.size} ${issues.takeLast(limit).map { it.take(200) }}"
+    }
+
+    /**
      * Closes the server socket and every connection accepted, in any phase;
      * waits up to [closeWithinMillis] for the accept loop and every
      * connection's thread to end. Throws [NotClosed] naming what it could not

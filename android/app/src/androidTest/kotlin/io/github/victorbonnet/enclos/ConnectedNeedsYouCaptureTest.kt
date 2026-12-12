@@ -280,8 +280,8 @@ class ConnectedNeedsYouCaptureTest {
         run.note("activity ${owner.activityId} model ${owner.modelId} pid ${Process.myPid()}")
 
         // ---- connected and synced: each bridge's sentinel, sent after its sync, is in the model
-        val s1 = b1.nextSession() ?: setupFail("${s.h1}'s bridge authenticated no connection: ${b1.problems}")
-        val s2 = b2.nextSession() ?: setupFail("${s.h2}'s bridge authenticated no connection: ${b2.problems}")
+        val s1 = b1.nextSession() ?: setupFail("${s.h1}'s bridge authenticated no connection: ${connectionDiagnostic(model, s, b1, b2)}")
+        val s2 = b2.nextSession() ?: setupFail("${s.h2}'s bridge authenticated no connection: ${connectionDiagnostic(model, s, b1, b2)}")
         awaitSentinel(model, "${s.h1}/${s.agent}", "sync-1")
         awaitSentinel(model, "${s.h2}/${s.agent}", "sync-1")
         setup(onMain { model.connected(s.h1) && model.connected(s.h2) }) { "not both connected: ${onMain { model.links.toMap() }}" }
@@ -506,6 +506,26 @@ class ConnectedNeedsYouCaptureTest {
         assertTrue("C82 FAIL: the app sent $actions by $label", actions.isEmpty())
         val unclassified = sent.filter { it !in reads }
         setup(unclassified.isEmpty()) { "the app sent $unclassified by $label: neither a read nor a known write; classify it" }
+    }
+
+    /**
+     * For a timeout waiting for a synthetic bridge's authenticated session: the
+     * Activity model's readiness and both synthetic hosts' links, read once at
+     * the timeout, then each bridge's own snapshot ([FakeBridge.diagnostic]).
+     * Read only, bounded, synthetic names only; a model read that fails is
+     * named, never in the timeout's place. It waits for nothing and retries nothing.
+     */
+    private fun connectionDiagnostic(model: AppModel, s: Synthetic, b1: FakeBridge, b2: FakeBridge): String {
+        fun link(l: HostLink?): String = when (l) {
+            null -> "none"
+            is HostLink.Connecting -> "Connecting(lastEnded=${l.lastEnded?.take(160)})"
+            is HostLink.Connected -> "Connected"
+            is HostLink.Ended -> "Ended(${l.why.take(160)})"
+        }
+        val app = runCatching {
+            onMain { "model ready=${model.ready}; links ${s.h1}=${link(model.links[s.h1])} ${s.h2}=${link(model.links[s.h2])}" }
+        }.getOrElse { "model not read: ${it.javaClass.simpleName}" }
+        return "$app; bridge ${b1.diagnostic()}; bridge ${b2.diagnostic()}"
     }
 
     // ---- focused safety controls -----------------------------------------------------------------
