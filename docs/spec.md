@@ -59,7 +59,7 @@ Push previews for questions, runtime approvals and newly held tasks start with *
 
 - **One notification per conversation**, replaced by the next, and **one channel per agent and host**, named "`<agent>` on `<host>`", so the person can silence one agent in the system's settings.
 - **Tapping it** opens the app on that conversation of that host, once the phone holds it (after the sync the connection starts, for a new one); going anywhere else first drops it. Opening a conversation takes its notification away.
-- **Forgetting a host**, or pairing it again, takes away what the phone showed of it: its notifications, its agents' channels, and the last `seq` shown in each conversation (a bridge paired again may count from the start).
+- **Forgetting a host**, or pairing it again, takes away what the phone showed of it: its notifications, its agents' channels, and the last `seq` shown in each conversation (a bridge paired again may count from the start). A file being fetched from a host whose connection ends or is opened again, as pairing again does, stops and says so; asked again, it goes on from where it was.
 - **The permission**: on Android 13 and later the app asks once to show notifications, when push is on and the first host is paired. A push it may not show is not counted as shown.
 
 Not built: the Reply and Mark read actions; fetching the message in the background (it comes with the next sync); telling the person, in the app, that its notifications are off in the system's settings.

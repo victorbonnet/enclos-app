@@ -1269,24 +1269,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * message after the newest kept. [foreground] opens it, and [ended] again.
      */
     fun connect(host: Host) {
-        provisioningEnded(host.name)
-        pause.ended(host.name)
-        auditEnded(host.name)
-        usageEnded(host.name)
-        agentNames.ended(host.name)
-        routines.ended(host.name)
-        models.ended(host.name)
-        questions.ended(host.name)
-        needsYou.ended(host.name)
-        reminderDismissals.ended(host.name)
-        heldTasks.ended(host.name)
-        quietDecisions.ended(host.name)
-        featureProgress.ended(host.name)
-        taskBoard.ended(host.name)
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
-        activities.ended(host.name)
-        tasks.ended(host.name)
-        taskDetails.ended(host.name)
+        connectionGone(host.name)
         // A connection replaced says nothing more ([ended] is not called): what went over it may be lost.
         connections.remove(host.name)?.let {
             it.close()
@@ -1329,49 +1313,60 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Everything that lived on [host]'s connection and is unknown without it:
+     * requests in flight end, and what only the bridge can say is asked again
+     * by the next connection. The one list: [connect] runs it for the
+     * connection it replaces, and [ended] for the one that ended, so a client
+     * added here is reset on both paths.
+     */
+    private fun connectionGone(host: String) {
+        auditEnded(host)
+        usageEnded(host)
+        provisioningEnded(host)
+        pause.ended(host)
+        deletion.ended(host)
+        forgetting.ended(host)
+        clearArchiveRequests(host, "The connection ended before the archive state was confirmed. Reconnect to check it.")
+        routines.ended(host)
+        models.ended(host)
+        questions.ended(host)
+        needsYou.ended(host)
+        reminderDismissals.ended(host)
+        heldTasks.ended(host)
+        quietDecisions.ended(host)
+        featureProgress.ended(host)
+        taskBoard.ended(host)
+        agentNames.ended(host)
+        agentImages.ended(host)
+        approvalsFresh[host] = false
+        policyConnectionEnded(host)
+        pendingApprovalActions.keys.filter { it.startsWith("$host/") }.forEach { pendingApprovalActions.remove(it) }
+        // Its agents' commands come again with the next connection.
+        commands.keys.filter { it.startsWith("$host/") }.forEach { commands.remove(it) }
+        // What its agents were doing is live state: unknown until the next connection says it.
+        activities.ended(host)
+        tasks.ended(host)
+        taskDetails.ended(host)
+        // Files being fetched from it stop; asked again, they go on from where they were.
+        fetching.keys.filter { it.host == host }.forEach {
+            fetching.remove(it)
+            asked.values.removeAll { key -> key == it }
+            files[it] = FileState.Failed("the connection ended")
+        }
+    }
+
+    /**
      * [host]'s connection ended: says why, and tries again while the app is
      * in the foreground, waiting longer after each failure (2 s, 4 s, … 60 s).
      * The phone ends connections on its own, such as when it locks.
      */
     private fun ended(host: Host, why: String) {
-        auditEnded(host.name)
-        usageEnded(host.name)
         connections.remove(host.name)
-        provisioningEnded(host.name)
-        pause.ended(host.name)
-        deletion.ended(host.name)
-        forgetting.ended(host.name)
-        clearArchiveRequests(host.name, "The connection ended before the archive state was confirmed. Reconnect to check it.")
-        routines.ended(host.name)
-        models.ended(host.name)
-        questions.ended(host.name)
-        needsYou.ended(host.name)
-        reminderDismissals.ended(host.name)
-        heldTasks.ended(host.name)
-        quietDecisions.ended(host.name)
-        featureProgress.ended(host.name)
-        taskBoard.ended(host.name)
-        agentNames.ended(host.name)
-        agentImages.ended(host.name)
-        approvalsFresh[host.name] = false
-        policyConnectionEnded(host.name)
-        pendingApprovalActions.keys.filter { it.startsWith("${host.name}/") }.forEach { pendingApprovalActions.remove(it) }
+        connectionGone(host.name)
         links[host.name] = HostLink.Ended(why)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
         conversationWorkEnded(host.name)
-        // Its agents' commands come again with the next connection.
-        commands.keys.filter { it.startsWith("${host.name}/") }.forEach { commands.remove(it) }
-        // What its agents were doing is live state: unknown until the next connection says it.
-        activities.ended(host.name)
-        tasks.ended(host.name)
-        taskDetails.ended(host.name)
-        // Files being fetched from it stop; asked again, they go on from where they were.
-        fetching.keys.filter { it.host == host.name }.forEach {
-            fetching.remove(it)
-            asked.values.removeAll { key -> key == it }
-            files[it] = FileState.Failed("the connection ended")
-        }
         if (!foreground) return
         val n = failures.getOrDefault(host.name, 0)
         failures[host.name] = n + 1
