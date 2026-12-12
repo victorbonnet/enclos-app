@@ -152,6 +152,11 @@ class FirstFileSendTest {
                     if (opened) ConversationScreen(model, id) {}
                     else InboxScreen(model, "agent", false, false, { opened = true }, {}, {}, {}, {}, {})
                 } }
+                // InboxScreen searches off the main thread. Compose can be idle
+                // before the matching conversation has entered the merged tree.
+                compose.waitUntil(5_000L) {
+                    compose.onAllNodesWithText("No name yet").fetchSemanticsNodes().size == 1
+                }
                 compose.onNodeWithText("No name yet").performClick()
                 compose.onNodeWithText("Retry original message").assertExists()
                 compose.onNodeWithText("Discard").assertExists()

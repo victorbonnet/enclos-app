@@ -406,6 +406,12 @@ fun InboxScreen(
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
+    var followUpLimit by remember(narrowed) { mutableStateOf(FOLLOW_UP_PAGE) }
+    val waiting = if (narrowed) null else FollowUpPage(
+        waitingOnAgents(model.heldTasks.cards.values, model.needsYou.items), sorted, followUpLimit,
+    )
+    val limited = if (narrowed) emptyList() else model.quietDecisions.statuses
+        .filterValues { it.truncated }.keys.sortedBy { it.address }
     // Groups have their own section; the agents' trees hold one-to-one conversations.
     val groupsFound = found.filter { it.conversation.group }
     val direct = sorted.filter { !it.group }
@@ -431,7 +437,7 @@ fun InboxScreen(
                     "Pair a host →",
                     pair,
                 )
-                sorted.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> Empty(
+                sorted.isEmpty() && limited.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> Empty(
                     if (archivedOnly) "No archived conversation." else "No active conversation yet.",
                     if (archivedOnly) "Archived conversations stay here until you unarchive them." else "Start one below, or find archived conversations with the archive filter above.",
                 )
@@ -456,6 +462,25 @@ fun InboxScreen(
                                 } }
                             }
                             item(key = "needs-you-gap") { Gap(8.dp) }
+                        }
+                        items(limited, key = { "limited/${it.address}" }) { key ->
+                            val last = model.quietDecisions.statuses[key]?.observedAt?.let { " · ${Times.ago(it, now)}" }.orEmpty()
+                            SettingRow {
+                                Text("${model.agentLabel(key.address)} · Some held tasks were omitted at last check$last. Check the runtime’s task board.", style = Type.small, color = palette.textMuted)
+                            }
+                        }
+                        if (waiting != null && waiting.total > 0) {
+                            item(key = "waiting-on-agents") { ListHeading("Answered · waiting on the agent", note = waiting.total.toString()) }
+                            items(waiting.visible, key = { "follow-up/" + heldItemKey(it) }) { card ->
+                                SettingRow(Modifier.clickable { open(card.conversation) }) {
+                                    Text(card.ask?.decision ?: card.title, style = Type.name, color = palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    val offline = if (model.connected(card.host)) "" else "Offline · last known · "
+                                    Text("$offline${card.host}/${card.agent} · held since ${Times.ago(card.since, now)}", style = Type.small, color = palette.textMuted)
+                                }
+                            }
+                            if (waiting.more) item(key = "more-follow-up") {
+                                SettingRow { TextLink("Show more answers") { followUpLimit += FOLLOW_UP_PAGE } }
+                            }
                         }
                         val groupsShown = shown(InboxSection.Groups)
                         val agentsShown = shown(InboxSection.Agents)
