@@ -63,11 +63,12 @@ class RuntimeUpdateScreenshotTest {
                 Gap(22.dp)
             }
             SectionLabel("Runs on")
-            InfoLine("Runtime", "Hermes 0.23.1")
+            InfoLine("Runtime", if (state == State.Success) "Hermes 0.23.2" else "Hermes 0.23.1")
             InfoLine("Latest", when (state) {
                 State.Unsupported -> "Not available from this host"
                 State.NoLatest -> "Latest version not available"
                 State.Current -> "0.23.1 · current"
+                State.Success -> "Update result shown below"
                 else -> "0.23.2 available · not checked with this host's enclos yet"
             })
             if (state == State.Available || state == State.ConfirmUnknown || state == State.ConfirmKnown || state == State.ConfirmZero) {
