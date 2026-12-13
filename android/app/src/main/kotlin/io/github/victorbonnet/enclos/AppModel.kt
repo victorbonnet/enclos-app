@@ -508,16 +508,33 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connected = ::connected,
         // Kept even before its Home is known: a sync sends a held card, never its first message again.
         accepts = { card -> paired.any { it.name == card.host } && ConversationKey(card.host, card.conversation) !in deletion.deleted },
-        changed = { card -> save { heldTask(card) } },
+        // Saved by [persist] before shown.
+        changed = {},
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) == true },
         dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },
         quiet = { card ->
             quietDecisions.gate(card, needsYou.items[heldItemKey(card)], needsYou.freshHosts[card.host] == true)
         },
-        // A complete snapshot's cards: one SQLite transaction, all or none.
-        committed = { cards -> save { heldTasks(cards) } },
+        committed = {},
+        persist = ::persistHeldTasks,
     )
+
+    /**
+     * Writes held cards with their fences, a live card or a complete snapshot's: one SQLite
+     * transaction, all or none, on [saving] after every write asked before it; then [done], on
+     * the main thread, in that same order, with what was made of each, or null when the write
+     * failed (its type only is logged, never a card's text).
+     */
+    private fun persistHeldTasks(cards: List<HeldTask>, done: (List<HeldTaskOutcome>?) -> Unit) = saving.execute {
+        val outcomes = if (cards.isEmpty()) emptyList() else try {
+            store.heldTasks(cards)
+        } catch (e: RuntimeException) {
+            android.util.Log.w("enclos", "held tasks not kept on the phone: ${e.javaClass.simpleName}")
+            null
+        }
+        ui { done(outcomes) }
+    }
 
     /**
      * The person asked to check a held decision again: a fresh index and that agent's status,
@@ -1634,6 +1651,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 approvalsFresh[host.name] = true
                 dropTasks(tasks.synced(host.name))
                 questions.synced(host.name)
+                // Applied once the held cards sent before it are kept and shown.
                 heldTasks.synced(host.name)
                 pause.synced(host.name)
                 // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.

@@ -44,6 +44,8 @@ class QuietDecisionSurfacesTest {
         model.heldTasks.authenticated(host, answers = answers)
         model.heldTasks.merge(card)
         model.heldTasks.synced(host)
+        // Held cards are shown once written.
+        model.flushSaving()
     }
 
     @After fun close() {
@@ -314,6 +316,7 @@ class QuietDecisionSurfacesTest {
         model.conversations.add(home)
         model.agents.add(Agent(host, agent, "hermes", emptyList(), displayName = "Backoff agent"))
         assertTrue(model.heldTasks.merge(answered))
+        model.flushSaving()
         var opened: String? = null
 
         compose.setContent {

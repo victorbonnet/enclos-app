@@ -328,6 +328,73 @@ fun newestHeldTask(current: HeldTask?, incoming: HeldTask): HeldTask =
     if (current == null || current.key != incoming.key || incoming.revision > current.revision) incoming else current
 
 /**
+ * A card key's fence, kept on the phone with the card in one transaction: the highest bridge
+ * revision kept for the key and a digest of that card's content ([heldTaskDigest]), never its
+ * text. A card below it is stale; one at it with another digest is a conflict. It stays when its
+ * card row is dropped (a Home not kept, a row that no longer reads), so an older card cannot come
+ * back; it goes with the conversation, the host or the cache. App-local: no bridge sends one.
+ */
+data class HeldTaskFence(val revision: Long, val digest: String)
+
+/** What keeping a card made of it, against its key's [HeldTaskFence]. */
+enum class HeldTaskOutcome {
+    /** Above the fence, or none: kept, the card and its new fence together. */
+    Kept,
+
+    /** The card the fence holds: nothing new to keep. */
+    Same,
+
+    /** Below the fence: not kept, so an older card never comes back. */
+    Stale,
+
+    /** At the fence's revision with other content: the kept card stays, nothing is written or retired. */
+    Conflict,
+
+    /** Not kept at all: its conversation was deleted. */
+    Refused,
+}
+
+/** [incoming] against [fence], the key's: see [HeldTaskOutcome]. */
+fun heldTaskOutcome(fence: HeldTaskFence?, incoming: HeldTask): HeldTaskOutcome = when {
+    fence == null || incoming.revision > fence.revision -> HeldTaskOutcome.Kept
+    incoming.revision < fence.revision -> HeldTaskOutcome.Stale
+    fence.digest == heldTaskDigest(incoming) -> HeldTaskOutcome.Same
+    else -> HeldTaskOutcome.Conflict
+}
+
+/** [card]'s fence, were it kept. */
+fun heldTaskFence(card: HeldTask): HeldTaskFence = HeldTaskFence(card.revision, heldTaskDigest(card))
+
+/**
+ * A digest of every field of [card] but its host (part of the key): SHA-256 over each field,
+ * length-prefixed, so equal cards, and only those, digest the same, whatever JSON library wrote
+ * them. Its prefix names this encoding.
+ */
+internal fun heldTaskDigest(card: HeldTask): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    fun field(value: Any?) {
+        if (value == null) {
+            digest.update(0)
+            return
+        }
+        val bytes = value.toString().toByteArray(Charsets.UTF_8)
+        digest.update(1)
+        digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+        digest.update(bytes)
+    }
+    listOf(
+        card.agent, card.conversation, card.task, card.title, card.assignee, card.reason, card.lastError, card.since,
+        card.resume, card.stateWire, card.revision, card.resumable, card.answer,
+    ).forEach(::field)
+    val ask = card.ask
+    field(ask?.let { "ask" })
+    if (ask != null) {
+        field(ask.decision); field(ask.blocked); field(ask.choices.size); ask.choices.forEach(::field); field(ask.recommended)
+    }
+    return "h1:" + digest.digest().joinToString("") { "%02x".format(it) }
+}
+
+/**
  * For each task, the newest message of [lines] that introduced its card (`notify`, from the
  * agent, linked by `held_task`): the card is drawn there, once, and an earlier introduction of
  * the same task (one held again) keeps its readable text.

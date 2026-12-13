@@ -60,6 +60,8 @@ class HeldTaskSnapshotAppModelTest {
     private fun FakeBridge.deliverPlain(plain: String) {
         assertNull(connection.receivePlain(plain))
         shadowOf(Looper.getMainLooper()).idle()
+        // Held cards are written before they are shown.
+        model.flushSaving()
     }
 
     private fun FakeBridge.authenticate(snapshots: Boolean = true) {
@@ -201,6 +203,37 @@ class HeldTaskSnapshotAppModelTest {
         assertEquals(true, model.heldTasks.uncertain[card.key])
         assertEquals("$host did not send this task when it synced. The task may have resumed.", model.heldTasks.notes[card.key])
         assertTrue(reconnected.ofType("held_task.resume").isEmpty())
+    }
+
+    @Test fun a_card_and_the_sync_end_after_it_apply_in_order_once_written() {
+        bridge.authenticate(snapshots = false)
+        // Both frames before the saving thread or the main thread runs anything.
+        assertNull(bridge.connection.receivePlain(frame("held_task", "held_task" to card.json()).toString()))
+        assertNull(bridge.connection.receivePlain(frame("synced").toString()))
+        assertTrue(model.heldTasks.cards.isEmpty())
+        model.flushSaving()
+        assertEquals(card, model.heldTasks.cards[card.key])
+        assertNull(model.heldTasks.unavailable(card))
+    }
+
+    @Test fun a_live_card_the_phone_cannot_keep_is_not_shown_and_the_kept_one_is_not_current() {
+        bridge.authenticate(snapshots = false)
+        bridge.deliver("held_task", "held_task" to card.json())
+        bridge.deliver("synced")
+        assertNull(model.heldTasks.unavailable(card))
+        val db = model.field<Store>("store").writableDatabase
+        // Test-only failure: the fence cannot be written, so the transaction rolls back.
+        db.execSQL("CREATE TRIGGER fail_fences BEFORE UPDATE ON held_task_fences BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        val newer = card.copy(revision = 4, stateWire = "released")
+        bridge.deliver("held_task", "held_task" to newer.json())
+        assertEquals(card, model.heldTasks.cards[card.key])
+        assertEquals(3L, model.field<Store>("store").readableDatabase.rawQuery("SELECT revision FROM held_tasks", null).use { it.moveToFirst(); it.getLong(0) })
+        assertFalse(model.heldTasks.canResume(card))
+        db.execSQL("DROP TRIGGER fail_fences")
+        bridge.deliver("held_task", "held_task" to newer.json())
+        assertEquals(newer, model.heldTasks.cards[card.key])
+        assertEquals(setOf(card.task), savedTasks())
+        assertEquals(4L, model.field<Store>("store").readableDatabase.rawQuery("SELECT revision FROM held_task_fences", null).use { it.moveToFirst(); it.getLong(0) })
     }
 
     @Test fun the_store_saves_a_batch_keeping_the_newest_revision_of_each_card() {
