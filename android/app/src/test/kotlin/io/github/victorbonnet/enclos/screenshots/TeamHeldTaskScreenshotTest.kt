@@ -253,7 +253,8 @@ class TeamHeldTaskScreenshotTest {
         val model = fixture()
         try {
             model.lines[card.conversation] = listOf(Line(4, "agent", "Earlier", "reply", now - 60))
-            model.index(row)
+            model.index(row.copy(availability = "current"))
+            model.quietDecisions.statuses[AgentKey(card.host, card.agent)] = HoldStatus("current")
             compose.setContent {
                 EnclosTheme(dark = false) {
                     ConversationScreen(model, card.conversation) {}
@@ -267,6 +268,28 @@ class TeamHeldTaskScreenshotTest {
             compose.onNodeWithText("Resume task").assertDoesNotExist()
             compose.onNodeWithText("Open task").assertHasClickAction().performClick()
             compose.runOnIdle { assertEquals(card, model.taskDetails.held) }
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    @Test fun stale_agent_status_keeps_unlinked_hold_in_full_card_fallback() {
+        val model = fixture()
+        try {
+            model.lines[card.conversation] = listOf(Line(4, "agent", "Earlier", "reply", now - 60))
+            model.index(row.copy(availability = "current"))
+            model.quietDecisions.statuses[AgentKey(card.host, card.agent)] = HoldStatus("stale")
+            compose.setContent {
+                EnclosTheme(dark = false) {
+                    ConversationScreen(model, card.conversation) {}
+                    TaskSheet(model) {}
+                }
+            }
+
+            compose.onNodeWithText("Resume task").assertDoesNotExist()
+            compose.onNodeWithText("Held · 2 hours ago · Waiting on Reviewer").assertDoesNotExist()
+            compose.onNodeWithText("Held task").assertExists()
+            compose.onNodeWithText(card.title).assertExists()
         } finally {
             model.endFixture()
         }

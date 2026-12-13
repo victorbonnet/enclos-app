@@ -1977,7 +1977,11 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             model.heldTasks.unlinked(conversation, introductions.keys).asReversed().forEach { card ->
                 item(key = "held-${card.agent}/${card.task}") {
                     Arriving {
-                        val teamOwned = card.ask == null && model.needsYou.currentTeamHold(card) != null &&
+                        val ownership = model.needsYou.currentTeamHold(card)
+                        val status = model.quietDecisions.statuses[AgentKey(card.host, card.agent)]
+                        val ownershipCurrent = ownership != null &&
+                            (ownership.availability == null || status == null || status.availability == "current")
+                        val teamOwned = card.ask == null && ownershipCurrent &&
                             card.key !in model.heldTasks.gone && card.key !in model.heldTasks.unreadable &&
                             card.key !in model.heldTasks.pending && card.key !in model.heldTasks.uncertain && card.key !in model.heldTasks.notes
                         if (teamOwned) {
