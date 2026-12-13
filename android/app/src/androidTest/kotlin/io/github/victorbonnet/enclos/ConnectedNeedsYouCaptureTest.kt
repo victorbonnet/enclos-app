@@ -14,10 +14,14 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
 import android.util.Xml
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.WindowInsets
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -43,6 +47,7 @@ import java.io.File
 import java.security.SecureRandom
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 /**
  * #82's capture support: the production Needs you sheet of a held task, its
@@ -501,6 +506,874 @@ class ConnectedNeedsYouCaptureTest {
             awaitSentinel(model, "$host/lab/lead", "barrier-$label")
         }
         val sent = (b1.receivedAll() + b2.receivedAll()).map { it.optString("type") }
+        run.note("barrier $label: received ${sent.groupingBy { it }.eachCount()}")
+        val actions = sent.filter { it in writes }
+        assertTrue("C82 FAIL: the app sent $actions by $label", actions.isEmpty())
+        val unclassified = sent.filter { it !in reads }
+        setup(unclassified.isEmpty()) { "the app sent $unclassified by $label: neither a read nor a known write; classify it" }
+    }
+
+    /** Synthetic three-agent fixture for the Agents working count and Working only scenario. */
+    private class AgentsSynthetic(val nonce: String) {
+        val host = "c82-agents-$nonce"
+        val alpha = "lab/alpha"
+        val beta = "lab/beta"
+        val gamma = "lab/gamma"
+        val alphaLabel = "Synthetic Alpha"
+        val betaLabel = "Synthetic Beta"
+        val gammaLabel = "Synthetic Gamma"
+        val noMatchQuery = "nomatch-$nonce"
+    }
+
+    /**
+     * Connected native verification of the Agents working count and Working only
+     * explanation state on the real [MainActivity] over one synthetic [FakeBridge]:
+     * three synthetic agents (two working via `agent.activity`, one idle).
+     *
+     * Scope is strictly bounded to native accessibility nodes/actions on this single-host
+     * fixture; it does not cover TalkBack, rotation, pager retention, backgrounding, or
+     * edge-to-edge insets.
+     */
+    @Test
+    fun agents_working_count_and_working_only_explanation_state() {
+        val run = start("agents-working-count")
+        val s = AgentsSynthetic(run.nonce)
+        val hooks = Hooks.now()
+        // Refused before anything is taken: read only.
+        refuseOccupied(AppStores(target), run)
+        run.metadata(instrumentation, "agents_working_count_and_working_only_explanation_state", s.nonce, listOf(s.host))
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+        val owner = ActivityOwner(fixture, run)
+        val native = Native(instrumentation.uiAutomation, target.packageName, run)
+        withNative(native, run) { owner.around { agentsWorkingCountScenario(fixture, owner, native, run, s) } }
+        assertGivenBack(owner, fixture, hooks, listOf(s.host), run, bridges = 1)
+        assertTrue("SETUP: UiAutomation's flags not restored", native.restored())
+    }
+
+    private fun agentsScript(s: AgentsSynthetic): BridgeScript {
+        val now = System.currentTimeMillis() / 1000
+        fun agent(name: String, label: String) = JSONObject()
+            .put("agent", name)
+            .put("runtime", "hermes")
+            .put("capabilities", JSONArray(listOf("typing", "activity")))
+            .put("display_name", label)
+        fun activity(agent: String, doing: JSONArray, since: Long) = message(
+            "agent.activity",
+            "agent" to agent,
+            "doing" to doing,
+            "since" to since,
+        )
+        return BridgeScript(
+            capabilities = emptyList(),
+            agents = listOf(
+                agent(s.alpha, s.alphaLabel),
+                agent(s.beta, s.betaLabel),
+                agent(s.gamma, s.gammaLabel),
+            ),
+            // Delivered after agents.list on the same ordered connection, before synced + sync-1 sentinel.
+            sync = listOf(
+                activity(s.alpha, JSONArray().put(JSONObject().put("kind", "task").put("task", "t-${s.nonce}-alpha")), now - 60),
+                activity(s.beta, JSONArray().put(JSONObject().put("kind", "routine").put("routine", "r-${s.nonce}-beta")), now - 30),
+                activity(s.gamma, JSONArray(), 0),
+            ),
+            sentinelAgent = s.alpha,
+        )
+    }
+
+    private fun agentsWorkingCountScenario(
+        fixture: ReplacementFixture,
+        owner: ActivityOwner,
+        native: Native,
+        run: Run,
+        s: AgentsSynthetic,
+    ) {
+        run.note("agents working count scenario starts")
+        fixture.acquire()
+        val bridge = fixture.pair(s.host, agentsScript(s))
+        fixture.beforeModel()
+        fixture.holdModel(owner::endActivity)
+        val activity = owner.launch(instrumentation)
+        val model = owner.model!!
+        run.note("activity ${owner.activityId} model ${owner.modelId} pid ${Process.myPid()}")
+
+        // ---- connected and synced: wait for the consumed sync-1 sentinel after agents.list + agent.activity
+        val session = bridge.nextSession() ?: setupFail("${s.host}'s bridge authenticated no connection: ${bridge.problems}")
+        awaitSentinel(model, "${s.host}/${s.alpha}", "sync-1")
+        setup(onMain { model.connected(s.host) }) { "${s.host} is not connected: ${onMain { model.links.toMap() }}" }
+        onMain {
+            val listed = roster(listOf(s.host), model.agents)
+            setup(listed.size == 3) { "expected 3 synthetic agents on ${s.host}, got ${listed.map { it.address }}" }
+            val workingCountInModel = listed.count(model::showsWorking)
+            setup(workingCountInModel == 2) { "expected 2 working agents in model, got $workingCountInModel" }
+            setup(model.activityOf("${s.host}/${s.alpha}")?.label == "working on a task") { "alpha activity missing: ${model.activityOf("${s.host}/${s.alpha}")}" }
+            setup(model.activityOf("${s.host}/${s.beta}")?.label == "running a routine") { "beta activity missing: ${model.activityOf("${s.host}/${s.beta}")}" }
+            setup(model.activityOf("${s.host}/${s.gamma}") == null) { "gamma expected idle: ${model.activityOf("${s.host}/${s.gamma}")}" }
+            setup(!model.agentsWorkingOnly.value) { "Working only expected off at start" }
+        }
+        agentsBarrier(model, session, s.host, s.alpha, bridge, "agents-synced", run)
+
+        // ---- 1. Navigate to Agents: verify connected roster + nonzero `2 working` count (collapsed)
+        native.clickUnique("Agents tab") { it.clickable && it.desc == "Agents" }
+        val totalNode = native.waitNode("3 agents total") { it.visible && it.desc == "3 agents total" }
+        val initialCount = native.waitNode("2 working count (initial)") { workingCount(2)(it) }
+        val collapsedSemantics = native.nodes().filter { it.visible && (it.text == "2 working" || it.desc == "2 working, agents shown at work" || (it.clickable && it.texts.any { text -> text == "2 working, agents shown at work" })) }
+        run.note("working-count semantics at initial collapsed state: " + collapsedSemantics.joinToString(" | ") { "depth=${it.depth}, text=${it.text}, desc=${it.desc}, state=${it.state}, class=${it.className}, clickable=${it.clickable}, enabled=${it.enabled}, label=${it.clickLabel}, bounds=${it.bounds}, window=${it.window}" })
+        assertWorkingCount(
+            native,
+            initialCount,
+            context = "initial connected roster",
+            expectedEnabled = true,
+            expectedClickLabel = "Expand work count explanation",
+            expectedState = "Collapsed",
+        )
+        val initialSwitch = native.waitNode("Working only switch (initial)") { workingOnlySwitch(it) }
+        assertFalse("C82 FAIL (initial): Working only switch unexpectedly checked", initialSwitch.checked)
+        assertEquals("C82 FAIL (initial): explanation visible while collapsed", 0, visibleExplanationCount(native))
+        assertHeaderArrangement(activity, totalNode, initialCount, initialSwitch, run, "connected-default-collapsed")
+        val alphaRow = native.waitNode("Synthetic Alpha row") { it.visible && it.clickable && it.clickLabel == "Open ${s.alphaLabel}" }
+        val betaRow = native.waitNode("Synthetic Beta row") { it.visible && it.clickable && it.clickLabel == "Open ${s.betaLabel}" }
+        val gammaRow = native.waitNode("Synthetic Gamma row") { it.visible && it.clickable && it.clickLabel == "Open ${s.gammaLabel}" }
+        assertTrue("C82 FAIL (initial): Alpha row missing task activity: ${alphaRow.texts}", "working on a task" in alphaRow.texts)
+        assertTrue("C82 FAIL (initial): Beta row missing routine activity: ${betaRow.texts}", "running a routine" in betaRow.texts)
+        assertTrue("C82 FAIL (initial): Gamma row expected idle status: ${gammaRow.texts}", "no message yet" in gammaRow.texts)
+        native.capture("agents-roster-initial")
+
+        // ---- 2. Count unaffected by a search yielding no matches
+        val searchDescription = native.waitNode("Agents search description") { it.visible && it.desc == "Search sandboxes and agents" }
+        val searchField = native.waitNode("Agents search editable field") {
+            it.visible && it.editable && it.className == "android.widget.EditText" && it.window == searchDescription.window && it.bounds == searchDescription.bounds
+        }
+        assertEquals("C82 FAIL (search): expected one editable field within the labelled search control", 1, native.nodes().count {
+            it.visible && it.editable && it.className == "android.widget.EditText" && it.window == searchDescription.window && it.bounds == searchDescription.bounds
+        })
+        native.setText("Agents search field", s.noMatchQuery) {
+            it.visible && it.editable && it.className == "android.widget.EditText" && it.window == searchField.window && it.bounds == searchField.bounds
+        }
+        native.waitNode("No sandbox or agent matches") { it.visible && it.text == "No sandbox or agent matches." }
+        native.waitGone("Synthetic Alpha hidden by search") { it.clickLabel == "Open ${s.alphaLabel}" }
+        native.waitNode("3 agents total during search") { it.visible && it.desc == "3 agents total" }
+        val countDuringSearch = native.waitNode("2 working count during no-match search") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            countDuringSearch,
+            context = "no-match search",
+            expectedEnabled = true,
+            expectedClickLabel = "Expand work count explanation",
+            expectedState = "Collapsed",
+        )
+        assertEquals("C82 FAIL (no-match search): explanation visible while collapsed", 0, visibleExplanationCount(native))
+        native.capture("agents-search-no-match")
+        native.clickUnique("Clear the search") { it.clickable && it.desc == "Clear the search" }
+        native.waitGone("No sandbox or agent matches cleared") { it.text == "No sandbox or agent matches." }
+        native.waitNode("Synthetic Gamma restored after search") { it.visible && it.clickable && it.clickLabel == "Open ${s.gammaLabel}" }
+
+        // ---- 3. Collapsed -> expanded tap
+        native.clickUnique("2 working count (expand)") { workingCountButton(2)(it) }
+        native.waitNode("work explanation expanded") { it.visible && it.text == WORK_EXPLANATION }
+        val expandedCount = native.waitNode("2 working count (expanded)") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            expandedCount,
+            context = "after expand tap",
+            expectedEnabled = true,
+            expectedClickLabel = "Collapse work count explanation",
+            expectedState = "Expanded",
+        )
+        assertEquals("C82 FAIL (expanded): expected 1 explanation node", 1, visibleExplanationCount(native))
+        native.capture("agents-count-expanded")
+
+        // ---- 4. Working only on keeps explanation visible and count unavailable/disabled
+        native.clickUnique("Working only on (from expanded)") { workingOnlySwitch(it) }
+        native.waitNode("Working only checked (from expanded)") { workingOnlySwitch(it) && it.checked }
+        val heldFromExpanded = native.waitNode("2 working count disabled (from expanded)") { workingCount(2)(it) }
+        native.waitGone("idle Gamma hidden by Working only") { it.clickLabel == "Open ${s.gammaLabel}" }
+        native.waitNode("Alpha remains under Working only") { it.visible && it.clickable && it.clickLabel == "Open ${s.alphaLabel}" }
+        native.waitNode("Beta remains under Working only") { it.visible && it.clickable && it.clickLabel == "Open ${s.betaLabel}" }
+        assertWorkingCount(
+            native,
+            heldFromExpanded,
+            context = "Working only on (from expanded)",
+            expectedEnabled = false,
+            expectedClickLabel = null,
+            expectedState = "Shown while Working only is on",
+        )
+        assertEquals("C82 FAIL (Working only from expanded): expected 1 explanation node", 1, visibleExplanationCount(native))
+        native.capture("agents-working-only-from-expanded")
+
+        // ---- 5. Tapping that unavailable count cannot collapse the explanation
+        native.attemptUnavailableTap("2 working count (held from expanded)") { workingCountButton(2)(it) }
+        val afterUnavailableTap = native.waitNode("2 working count still disabled") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            afterUnavailableTap,
+            context = "after unavailable tap (from expanded)",
+            expectedEnabled = false,
+            expectedClickLabel = null,
+            expectedState = "Shown while Working only is on",
+        )
+        assertEquals("C82 FAIL (after unavailable tap): explanation collapsed", 1, visibleExplanationCount(native))
+        assertTrue("C82 FAIL (after unavailable tap): Working only turned off", onMain { model.agentsWorkingOnly.value })
+
+        // ---- 6. Turning Working only off restores expanded state
+        native.clickUnique("Working only off (restore expanded)") { workingOnlySwitch(it) }
+        native.waitNode("Working only unchecked (restore expanded)") { workingOnlySwitch(it) && !it.checked }
+        val restoredExpanded = native.waitNode("2 working count restored expanded") { workingCount(2)(it) && it.enabled }
+        native.waitNode("idle Gamma restored (expanded)") { it.visible && it.clickable && it.clickLabel == "Open ${s.gammaLabel}" }
+        assertWorkingCount(
+            native,
+            restoredExpanded,
+            context = "Working only off (restore expanded)",
+            expectedEnabled = true,
+            expectedClickLabel = "Collapse work count explanation",
+            expectedState = "Expanded",
+        )
+        assertEquals("C82 FAIL (restore expanded): expected 1 explanation node", 1, visibleExplanationCount(native))
+        native.capture("agents-restored-expanded")
+
+        // ---- 7. Collapse count, repeat Working only on/off and verify collapsed state is restored
+        native.clickUnique("2 working count (collapse)") { workingCountButton(2)(it) }
+        native.waitGone("work explanation collapsed") { it.text == WORK_EXPLANATION }
+        val collapsedCount = native.waitNode("2 working count (collapsed)") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            collapsedCount,
+            context = "after collapse tap",
+            expectedEnabled = true,
+            expectedClickLabel = "Expand work count explanation",
+            expectedState = "Collapsed",
+        )
+        assertEquals("C82 FAIL (collapsed): explanation still visible", 0, visibleExplanationCount(native))
+        native.capture("agents-count-collapsed")
+
+        native.clickUnique("Working only on (from collapsed)") { workingOnlySwitch(it) }
+        native.waitNode("Working only checked (from collapsed)") { workingOnlySwitch(it) && it.checked }
+        native.waitNode("work explanation shown by Working only") { it.visible && it.text == WORK_EXPLANATION }
+        val heldFromCollapsed = native.waitNode("2 working count disabled (from collapsed)") { workingCount(2)(it) }
+        native.waitGone("idle Gamma hidden by Working only (second pass)") { it.clickLabel == "Open ${s.gammaLabel}" }
+        assertWorkingCount(
+            native,
+            heldFromCollapsed,
+            context = "Working only on (from collapsed)",
+            expectedEnabled = false,
+            expectedClickLabel = null,
+            expectedState = "Shown while Working only is on",
+        )
+        assertEquals("C82 FAIL (Working only from collapsed): expected 1 explanation node", 1, visibleExplanationCount(native))
+        native.attemptUnavailableTap("2 working count (held from collapsed)") { workingCountButton(2)(it) }
+        assertEquals("C82 FAIL (after unavailable tap from collapsed): explanation collapsed", 1, visibleExplanationCount(native))
+        native.capture("agents-working-only-from-collapsed")
+
+        // ---- 7b. Working only on + no-match search simultaneously
+        val workingSearchDescription = native.waitNode("Agents search description (Working only)") { it.visible && it.desc == "Search sandboxes and agents" }
+        val workingSearchField = native.waitNode("Agents search editable field (Working only)") {
+            it.visible && it.editable && it.className == "android.widget.EditText" && it.window == workingSearchDescription.window && it.bounds == workingSearchDescription.bounds
+        }
+        assertEquals("C82 FAIL (Working only + search): expected one editable field within the labelled search control", 1, native.nodes().count {
+            it.visible && it.editable && it.className == "android.widget.EditText" && it.window == workingSearchDescription.window && it.bounds == workingSearchDescription.bounds
+        })
+        native.setText("Agents search field (Working only)", s.noMatchQuery) {
+            it.visible && it.editable && it.className == "android.widget.EditText" && it.window == workingSearchField.window && it.bounds == workingSearchField.bounds
+        }
+        native.waitNode("No working agents match your search") { it.visible && it.text == "No working agents match your search" }
+        val showAllAction = native.waitNode("Show all agents action") { it.visible && it.clickable && "Show all agents" in it.texts }
+        assertTrue("C82 FAIL (Working only + search): Show all agents action disabled", showAllAction.enabled)
+        assertFalse("C82 FAIL (Working only + search): generic no-match text shown instead of working-only empty state", native.nodes().any { it.visible && it.text == "No sandbox or agent matches." })
+        native.waitGone("Synthetic Alpha hidden by Working only + search") { it.clickLabel == "Open ${s.alphaLabel}" }
+        native.waitGone("Synthetic Beta hidden by Working only + search") { it.clickLabel == "Open ${s.betaLabel}" }
+        assertTrue("C82 FAIL (Working only + search): idle Gamma unexpectedly visible", native.nodes().none { it.visible && it.clickLabel == "Open ${s.gammaLabel}" })
+        native.waitNode("3 agents total during Working only + search") { it.visible && it.desc == "3 agents total" }
+        val countDuringWorkingSearch = native.waitNode("2 working count during Working only + search") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            countDuringWorkingSearch,
+            context = "Working only on + no-match search",
+            expectedEnabled = false,
+            expectedClickLabel = null,
+            expectedState = "Shown while Working only is on",
+        )
+        assertEquals("C82 FAIL (Working only + search): expected 1 explanation node", 1, visibleExplanationCount(native))
+        val switchDuringWorkingSearch = native.waitNode("Working only switch checked during search") { workingOnlySwitch(it) }
+        assertTrue("C82 FAIL (Working only + search): Working only switch unexpectedly unchecked", switchDuringWorkingSearch.checked)
+        native.capture("agents-working-only-search-no-match")
+        native.clickUnique("Clear the search (Working only)") { it.clickable && it.desc == "Clear the search" }
+        native.waitGone("No working agents match your search cleared") { it.text == "No working agents match your search" }
+        native.waitNode("Alpha restored after clearing search (Working only)") { it.visible && it.clickable && it.clickLabel == "Open ${s.alphaLabel}" }
+        native.waitNode("Beta restored after clearing search (Working only)") { it.visible && it.clickable && it.clickLabel == "Open ${s.betaLabel}" }
+        assertTrue("C82 FAIL (after clearing search under Working only): idle Gamma unexpectedly visible", native.nodes().none { it.visible && it.clickLabel == "Open ${s.gammaLabel}" })
+        assertEquals("C82 FAIL (after clearing search under Working only): expected 1 explanation node", 1, visibleExplanationCount(native))
+
+        native.clickUnique("Working only off (restore collapsed)") { workingOnlySwitch(it) }
+        native.waitNode("Working only unchecked (restore collapsed)") { workingOnlySwitch(it) && !it.checked }
+        native.waitGone("work explanation restored collapsed") { it.text == WORK_EXPLANATION }
+        val restoredCollapsed = native.waitNode("2 working count restored collapsed") { workingCount(2)(it) && it.enabled }
+        native.waitNode("idle Gamma restored (collapsed)") { it.visible && it.clickable && it.clickLabel == "Open ${s.gammaLabel}" }
+        assertWorkingCount(
+            native,
+            restoredCollapsed,
+            context = "Working only off (restore collapsed)",
+            expectedEnabled = true,
+            expectedClickLabel = "Expand work count explanation",
+            expectedState = "Collapsed",
+        )
+        assertEquals("C82 FAIL (restore collapsed): explanation still visible", 0, visibleExplanationCount(native))
+        native.capture("agents-restored-collapsed")
+
+        // ---- same process, Activity and model throughout; no host writes sent
+        agentsBarrier(model, session, s.host, s.alpha, bridge, "agents-done", run)
+        assertSame("C82 FAIL: the Activity changed", activity, owner.resumed())
+        assertSame("C82 FAIL: the Activity's model changed", model, owner.activityModel(activity))
+        run.note("received by ${s.host}: ${bridge.receivedAll().map { it.optString("type") }}")
+        run.note("same pid ${Process.myPid()}, activity ${owner.activityId}, model ${owner.modelId}")
+    }
+
+    /**
+     * Native verification of the no-host Agents screen at 200% font scale with
+     * the working-count explanation expanded, on the real [MainActivity] with
+     * zero paired hosts: asserts the `0 working` count control, expanded
+     * explanation, absent Working only switch, visible `Pair a host →` action,
+     * and edge-to-edge inset clearance.
+     */
+    @Test
+    fun agents_no_host_expanded_at_large_font_scale() {
+        val run = start("agents-no-host-font-2x")
+        val hooks = Hooks.now()
+        // Refused before anything is taken or any system setting is changed: read only.
+        refuseOccupied(AppStores(target), run)
+        withFontScale(2.0f, run) {
+            run.metadata(instrumentation, "agents_no_host_expanded_at_large_font_scale", run.nonce, emptyList())
+            val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+            val owner = ActivityOwner(fixture, run)
+            val native = Native(instrumentation.uiAutomation, target.packageName, run)
+            withNative(native, run) { owner.around { agentsNoHostLargeTextScenario(fixture, owner, native, run) } }
+            assertGivenBack(owner, fixture, hooks, emptyList(), run, bridges = 0)
+            assertTrue("SETUP: UiAutomation's flags not restored", native.restored())
+        }
+    }
+
+    private fun agentsNoHostLargeTextScenario(
+        fixture: ReplacementFixture,
+        owner: ActivityOwner,
+        native: Native,
+        run: Run,
+    ) {
+        run.note("agents no-host large text scenario starts")
+        fixture.acquire()
+        fixture.beforeModel()
+        fixture.holdModel(owner::endActivity)
+        val activity = owner.launch(instrumentation)
+        val model = owner.model!!
+        val activeScale = activity.resources.configuration.fontScale
+        run.note("activity ${owner.activityId} model ${owner.modelId} pid ${Process.myPid()} fontScale=$activeScale")
+        setup(abs(activeScale - 2.0f) < 0.05f) { "expected Activity fontScale ~2.0, got $activeScale" }
+        onMain {
+            setup(model.paired.isEmpty()) { "expected no paired hosts, got ${model.paired.map { it.name }}" }
+        }
+
+        // ---- 1. Navigate to Agents: verify 0 agents, 0 working collapsed, no Working only switch
+        native.clickUnique("Agents tab") { it.clickable && it.desc == "Agents" }
+        val totalNode = native.waitNode("0 agents total") { it.visible && it.desc == "0 agents total" }
+        val collapsedCount = native.waitNode("0 working count (collapsed)") { workingCount(0)(it) }
+        assertWorkingCount(
+            native,
+            collapsedCount,
+            context = "no-host large text collapsed",
+            expectedEnabled = true,
+            expectedClickLabel = "Expand work count explanation",
+            expectedState = "Collapsed",
+        )
+        assertEquals("C82 FAIL (no-host large text collapsed): explanation visible while collapsed", 0, visibleExplanationCount(native))
+        assertTrue("C82 FAIL (no-host large text): Working only switch unexpectedly shown without a paired host", native.nodes().none { workingOnlySwitch(it) })
+        native.waitNode("No host yet.") { it.visible && it.text == "No host yet." }
+
+        // ---- 2. Expand 0 working explanation at font scale 2.0 and assert Pair a host action is visible/reachable
+        native.clickUnique("0 working count (expand)") { workingCountButton(0)(it) }
+        native.waitNode("work explanation expanded (no-host 2x)") { it.visible && it.text == WORK_EXPLANATION }
+        val expandedCount = native.waitNode("0 working count (expanded)") { workingCount(0)(it) }
+        assertWorkingCount(
+            native,
+            expandedCount,
+            context = "no-host large text expanded",
+            expectedEnabled = true,
+            expectedClickLabel = "Collapse work count explanation",
+            expectedState = "Expanded",
+        )
+        assertEquals("C82 FAIL (no-host large text expanded): expected 1 explanation node", 1, visibleExplanationCount(native))
+        assertTrue("C82 FAIL (no-host large text expanded): Working only switch unexpectedly shown", native.nodes().none { workingOnlySwitch(it) })
+        observeAndAssertEdgeToEdgeTop(activity, native, totalNode, run, "no-host-expanded-font-2x")
+
+        val pairPredicate: (Node) -> Boolean = { it.visible && it.clickable && "Pair a host →" in it.texts }
+        val pairBeforeScroll = native.nodes().firstOrNull(pairPredicate)
+        run.observe("no_host_pair_visible_before_scroll", pairBeforeScroll != null)
+        native.capture("agents-no-host-expanded-font-2x")
+        val pairAction = if (pairBeforeScroll != null) {
+            pairBeforeScroll
+        } else {
+            native.scrollTo("Pair a host →", expandedCount.window) { it.clickable && "Pair a host →" in it.texts }
+            native.waitNode("Pair a host → (after scroll)") { pairPredicate(it) }.also {
+                native.capture("agents-no-host-pair-action-font-2x")
+            }
+        }
+        assertTrue("C82 FAIL (no-host large text): Pair a host action disabled", pairAction.enabled)
+        observeAndAssertEdgeToEdgeBottom(activity, pairAction, run, "no-host-pair-action-font-2x")
+
+        assertSame("C82 FAIL: the Activity changed", activity, owner.resumed())
+        assertSame("C82 FAIL: the Activity's model changed", model, owner.activityModel(activity))
+        run.note("same pid ${Process.myPid()}, activity ${owner.activityId}, model ${owner.modelId}")
+    }
+
+    /**
+     * Connected native verification of the Agents working count at 200% font
+     * scale under real edge-to-edge insets on [MainActivity] over one synthetic
+     * [FakeBridge]: captures collapsed, expanded, and Working only states and
+     * asserts status/navigation bar inset clearance without modifying production.
+     */
+    @Test
+    fun agents_working_count_connected_large_text_and_edge_to_edge() {
+        val run = start("agents-connected-font-2x")
+        val s = AgentsSynthetic(run.nonce)
+        val hooks = Hooks.now()
+        // Refused before anything is taken or any system setting is changed: read only.
+        refuseOccupied(AppStores(target), run)
+        withFontScale(2.0f, run) {
+            run.metadata(instrumentation, "agents_working_count_connected_large_text_and_edge_to_edge", s.nonce, listOf(s.host))
+            val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+            val owner = ActivityOwner(fixture, run)
+            val native = Native(instrumentation.uiAutomation, target.packageName, run)
+            withNative(native, run) { owner.around { agentsConnectedLargeTextScenario(fixture, owner, native, run, s) } }
+            assertGivenBack(owner, fixture, hooks, listOf(s.host), run, bridges = 1)
+            assertTrue("SETUP: UiAutomation's flags not restored", native.restored())
+        }
+    }
+
+    private fun agentsConnectedLargeTextScenario(
+        fixture: ReplacementFixture,
+        owner: ActivityOwner,
+        native: Native,
+        run: Run,
+        s: AgentsSynthetic,
+    ) {
+        run.note("agents connected large text scenario starts")
+        fixture.acquire()
+        val bridge = fixture.pair(s.host, agentsScript(s))
+        fixture.beforeModel()
+        fixture.holdModel(owner::endActivity)
+        val activity = owner.launch(instrumentation)
+        val model = owner.model!!
+        val activeScale = activity.resources.configuration.fontScale
+        run.note("activity ${owner.activityId} model ${owner.modelId} pid ${Process.myPid()} fontScale=$activeScale")
+        setup(abs(activeScale - 2.0f) < 0.05f) { "expected Activity fontScale ~2.0, got $activeScale" }
+
+        val session = bridge.nextSession() ?: setupFail("${s.host}'s bridge authenticated no connection: ${bridge.problems}")
+        awaitSentinel(model, "${s.host}/${s.alpha}", "sync-1")
+        setup(onMain { model.connected(s.host) }) { "${s.host} is not connected: ${onMain { model.links.toMap() }}" }
+        onMain {
+            val listed = roster(listOf(s.host), model.agents)
+            setup(listed.size == 3) { "expected 3 synthetic agents on ${s.host}, got ${listed.map { it.address }}" }
+            val workingCountInModel = listed.count(model::showsWorking)
+            setup(workingCountInModel == 2) { "expected 2 working agents in model, got $workingCountInModel" }
+            setup(!model.agentsWorkingOnly.value) { "Working only expected off at start" }
+        }
+        agentsBarrier(model, session, s.host, s.alpha, bridge, "agents-large-synced", run)
+
+        // ---- 1. Agents tab at 200% text: collapsed count, stacked/unstacked header, edge-to-edge clearance
+        native.clickUnique("Agents tab") { it.clickable && it.desc == "Agents" }
+        val totalNode = native.waitNode("3 agents total (2x)") { it.visible && it.desc == "3 agents total" }
+        val initialCount = native.waitNode("2 working count (2x collapsed)") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            initialCount,
+            context = "connected large text collapsed",
+            expectedEnabled = true,
+            expectedClickLabel = "Expand work count explanation",
+            expectedState = "Collapsed",
+        )
+        val initialSwitch = native.waitNode("Working only switch (2x)") { workingOnlySwitch(it) }
+        assertFalse("C82 FAIL (connected large text): Working only switch unexpectedly checked", initialSwitch.checked)
+        assertEquals("C82 FAIL (connected large text collapsed): explanation visible while collapsed", 0, visibleExplanationCount(native))
+        assertHeaderArrangement(activity, totalNode, initialCount, initialSwitch, run, "connected-large-collapsed")
+        val searchBar = native.waitNode("Agents search bar (2x)") { it.visible && it.desc == "Search sandboxes and agents" }
+        observeAndAssertEdgeToEdgeTop(activity, native, totalNode, run, "connected-large-collapsed")
+        observeAndAssertEdgeToEdgeBottom(activity, searchBar, run, "connected-large-collapsed")
+        native.capture("agents-connected-large-collapsed")
+
+        // ---- 2. Expand explanation at 200% text
+        native.clickUnique("2 working count (2x expand)") { workingCountButton(2)(it) }
+        native.waitNode("work explanation expanded (2x)") { it.visible && it.text == WORK_EXPLANATION }
+        val expandedCount = native.waitNode("2 working count (2x expanded)") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            expandedCount,
+            context = "connected large text expanded",
+            expectedEnabled = true,
+            expectedClickLabel = "Collapse work count explanation",
+            expectedState = "Expanded",
+        )
+        assertEquals("C82 FAIL (connected large text expanded): expected 1 explanation node", 1, visibleExplanationCount(native))
+        native.capture("agents-connected-large-expanded")
+
+        // ---- 3. Working only on at 200% text
+        native.clickUnique("Working only on (2x)") { workingOnlySwitch(it) }
+        native.waitNode("Working only checked (2x)") { workingOnlySwitch(it) && it.checked }
+        val heldCount = native.waitNode("2 working count disabled (2x)") { workingCount(2)(it) }
+        assertWorkingCount(
+            native,
+            heldCount,
+            context = "connected large text Working only",
+            expectedEnabled = false,
+            expectedClickLabel = null,
+            expectedState = "Shown while Working only is on",
+        )
+        assertEquals("C82 FAIL (connected large text Working only): expected 1 explanation node", 1, visibleExplanationCount(native))
+        native.waitGone("idle Gamma hidden (2x Working only)") { it.clickLabel == "Open ${s.gammaLabel}" }
+        native.capture("agents-connected-large-working-only")
+
+        // Verify working agent row remains reachable under 200% text
+        native.scrollTo("Synthetic Alpha row (2x Working only)", heldCount.window) { it.clickable && it.clickLabel == "Open ${s.alphaLabel}" }
+        val alphaRow = native.waitNode("Synthetic Alpha row (2x Working only)") { it.visible && it.clickable && it.clickLabel == "Open ${s.alphaLabel}" }
+        assertTrue("C82 FAIL (connected large text Working only): Alpha row missing task activity: ${alphaRow.texts}", "working on a task" in alphaRow.texts)
+
+        agentsBarrier(model, session, s.host, s.alpha, bridge, "agents-large-done", run)
+        assertSame("C82 FAIL: the Activity changed", activity, owner.resumed())
+        assertSame("C82 FAIL: the Activity's model changed", model, owner.activityModel(activity))
+        run.note("received by ${s.host}: ${bridge.receivedAll().map { it.optString("type") }}")
+        run.note("same pid ${Process.myPid()}, activity ${owner.activityId}, model ${owner.modelId}")
+    }
+
+    /**
+     * The header's total-and-count column and the Working only switch share
+     * a line where both fit, else stack, the switch as wide as the line (the
+     * spec's Agents total and Working only, built by `SideBySideOrStacked`).
+     * Whichever arrangement shows is checked for its shape, so another
+     * viewport may show either. On the one viewport the retained API 37 runs
+     * measured, 1080 px wide at 420 dpi (about 411 dp), both sides of the
+     * spec are required: at the default font scale (1.0) they fit on one line
+     * and must sit side by side; at font scale 2.0 they do not fit and the
+     * switch must stack below the count.
+     */
+    private fun assertHeaderArrangement(activity: MainActivity, total: Node, count: Node, switch: Node, run: Run, label: String) {
+        val metrics = activity.resources.displayMetrics
+        val fontScale = activity.resources.configuration.fontScale
+        val (windowLeft, windowWidth) = onMain {
+            val decor = activity.window.decorView
+            IntArray(2).also(decor::getLocationOnScreen)[0] to decor.width
+        }
+        val stacked = switch.bounds.top >= count.bounds.bottom - 1
+        val knownViewport = metrics.widthPixels == 1080 && metrics.densityDpi == 420
+        val knownSideBySideViewport = knownViewport && abs(fontScale - 1.0f) < 0.05f
+        val knownStackingViewport = knownViewport && abs(fontScale - 2.0f) < 0.05f
+        run.observe(
+            "${label}_header",
+            "stacked=$stacked,viewport=${metrics.widthPixels}px@${metrics.densityDpi}dpi,fontScale=$fontScale," +
+                "knownSideBySideViewport=$knownSideBySideViewport,knownStackingViewport=$knownStackingViewport," +
+                "total=${total.bounds.toShortString()},count=${count.bounds.toShortString()},switch=${switch.bounds.toShortString()}",
+        )
+        if (knownSideBySideViewport) {
+            assertFalse(
+                "C82 FAIL ($label): at 1080 px, 420 dpi and default text the Working only switch must sit beside the count, not stack: count=${count.bounds}, switch=${switch.bounds}",
+                stacked,
+            )
+        }
+        if (knownStackingViewport) {
+            assertTrue(
+                "C82 FAIL ($label): at 1080 px, 420 dpi and 200% text the Working only switch must stack below the count: count=${count.bounds}, switch=${switch.bounds}",
+                stacked,
+            )
+        }
+        if (stacked) {
+            // Stacked: the switch starts the line as the total does, and is as wide as the line.
+            val lineEnd = windowLeft + windowWidth - (total.bounds.left - windowLeft)
+            assertTrue(
+                "C82 FAIL ($label): stacked Working only switch does not start the line: total=${total.bounds}, switch=${switch.bounds}",
+                abs(switch.bounds.left - total.bounds.left) <= 1,
+            )
+            assertTrue(
+                "C82 FAIL ($label): stacked Working only switch is not as wide as the line: switch=${switch.bounds}, lineEnd=$lineEnd",
+                abs(switch.bounds.right - lineEnd) <= 2,
+            )
+        } else {
+            // Side by side: on the header's line, after the total and the count, clear of both.
+            assertTrue(
+                "C82 FAIL ($label): side-by-side Working only switch overlaps the total or count: total=${total.bounds}, count=${count.bounds}, switch=${switch.bounds}",
+                switch.bounds.left >= maxOf(total.bounds.right, count.bounds.right),
+            )
+            assertTrue(
+                "C82 FAIL ($label): side-by-side Working only switch is not on the header's line: total=${total.bounds}, count=${count.bounds}, switch=${switch.bounds}",
+                switch.bounds.top < count.bounds.bottom && switch.bounds.bottom > total.bounds.top,
+            )
+        }
+    }
+
+    private data class EdgeToEdgeInsets(
+        val statusBarTop: Int,
+        val navBarBottom: Int,
+        val windowTop: Int,
+        val windowBottom: Int,
+    )
+
+    private fun readEdgeToEdgeInsets(activity: MainActivity): EdgeToEdgeInsets? = onMain {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return@onMain null
+        val decor = activity.window.decorView
+        val rootInsets = decor.rootWindowInsets ?: return@onMain null
+        val status = rootInsets.getInsets(WindowInsets.Type.statusBars())
+        val nav = rootInsets.getInsets(WindowInsets.Type.navigationBars())
+        val loc = IntArray(2)
+        decor.getLocationOnScreen(loc)
+        EdgeToEdgeInsets(
+            statusBarTop = status.top,
+            navBarBottom = nav.bottom,
+            windowTop = loc[1],
+            windowBottom = loc[1] + decor.height,
+        )
+    }
+
+    /**
+     * The insets to assert against. From API 30 (the API the probe reads, and
+     * below the intended API 37 target) missing root insets or a zero status
+     * bar inset on the resumed Activity is a setup failure, never a skipped
+     * check; only older platforms record the probe as unavailable. On the
+     * intended target, API 37 and later in portrait, the navigation bar sits
+     * at the bottom: a zero navigation bar inset there is a setup failure
+     * too, never a bottom bound at the window's edge that asserts nothing.
+     */
+    private fun requireEdgeToEdgeInsets(activity: MainActivity, run: Run, label: String, side: String): EdgeToEdgeInsets? {
+        val insets = readEdgeToEdgeInsets(activity)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            run.observe("${label}_edge_to_edge_$side", "unavailable_sdk_${Build.VERSION.SDK_INT}")
+            return null
+        }
+        setup(insets != null) { "($label) no root window insets on the resumed Activity, API ${Build.VERSION.SDK_INT}" }
+        setup(insets!!.statusBarTop > 0) { "($label) status bar inset is 0 on API ${Build.VERSION.SDK_INT}: insets not dispatched, nothing to assert against" }
+        val portrait = onMain { activity.resources.configuration.orientation } == Configuration.ORIENTATION_PORTRAIT
+        // 37: the API the retained runs target.
+        if (Build.VERSION.SDK_INT >= 37 && portrait) {
+            setup(insets.navBarBottom > 0) {
+                "($label) navigation bar bottom inset is 0 on API ${Build.VERSION.SDK_INT} in portrait: insets not dispatched, nothing to assert the bottom against"
+            }
+        } else {
+            run.observe("${label}_nav_inset_required_$side", "false_sdk_${Build.VERSION.SDK_INT}_portrait_$portrait")
+        }
+        return insets
+    }
+
+    /**
+     * The Agents screen's topmost controls, in [total]'s window: the top
+     * bar's Conversations and Agents tabs and its Settings action, then the
+     * header's [total]; and, whatever they are, the topmost visible node of
+     * that window that is a control or says something.
+     */
+    private fun topControls(native: Native, total: Node): List<Pair<String, Node>> {
+        val inWindow = native.nodes().filter { it.visible && it.window == total.window }
+        fun one(what: String, match: (Node) -> Boolean): Pair<String, Node> {
+            val found = inWindow.filter(match)
+            setup(found.size == 1) { "expected one visible $what in window ${total.window}, found $found" }
+            return what to found.single()
+        }
+        val meaningful = inWindow.filter { it.clickable || it.checkable || it.editable || it.text != null || it.desc != null || it.state != null }
+        val topmost = meaningful.minByOrNull { it.bounds.top } ?: setupFail("no visible control in window ${total.window}")
+        return listOf(
+            one("Conversations tab") { it.desc == "Conversations" },
+            one("Agents tab") { it.desc == "Agents" },
+            one("Settings action") { it.clickable && it.desc == "Settings" },
+            "agents total" to total,
+            "topmost control (${topmost.desc ?: topmost.text ?: topmost.className})" to topmost,
+        )
+    }
+
+    private fun observeAndAssertEdgeToEdgeTop(activity: MainActivity, native: Native, total: Node, run: Run, label: String) {
+        val insets = requireEdgeToEdgeInsets(activity, run, label, "top") ?: return
+        val statusBarLimit = insets.windowTop + insets.statusBarTop
+        run.observe("${label}_insets", "statusTop=${insets.statusBarTop},navBottom=${insets.navBarBottom},window=[${insets.windowTop},${insets.windowBottom}]")
+        val controls = topControls(native, total)
+        controls.forEach { (what, node) ->
+            run.observe("${label}_top_bounds ($what)", node.bounds.toShortString())
+        }
+        controls.forEach { (what, node) ->
+            assertTrue(
+                "C82 FAIL ($label): $what overlaps the status bar: bounds=${node.bounds}, statusBarLimit=$statusBarLimit",
+                node.bounds.top >= statusBarLimit,
+            )
+        }
+    }
+
+    private fun observeAndAssertEdgeToEdgeBottom(activity: MainActivity, bottomNode: Node, run: Run, label: String) {
+        val insets = requireEdgeToEdgeInsets(activity, run, label, "bottom") ?: return
+        val navBarLimit = insets.windowBottom - insets.navBarBottom
+        run.observe("${label}_bottom_bounds", bottomNode.bounds.toShortString())
+        assertTrue(
+            "C82 FAIL ($label): bottom control overlaps navigation bar: bounds=${bottomNode.bounds}, navBarLimit=$navBarLimit",
+            bottomNode.bounds.bottom <= navBarLimit,
+        )
+    }
+
+    /**
+     * One shell command's standard output. From API 31 its standard error is
+     * read too: any error output is a failed command, never a silent one
+     * (`settings` reports failures there). Before API 31 only stdout exists;
+     * callers verify the effect by reading the setting back.
+     */
+    private fun shell(command: String): String {
+        val ui = instrumentation.uiAutomation
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return ui.executeShellCommand(command).use { pfd ->
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() }
+            }
+        }
+        // stdout, stdin, stderr: each closed whatever happens; stdin first, nothing is written to it.
+        val (out, input, err) = ui.executeShellCommandRwe(command)
+        val (stdout, stderr) = ParcelFileDescriptor.AutoCloseInputStream(out).use { o ->
+            ParcelFileDescriptor.AutoCloseInputStream(err).use { e ->
+                ParcelFileDescriptor.AutoCloseOutputStream(input).close()
+                o.bufferedReader().readText() to e.bufferedReader().readText()
+            }
+        }
+        setup(stderr.isBlank()) { "`$command` failed: ${stderr.trim()} (stdout: ${stdout.trim()})" }
+        return stdout
+    }
+
+    /** The stored system `font_scale`, exactly as `settings get` prints it: `null` when absent. */
+    private fun storedFontScale(): String = shell("settings get system font_scale").trim()
+
+    /**
+     * Runs [body] with the emulator's system `font_scale` set to [scale], then
+     * restores the prior setting whatever stopped [body] (retrying once on
+     * failure, carrying any failure alongside [body]'s via [Run.raise]). The
+     * stored value (or its absence) and the effective configuration are both
+     * verified, on the way in and on the way back.
+     */
+    private fun withFontScale(scale: Float, run: Run, body: () -> Unit) {
+        // Read only, before anything is changed: an unreadable setting stops here, nothing to restore.
+        val originalSetting = storedFontScale()
+        val originalScale = target.resources.configuration.fontScale
+        setup(originalSetting == "null" || originalSetting.toFloatOrNull() != null) { "unreadable font_scale setting '$originalSetting'" }
+        run.note("font_scale before: setting=$originalSetting config=$originalScale; requesting $scale")
+        var changed = false
+        val failed = runCatching {
+            // Owed from here, before the change: a put that fails half way is still undone.
+            changed = true
+            shell("settings put system font_scale $scale")
+            val stored = storedFontScale()
+            setup(stored.toFloatOrNull()?.let { abs(it - scale) < 0.001f } == true) { "font_scale setting reads '$stored' after putting $scale" }
+            pollUntil("font_scale=$scale in target configuration") {
+                abs(target.resources.configuration.fontScale - scale) < 0.05f
+            }
+            run.note("font_scale active: setting=$stored config=${target.resources.configuration.fontScale}")
+            body()
+        }.exceptionOrNull()
+        val notRestored = if (changed) restoreFontScale(originalSetting, originalScale, run) else null
+        run.raise(failed, listOfNotNull(notRestored))
+    }
+
+    /**
+     * Restores `font_scale` to [originalSetting] exactly (deleted again when it
+     * was absent) and waits for the configuration to be back at exactly
+     * [originalScale], with no tolerance; tried twice. Each step of a try runs whatever the
+     * others did (a failed put does not skip the delete, nor either the
+     * configuration poll or the stored readback), and a try succeeds only when
+     * every step does: the stored value (or its absence) and the effective
+     * configuration both back. Never throws: every failure is returned, the
+     * first try's raw failure carrying its other steps' and the retry's.
+     */
+    private fun restoreFontScale(originalSetting: String, originalScale: Float, run: Run): Throwable? {
+        val absent = originalSetting == "null"
+        fun attempt(): Result<String> {
+            val failures = mutableListOf<Throwable>()
+            fun step(body: () -> Unit) {
+                runCatching(body).exceptionOrNull()?.let(failures::add)
+            }
+            if (absent) {
+                // Put first so the configuration follows, then remove the row the test added: independent steps.
+                step { shell("settings put system font_scale $originalScale") }
+                step { shell("settings delete system font_scale") }
+            } else {
+                step { shell("settings put system font_scale $originalSetting") }
+            }
+            step {
+                pollUntil("font_scale restored to exactly $originalScale in target configuration") {
+                    target.resources.configuration.fontScale == originalScale
+                }
+            }
+            var stored: String? = null
+            step {
+                val read = storedFontScale()
+                stored = read
+                setup(read == originalSetting) {
+                    "font_scale setting not restored: expected ${if (absent) "absent (null)" else "'$originalSetting'"}, read '$read'"
+                }
+            }
+            if (failures.isNotEmpty()) return Result.failure(carrying(failures.first(), failures.drop(1)))
+            return Result.success("setting=$stored config=${target.resources.configuration.fontScale}")
+        }
+        val first = attempt()
+        val firstFailure = first.exceptionOrNull()
+        if (firstFailure == null) {
+            run.note("font_scale restored: ${first.getOrNull()}")
+            return null
+        }
+        run.note("font_scale not restored: $firstFailure; retried")
+        val second = attempt()
+        run.note(
+            second.fold(
+                { "font_scale restored on retry: $it; the first failure is still thrown" },
+                { "font_scale still not restored: $it" },
+            ),
+        )
+        return carrying(firstFailure, listOfNotNull(second.exceptionOrNull()))
+    }
+
+    private fun workingCount(count: Int): (Node) -> Boolean =
+        { n -> n.visible && n.desc == "$count working, agents shown at work" }
+
+    private fun workingCountButton(count: Int): (Node) -> Boolean =
+        { n -> n.visible && n.clickable && n.texts.contains("$count working, agents shown at work") }
+
+    private fun workingOnlySwitch(n: Node): Boolean =
+        n.visible && n.clickable && n.checkable && "Working only" in n.texts
+
+    private fun visibleExplanationCount(native: Native): Int =
+        native.nodes().count { it.visible && it.text == WORK_EXPLANATION }
+
+    private fun assertWorkingCount(
+        native: Native,
+        node: Node,
+        context: String,
+        expectedEnabled: Boolean,
+        expectedClickLabel: String?,
+        expectedState: String,
+    ) {
+        val countDescription = node.desc ?: node.texts.firstOrNull { it.matches(Regex("\\d+ working, agents shown at work")) }
+        val description = requireNotNull(countDescription) { "C82 FAIL ($context): count description missing from native node $node" }
+        val actions = native.nodes().filter { it.visible && it.clickable && it.texts.contains(description) }
+        if (expectedEnabled) {
+            assertEquals("C82 FAIL ($context): expected exactly one actionable count node: $actions", 1, actions.size)
+            assertTrue("C82 FAIL ($context): actionable count disabled: ${actions.single()}", actions.single().enabled)
+            assertEquals("C82 FAIL ($context): working count clickLabel (${actions.single()})", expectedClickLabel, actions.single().clickLabel)
+        } else {
+            assertEquals("C82 FAIL ($context): expected one disabled count button, found $actions", 1, actions.size)
+            assertFalse("C82 FAIL ($context): unavailable count button is enabled: ${actions.single()}", actions.single().enabled)
+            assertEquals("C82 FAIL ($context): unavailable count button clickLabel (${actions.single()})", expectedClickLabel, actions.single().clickLabel)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val stateTargets = native.nodes().filter { it.visible && it.state != null && it.texts.contains(description) }
+            assertEquals("C82 FAIL ($context): expected exactly one native state target for count description: $stateTargets", 1, stateTargets.size)
+            assertEquals("C82 FAIL ($context): working count stateDescription (${stateTargets.single()})", expectedState, stateTargets.single().state)
+        }
+    }
+
+    private fun agentsBarrier(
+        model: AppModel,
+        session: FakeBridge.Session,
+        host: String,
+        sentinelAgent: String,
+        bridge: FakeBridge,
+        label: String,
+        run: Run,
+    ) {
+        instrumentation.waitForIdleSync()
+        onMain { }
+        session.roundTrip(label)
+        session.sentinel("barrier-$label")
+        awaitSentinel(model, "$host/$sentinelAgent", "barrier-$label")
+        val sent = bridge.receivedAll().map { it.optString("type") }
         run.note("barrier $label: received ${sent.groupingBy { it }.eachCount()}")
         val actions = sent.filter { it in writes }
         assertTrue("C82 FAIL: the app sent $actions by $label", actions.isEmpty())
@@ -1486,6 +2359,40 @@ class ConnectedNeedsYouCaptureTest {
                 all.singleOrNull()?.performAction(AccessibilityNodeInfo.ACTION_CLICK)?.takeIf { it }
             }
             run.note("clicked $what (unique): $acted")
+        }
+
+        /**
+         * Verifies the unique visible node matching [match] is disabled/unavailable,
+         * checks that its accessibility `ACTION_CLICK` is rejected, and injects a
+         * real touchscreen tap at its screen bounds so the caller can confirm no UI state changed.
+         */
+        fun attemptUnavailableTap(what: String, match: (Node) -> Boolean) {
+            val found = mutableListOf<Pair<AccessibilityNodeInfo, Node>>()
+            walk { info, node -> if (node.visible && match(node)) found += info to node }
+            assertEquals("C82 FAIL: expected 1 visible node for $what, found ${found.size}", 1, found.size)
+            val (info, node) = found.single()
+            assertFalse("C82 FAIL: $what was unexpectedly enabled before unavailable tap", info.isEnabled || node.enabled)
+            val actionAccepted = info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            run.note("unavailable $what ACTION_CLICK accepted=$actionAccepted")
+            assertFalse("C82 FAIL: unavailable $what accepted ACTION_CLICK", actionAccepted)
+            val x = node.bounds.exactCenterX()
+            val y = node.bounds.exactCenterY()
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            val up = MotionEvent.obtain(downTime, downTime + 40, MotionEvent.ACTION_UP, x, y, 0).apply {
+                source = InputDevice.SOURCE_TOUCHSCREEN
+            }
+            try {
+                setup(ui.injectInputEvent(down, true)) { "touch DOWN injection refused for $what at ($x, $y)" }
+                setup(ui.injectInputEvent(up, true)) { "touch UP injection refused for $what at ($x, $y)" }
+            } finally {
+                down.recycle()
+                up.recycle()
+            }
+            instrumentation.waitForIdleSync()
+            run.note("tapped unavailable $what at (${x.toInt()}, ${y.toInt()})")
         }
 
         fun setText(what: String, value: String, match: (Node) -> Boolean) {
