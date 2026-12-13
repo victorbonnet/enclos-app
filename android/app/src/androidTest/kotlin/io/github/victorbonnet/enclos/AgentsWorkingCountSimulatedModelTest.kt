@@ -41,6 +41,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.ExecutorService
@@ -71,6 +73,9 @@ import java.util.concurrent.TimeUnit
  *   (not the Activity's), on an [IsolatedData] application whose preferences
  *   carry a per-run prefix and whose files, cache and database live under a
  *   per-run folder; any other storage call is refused and fails the test.
+ *   The folder is made by the run itself, with one `mkdir`, before the model:
+ *   one found there is refused and kept as it is, and only a folder the run
+ *   made is removed, never following a link ([OwnedRoot]).
  *   [Store]'s database is checked open on this run's file, by name and path,
  *   after the model's start and after the scenario, and deleted with the folder.
  *   The Keystore is per app, not per context: a model's start deletes the
@@ -415,6 +420,8 @@ class AgentsWorkingCountSimulatedModelTest {
 
         /** The model, in the test's own [ViewModelStore], on [data]; started and its cache read (of the isolated data: nothing). */
         fun makeModel() {
+            // The run's folder first, made by this run or refused (kept): every storage getter of [data] needs it.
+            data.makeRoot()
             onMain {
                 val owner = ViewModelStore().also { store = it }
                 val made = ViewModelProvider(owner, object : ViewModelProvider.Factory {
@@ -546,12 +553,9 @@ class AgentsWorkingCountSimulatedModelTest {
             }
             modelStore?.let { db -> step("the model's Store closed") { db.close() } }
             step("isolated preferences deleted (opened by the model: ${data.opened})") { data.deletePreferences() }
-            step("isolated folder deleted, this run's database (${data.databasesAsked}) with it") {
-                if (data.root.exists()) data.root.deleteRecursively()
-                check(!data.root.exists()) { "${data.root} still there" }
-                val left = data.databaseFiles(data.expectedDatabase).filter(File::exists)
-                check(left.isEmpty()) { "this run's database files still there: $left" }
-            }
+            // Only a folder this run made and still holds: one found there (refused) is not this run's, and is kept.
+            // The same teardown OwnedRootTest runs on its scratch folder: its refusal and partial-setup cases cover this call.
+            data.giveBackRoot(::step) { note(it) }
             if (recorded) step("app folders this run made, empty, removed") {
                 val made = foldersMade()
                 val notEmpty = made.filter { !it.list().isNullOrEmpty() }
@@ -569,7 +573,7 @@ class AgentsWorkingCountSimulatedModelTest {
             if (stores != storesBefore) problems += "the app's stores changed: before ${storesBefore.keys}, after ${stores.keys}, differing ${(stores.keys + storesBefore.keys).filter { stores[it] != storesBefore[it] }}"
             val appDb = appDatabase()
             if (appDb != appDatabaseBefore) problems += "the app's own database files changed: before $appDatabaseBefore, after $appDb"
-            if (data.root.exists()) problems += "${data.root} still there"
+            if (data.madeRoot && data.root.exists()) problems += "${data.root} still there"
             val aliases = AppStores.keyStore().aliases().toList().sorted()
             if (aliases != aliasesBefore) problems += "keystore aliases changed: ${aliasesBefore.size} before, ${aliases.size} after"
             if (PushTokens.changed != null) problems += "the push-token listener is still set"
@@ -780,13 +784,27 @@ internal fun <T> Any.privateField(name: String): T =
  * fails the test. Never registered with the system: the Activity's own
  * application stays the app's.
  *
+ * [root] is this run's only once [makeRoot] made it ([OwnedRoot]): until
+ * then, and after [releaseRoot], every folder getter is refused, so nothing
+ * is made in, and nothing removed from, a folder the run found there.
+ *
  * Not isolated, and so guarded by the test instead: the Android Keystore
  * (per app) and process-wide objects ([PushTokens], OkHttp's client).
  */
-internal class IsolatedData(private val target: Context, nonce: String) : Application() {
+internal class IsolatedData(
+    private val target: Context,
+    nonce: String,
+    /** Where [root] is made: the app's (no-backup) cache folder by raw path, as `getCacheDir` would make that folder if it were missing; a test's own scratch folder in [OwnedRootTest]. */
+    parent: File = File(target.dataDir, "cache"),
+) : Application() {
     val prefix = "simulated-model-$nonce-"
-    /** This run's folder, in the app's (no-backup) cache folder by raw path: `getCacheDir` would make that folder if it were missing. */
-    val root = File(File(target.dataDir, "cache"), "simulated-model-$nonce")
+    /** This run's folder, once [makeRoot] made it. */
+    val root = File(parent, "simulated-model-$nonce")
+    private val rootOwner = OwnedRoot(root)
+    /** [root] is held by this run: made by [makeRoot], not yet released. */
+    val ownsRoot: Boolean get() = rootOwner.owned
+    /** [root] was made by this run at some point. */
+    val madeRoot: Boolean get() = rootOwner.made
     private val preferences: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
     /** The preferences the model opened, by their own names. */
     val opened: List<String> get() = synchronized(preferences) { preferences.toList() }
@@ -798,7 +816,42 @@ internal class IsolatedData(private val target: Context, nonce: String) : Applic
         attachBaseContext(target.applicationContext)
     }
 
-    private fun dir(name: String) = File(root, name).apply { mkdirs() }
+    /** Makes [root], atomically; a folder, file or link already there is refused (`REFUSED`), and kept as it is. */
+    fun makeRoot() {
+        if (!rootOwner.acquire()) throw AssertionError("REFUSED (nothing made): $root is there already: not this run's, kept")
+    }
+
+    /** Removes [root] if this run made it and still holds it, never following a link; does nothing otherwise ([OwnedRoot.release]). */
+    fun releaseRoot() = rootOwner.release()
+
+    /**
+     * The fixture's teardown of [root], as `Owned.release` runs it (and
+     * [OwnedRootTest], on its scratch folder): only while this run holds
+     * [root], one [step] that releases it ([releaseRoot]) and checks that it
+     * and this run's database files are gone; otherwise a [note] and nothing
+     * touched, so a folder found there (refused) is kept.
+     */
+    fun giveBackRoot(step: (label: String, action: () -> Unit) -> Unit, note: (String) -> Unit) {
+        if (ownsRoot) step("isolated folder deleted, this run's database ($databasesAsked) with it") {
+            releaseRoot()
+            check(!Files.exists(root.toPath(), LinkOption.NOFOLLOW_LINKS)) { "$root still there" }
+            val left = databaseFiles(expectedDatabase).filter(File::exists)
+            check(left.isEmpty()) { "this run's database files still there: $left" }
+        } else note("isolated folder $root: ${if (madeRoot) "already given back" else "not made by this run, left untouched"}")
+    }
+
+    /**
+     * [root], only while this run holds it and [root] still names the folder
+     * it made (device and inode, links not followed: [OwnedRoot.holdsPath]):
+     * never made by a getter, never one found there, never a link or another
+     * folder put in its place.
+     */
+    private fun ownedRoot(): File {
+        if (!rootOwner.holdsPath()) refuse("storage outside a folder this run made and holds ($root)")
+        return root
+    }
+
+    private fun dir(name: String) = File(ownedRoot(), name).apply { mkdirs() }
 
     private fun refuse(what: String): Nothing {
         refused += what
@@ -815,7 +868,7 @@ internal class IsolatedData(private val target: Context, nonce: String) : Applic
     override fun deleteSharedPreferences(name: String): Boolean = super.deleteSharedPreferences(prefix + name)
     override fun moveSharedPreferencesFrom(sourceContext: Context, name: String): Boolean = refuse("moveSharedPreferencesFrom")
 
-    override fun getDataDir(): File = root.apply { mkdirs() }
+    override fun getDataDir(): File = ownedRoot()
     override fun getFilesDir(): File = dir("files")
     override fun getNoBackupFilesDir(): File = dir("no-backup")
     override fun getCacheDir(): File = dir("cache")
