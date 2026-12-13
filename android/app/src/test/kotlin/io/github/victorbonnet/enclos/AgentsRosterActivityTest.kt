@@ -103,7 +103,11 @@ class AgentsRosterActivityTest {
             assertRoster("0 agents total")
             model.listAgents(otherLead.host, otherLead)
             assertRoster("1 agent total", otherLead)
-            model.listAgents(labLead.host, labLead, labHelper, workLead)
+            model.listAgents(otherLead.host)
+            assertRoster("0 agents total")
+            model.listAgents(otherLead.host, otherLead)
+            assertRoster("1 agent total", otherLead)
+            model.listAgents(labLead.host, labHelper, workLead, labLead)
             assertRoster("4 agents total", labLead, labHelper, workLead, otherLead)
 
             val task = JSONObject().put("kind", "task").put("task", "fixture-task")
