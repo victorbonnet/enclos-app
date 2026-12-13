@@ -568,6 +568,55 @@ class ConnectedNeedsYouCaptureTest {
         }
     }
 
+    /**
+     * Test-only, for this fixture's setup timeout only: rendered into the
+     * `SETUP` failure, never logged on its own. Where the app's attempt on
+     * [host] stands and the synthetic loopback endpoint it was given
+     * ([ReplacementFixture.pair]): the link's kind and its reason
+     * ([HostLink.Ended.why] or [HostLink.Connecting.lastEnded]) with a category,
+     * length-bounded and with any long token-like run redacted; the endpoint's
+     * scheme, loopback address and port, whether the paired host holds that
+     * URL, and whether production's pre-connect address gate ([isLiteral],
+     * [literalOnTailnet], as [BridgeConnection.open] applies them) would pass
+     * it; the listener's state and its accepted connections. Synthetic names
+     * only: no key, signature, auth payload or real host. Never throws.
+     */
+    private fun connectAttemptDiagnostic(model: AppModel, bridge: FakeBridge, host: String): String {
+        fun reason(text: String?): String {
+            if (text == null) return "none"
+            val category = when {
+                text == OFF_TAILNET -> "off-tailnet address gate (OFF_TAILNET, no socket opened)"
+                text.startsWith("not an address to connect to") -> "request not built"
+                text.startsWith("handshake:") -> "app noise handshake"
+                text.startsWith("the bridge sent what the app cannot read") -> "bridge frame unreadable"
+                else -> "transport or close reason"
+            }
+            val bounded = text.replace(Regex("[A-Za-z0-9+/=_-]{32,}"), "<redacted>").take(200)
+            return "category=[$category] text=[$bounded]"
+        }
+        val link = runCatching {
+            onMain {
+                when (val l = model.links[host]) {
+                    null -> "none"
+                    is HostLink.Ended -> "Ended why ${reason(l.why)}"
+                    is HostLink.Connecting -> "Connecting lastEnded ${reason(l.lastEnded)}"
+                    is HostLink.Connected -> "Connected"
+                }
+            }
+        }.getOrElse { "unread: ${it.javaClass.simpleName}" }
+        val paired = runCatching { onMain { model.paired.firstOrNull { it.name == host }?.url == bridge.url } }
+            .getOrElse { "unread: ${it.javaClass.simpleName}" }
+        val endpoint = runCatching {
+            val url = java.net.URI(bridge.url)
+            val address = url.host.orEmpty()
+            "synthetic loopback endpoint scheme=${url.scheme} address=$address port=${url.port} " +
+                "literal=${isLiteral(address)} onTailnet=${literalOnTailnet(address)}"
+        }.getOrElse { "endpoint unread: ${it.javaClass.simpleName}" }
+        val listener = runCatching { "listening=${bridge.listening} accepted=${bridge.accepted.size}" }
+            .getOrElse { "listener unread: ${it.javaClass.simpleName}" }
+        return "app link $link; paired url is the bridge's=$paired; $endpoint; $listener"
+    }
+
     private fun agentsScript(s: AgentsSynthetic): BridgeScript {
         val now = System.currentTimeMillis() / 1000
         fun agent(name: String, label: String) = JSONObject()
@@ -617,8 +666,7 @@ class ConnectedNeedsYouCaptureTest {
         // ---- connected and synced: wait for the consumed sync-1 sentinel after agents.list + agent.activity
         val session = bridge.nextSession() ?: setupFail(
             "${s.host}'s bridge authenticated no connection: ${bridge.problems}; " +
-                // The link's kind only (never its reason text), and the bridge's synthetic lifecycle so far.
-                "app link ${runCatching { onMain { model.links[s.host]?.javaClass?.simpleName ?: "none" } }.getOrElse { "unread: ${it.javaClass.simpleName}" }}; " +
+                "${connectAttemptDiagnostic(model, bridge, s.host)}; " +
                 "bridge lifecycle ${bridge.lifecycle}",
         )
         awaitSentinel(model, "${s.host}/${s.alpha}", "sync-1")

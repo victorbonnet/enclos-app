@@ -1,0 +1,897 @@
+// OkHttp's platform hook, compared by identity before and after: internal to OkHttp, read by tests only.
+@file:OptIn(okhttp3.internal.OkHttpInternalApi::class)
+
+package io.github.victorbonnet.enclos
+
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteDatabase
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.util.Log
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import io.github.victorbonnet.enclos.ui.EnclosTheme
+import io.github.victorbonnet.enclos.ui.LocalAgentPictures
+import okhttp3.internal.platform.Platform
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.Collections
+import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+
+/**
+ * NATIVE UI OVER A SIMULATED CONNECTED MODEL: the Agents working count, its
+ * explanation and Working only (docs/spec.md, Agents), on the production
+ * [Screens] composition, drawn on Android in this process and driven through
+ * the platform's accessibility nodes ([android.app.UiAutomation]).
+ *
+ * This is **not** connected or authenticated evidence. [HostLink.Connected]
+ * is set in the model as a presentation precondition: no bridge, socket,
+ * pairing, Noise session, sync or `agent.activity` delivery over a wire is
+ * involved. The agents are put in the model's public roster, and their
+ * activity goes through the production [Activities.received] with synthetic
+ * `agent.activity` JSON. The authenticated path stays
+ * [ConnectedNeedsYouCaptureTest]'s, untouched here.
+ *
+ * Everything the test runs on is its own, made after read-only checks and
+ * given back whatever stopped it ([Owned]):
+ * - The Activity: the empty `androidx.activity.ComponentActivity` the debug
+ *   manifest already keeps, non-exported, for Compose tests in the app's own
+ *   process (`src/debug/AndroidManifest.xml`); never [MainActivity], so no
+ *   `foreground()`, reconnect, lock, intent handling or push permission runs.
+ *   The test sets its content.
+ * - The model: one [AppModel] made by the test in a [ViewModelStore] it owns
+ *   (not the Activity's), on an [IsolatedData] application whose preferences
+ *   carry a per-run prefix and whose files, cache and database live under a
+ *   per-run folder; any other storage call is refused and fails the test.
+ *   [Store]'s database is checked open on this run's file, by name and path,
+ *   after the model's start and after the scenario, and deleted with the folder.
+ *   The Keystore is per app, not per context: a model's start deletes the
+ *   device keys no host of its own data names, so the test refuses, before
+ *   making anything, a target holding any device key.
+ *
+ * What a failure means, by its first word:
+ * - `REFUSED`: the target is not one this test may run on; nothing was made.
+ * - `SETUP`: the simulated precondition or the platform did not hold; no product result.
+ * - `SIMULATED-MODEL FAIL`: the production UI contradicted the specified behaviour over the simulated model.
+ * - `NOT GIVEN BACK`: the test's teardown, or a check that the app's data, keys and hooks are as before, failed.
+ *
+ * Read only, never changed: the app's own `shared_prefs`, `databases` and
+ * `cache` folders, by raw path (their existence and each file's SHA-256,
+ * before and after; a folder only the run made, empty, is removed); the
+ * Keystore's aliases; [PushTokens.changed];
+ * OkHttp's platform hook; [BridgeConnection.client]'s calls and connections.
+ * Reflection reads (never writes) the model's private `connections`,
+ * `foreground` and `failures` to show no connection was opened, and its
+ * executors and [Store] to end them.
+ *
+ * Not covered: the authenticated transport, sync and ordering, event
+ * delivery, the no-host and large-text screens, edge-to-edge insets (the test
+ * Activity is not MainActivity's window), rotation, process death, TalkBack
+ * speech, a physical phone and iOS.
+ */
+@RunWith(AndroidJUnit4::class)
+class AgentsWorkingCountSimulatedModelTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val target: Context = instrumentation.targetContext
+
+    private fun note(text: String) = Log.i(TAG, text)
+
+    private fun setup(condition: Boolean, why: () -> String) {
+        if (!condition) throw AssertionError("SETUP (no product result): ${why()}")
+    }
+
+    private fun <T> onMain(block: () -> T): T {
+        var result: Result<T>? = null
+        instrumentation.runOnMainSync { result = runCatching(block) }
+        return result!!.getOrThrow()
+    }
+
+    /** Synthetic names only: no key, no secret, no real host. */
+    private class Synthetic(val nonce: String) {
+        val host = "sim-$nonce"
+        val alpha = "lab/alpha"
+        val beta = "lab/beta"
+        val gamma = "lab/gamma"
+        val alphaLabel = "Simulated Alpha"
+        val betaLabel = "Simulated Beta"
+        val gammaLabel = "Simulated Gamma"
+        val noMatch = "nomatch-$nonce"
+        /** Neither paired nor in the roster: activity for it counts for nothing. */
+        val unpaired = "sim-unpaired-$nonce"
+        val ghost = "lab/ghost"
+    }
+
+    @Test
+    fun working_count_native_ui_over_simulated_connected_model() {
+        val nonce = UUID.randomUUID().toString().take(8)
+        val s = Synthetic(nonce)
+        note("NATIVE UI OVER SIMULATED CONNECTED MODEL (not authenticated transport/sync evidence) run $nonce pid ${Process.myPid()} package ${target.packageName}")
+        val owned = Owned(nonce)
+        var failed: Throwable? = null
+        try {
+            owned.refuseOrRecord()
+            owned.makeModel()
+            seed(owned.model!!, s)
+            assertPreconditions(owned, s)
+            owned.launch { model -> EnclosTheme(dark = false) { CompositionLocalProvider(LocalAgentPictures provides model.agentImages.pictures) { Screens(model) { _, _ -> } } } }
+            scenario(owned, s)
+            assertNoConnection(owned, s, "after the scenario")
+            owned.assertIsolatedDatabase("after the scenario")
+        } catch (t: Throwable) {
+            failed = t
+        }
+        note("accessibility nodes: ${owned.ui.walks} walks, ${owned.ui.obtained} obtained, ${owned.ui.released} given back, at most ${owned.ui.largest} in one walk, none held across walks")
+        val notGivenBack = owned.release()
+        val notAsBefore = if (owned.recorded) runCatching { owned.assertAsBefore() }.exceptionOrNull() else null
+        note(if (failed == null && notGivenBack.isEmpty() && notAsBefore == null) "run $nonce passed and given back" else "run $nonce: failed=$failed notGivenBack=$notGivenBack notAsBefore=$notAsBefore")
+        throwAll(failed, notGivenBack + listOfNotNull(notAsBefore))
+    }
+
+    // ---- the simulated precondition
+
+    /** On the main thread, as the bridge's messages are: a paired host marked connected, its three agents, and their activity. */
+    private fun seed(model: AppModel, s: Synthetic) = onMain {
+        val now = System.currentTimeMillis() / 1000
+        // In memory only: Hosts is not written, and no connection exists for it.
+        model.paired.add(Host(s.host, "https://${s.host}.invalid", ByteArray(32), "d-${s.host}", ByteArray(0), "simulated-${s.nonce}", ByteArray(0)))
+        model.links[s.host] = HostLink.Connected("simulated-person")
+        listOf(s.alpha to s.alphaLabel, s.beta to s.betaLabel, s.gamma to s.gammaLabel).forEach { (name, label) ->
+            model.agents.add(Agent(s.host, name, "hermes", listOf("typing", "activity"), displayName = label))
+        }
+        model.activities.received(s.host, activity(s.alpha, JSONObject().put("kind", "task").put("task", "t-${s.nonce}-alpha"), now - 60))
+        model.activities.received(s.host, activity(s.beta, JSONObject().put("kind", "routine").put("routine", "r-${s.nonce}-beta"), now - 30))
+        model.activities.received(s.host, activity(s.gamma, null, 0))
+    }
+
+    /** A synthetic `agent.activity` (enclos `docs/protocol.md`): [doing] one entry, or none when idle. */
+    private fun activity(agent: String, doing: JSONObject?, since: Long): JSONObject = message(
+        "agent.activity",
+        "agent" to agent,
+        "doing" to JSONArray().apply { doing?.let(::put) },
+        "since" to since,
+    )
+
+    private fun assertPreconditions(owned: Owned, s: Synthetic) {
+        val model = owned.model!!
+        onMain {
+            setup(model.getApplication<Application>() === owned.data) { "the model's application is not the test's isolated data" }
+            setup(model.paired.map { it.name } == listOf(s.host)) { "paired: ${model.paired.map { it.name }}" }
+            setup(model.links.toMap() == mapOf(s.host to HostLink.Connected("simulated-person"))) { "links: ${model.links.toMap()}" }
+            setup(model.connected(s.host)) { "${s.host} not shown connected" }
+            val listed = roster(listOf(s.host), model.agents)
+            setup(listed.map { it.address } == listOf(s.alpha, s.beta, s.gamma).map { "${s.host}/$it" }) { "expected exactly three fixture agents, got ${listed.map { it.address }}" }
+            setup(listed.count(model::showsWorking) == 2) { "expected two working, got ${listed.filter(model::showsWorking).map { it.address }}" }
+            setup(model.activityOf("${s.host}/${s.alpha}")?.label == "working on a task") { "alpha: ${model.activityOf("${s.host}/${s.alpha}")}" }
+            setup(model.activityOf("${s.host}/${s.beta}")?.label == "running a routine") { "beta: ${model.activityOf("${s.host}/${s.beta}")}" }
+            setup(model.activityOf("${s.host}/${s.gamma}") == null) { "gamma expected idle: ${model.activityOf("${s.host}/${s.gamma}")}" }
+            setup(!model.agentsWorkingOnly.value) { "Working only expected off at start" }
+        }
+        assertNoConnection(owned, s, "after seeding")
+        note("preconditions: 1 host (simulated Connected), 3 agents, 2 working (task, routine), 1 idle")
+    }
+
+    /** No connection was opened or asked for: the model holds none, is not in the foreground, and the production HTTP client made no call. */
+    private fun assertNoConnection(owned: Owned, s: Synthetic, stage: String) {
+        val model = owned.model!!
+        onMain {
+            setup(model.privateField<Map<*, *>>("connections").isEmpty()) { "$stage: the model holds a connection: ${model.privateField<Map<*, *>>("connections").keys}" }
+            setup(!model.privateField<Boolean>("foreground")) { "$stage: the model is in the foreground" }
+            setup(model.privateField<Map<*, *>>("failures").isEmpty()) { "$stage: the model counted connection failures" }
+            setup(model.links.toMap() == mapOf(s.host to HostLink.Connected("simulated-person"))) { "$stage: links ${model.links.toMap()}" }
+        }
+        owned.assertClientIdle(stage)
+    }
+
+    // ---- the scenario: the approved connected checks, then state changes and negative controls
+
+    private fun scenario(owned: Owned, s: Synthetic) {
+        val ui = owned.ui
+        val model = owned.model!!
+
+        // 1. The Agents view: 3 agents, 2 working, collapsed; Working only off; the rows as reported.
+        ui.clickUnique("Agents tab") { it.clickable && it.desc == "Agents" }
+        ui.waitNode("3 agents total") { it.visible && it.desc == "3 agents total" }
+        assertCount(ui, 2, "initial", enabled = true, label = EXPAND, state = "Collapsed")
+        assertFalse("SIMULATED-MODEL FAIL (initial): Working only checked", ui.waitNode("Working only") { switch(it) }.checked)
+        assertEquals("SIMULATED-MODEL FAIL (initial): explanation shown while collapsed", 0, explanations(ui))
+        val alphaRow = ui.waitNode("Alpha row") { row(it, s.alphaLabel) }
+        val betaRow = ui.waitNode("Beta row") { row(it, s.betaLabel) }
+        val gammaRow = ui.waitNode("Gamma row") { row(it, s.gammaLabel) }
+        assertTrue("SIMULATED-MODEL FAIL (initial): Alpha's task: ${alphaRow.texts}", "working on a task" in alphaRow.texts)
+        assertTrue("SIMULATED-MODEL FAIL (initial): Beta's routine: ${betaRow.texts}", "running a routine" in betaRow.texts)
+        assertTrue("SIMULATED-MODEL FAIL (initial): Gamma idle: ${gammaRow.texts}", "no message yet" in gammaRow.texts)
+
+        // 2. A search matching nothing leaves the count as it was.
+        ui.search(s.noMatch)
+        ui.waitNode("No sandbox or agent matches") { it.visible && it.text == "No sandbox or agent matches." }
+        ui.waitGone("Alpha hidden by the search") { row(it, s.alphaLabel) }
+        ui.waitNode("3 agents total during the search") { it.visible && it.desc == "3 agents total" }
+        assertCount(ui, 2, "no-match search", enabled = true, label = EXPAND, state = "Collapsed")
+        assertEquals("SIMULATED-MODEL FAIL (search): explanation shown while collapsed", 0, explanations(ui))
+        ui.clickUnique("Clear the search") { it.clickable && it.desc == "Clear the search" }
+        ui.waitGone("no-match note cleared") { it.text == "No sandbox or agent matches." }
+        ui.waitNode("Gamma back after the search") { row(it, s.gammaLabel) }
+
+        // 3. Collapsed to expanded.
+        ui.clickUnique("2 working (expand)") { countButton(it, 2) }
+        ui.waitNode("explanation expanded") { it.visible && it.text == WORK_EXPLANATION }
+        assertCount(ui, 2, "expanded", enabled = true, label = COLLAPSE, state = "Expanded")
+        assertEquals("SIMULATED-MODEL FAIL (expanded): explanations", 1, explanations(ui))
+
+        // 4. Working only on: the explanation stays, once; the count unavailable, saying why; idle Gamma hidden.
+        ui.clickUnique("Working only on (from expanded)") { switch(it) }
+        ui.waitNode("Working only checked") { switch(it) && it.checked }
+        ui.waitGone("Gamma hidden by Working only") { row(it, s.gammaLabel) }
+        ui.waitNode("Alpha under Working only") { row(it, s.alphaLabel) }
+        ui.waitNode("Beta under Working only") { row(it, s.betaLabel) }
+        assertCount(ui, 2, "Working only from expanded", enabled = false, label = null, state = HELD)
+        assertEquals("SIMULATED-MODEL FAIL (Working only from expanded): explanations", 1, explanations(ui))
+
+        // 5. The unavailable count refuses its action and a real tap.
+        ui.attemptUnavailableTap("2 working (held from expanded)") { countButton(it, 2) }
+        assertCount(ui, 2, "after unavailable tap", enabled = false, label = null, state = HELD)
+        assertEquals("SIMULATED-MODEL FAIL (after unavailable tap): explanations", 1, explanations(ui))
+        assertTrue("SIMULATED-MODEL FAIL (after unavailable tap): Working only turned off", onMain { model.agentsWorkingOnly.value })
+
+        // 6. Working only off gives back Expanded.
+        ui.clickUnique("Working only off (restore expanded)") { switch(it) }
+        ui.waitNode("Working only unchecked") { switch(it) && !it.checked }
+        ui.waitNode("Gamma back (expanded)") { row(it, s.gammaLabel) }
+        assertCount(ui, 2, "restored expanded", enabled = true, label = COLLAPSE, state = "Expanded")
+        assertEquals("SIMULATED-MODEL FAIL (restored expanded): explanations", 1, explanations(ui))
+
+        // 7. Collapsed, then Working only on and off gives back Collapsed; with a search under Working only on the way.
+        ui.clickUnique("2 working (collapse)") { countButton(it, 2) }
+        ui.waitGone("explanation collapsed") { it.text == WORK_EXPLANATION }
+        assertCount(ui, 2, "collapsed", enabled = true, label = EXPAND, state = "Collapsed")
+        ui.clickUnique("Working only on (from collapsed)") { switch(it) }
+        ui.waitNode("Working only checked (from collapsed)") { switch(it) && it.checked }
+        ui.waitNode("explanation shown by Working only") { it.visible && it.text == WORK_EXPLANATION }
+        ui.waitGone("Gamma hidden by Working only (second pass)") { row(it, s.gammaLabel) }
+        assertCount(ui, 2, "Working only from collapsed", enabled = false, label = null, state = HELD)
+        ui.attemptUnavailableTap("2 working (held from collapsed)") { countButton(it, 2) }
+        assertEquals("SIMULATED-MODEL FAIL (Working only from collapsed): explanations", 1, explanations(ui))
+
+        ui.search(s.noMatch)
+        ui.waitNode("No working agents match your search") { it.visible && it.text == "No working agents match your search" }
+        assertTrue("SIMULATED-MODEL FAIL (Working only + search): Show all agents disabled", ui.waitNode("Show all agents") { it.visible && it.clickable && "Show all agents" in it.texts }.enabled)
+        assertFalse("SIMULATED-MODEL FAIL (Working only + search): the plain no-match note shown", ui.nodes().any { it.visible && it.text == "No sandbox or agent matches." })
+        ui.waitGone("Alpha hidden by Working only + search") { row(it, s.alphaLabel) }
+        ui.waitGone("Beta hidden by Working only + search") { row(it, s.betaLabel) }
+        ui.waitNode("3 agents total during Working only + search") { it.visible && it.desc == "3 agents total" }
+        assertCount(ui, 2, "Working only + no-match search", enabled = false, label = null, state = HELD)
+        assertEquals("SIMULATED-MODEL FAIL (Working only + search): explanations", 1, explanations(ui))
+        ui.clickUnique("Clear the search (Working only)") { it.clickable && it.desc == "Clear the search" }
+        ui.waitGone("working no-match note cleared") { it.text == "No working agents match your search" }
+        ui.waitNode("Alpha back (Working only)") { row(it, s.alphaLabel) }
+        ui.waitNode("Beta back (Working only)") { row(it, s.betaLabel) }
+        assertTrue("SIMULATED-MODEL FAIL (Working only, search cleared): idle Gamma shown", ui.nodes().none { row(it, s.gammaLabel) })
+
+        ui.clickUnique("Working only off (restore collapsed)") { switch(it) }
+        ui.waitNode("Working only unchecked (restore collapsed)") { switch(it) && !it.checked }
+        ui.waitGone("explanation restored collapsed") { it.text == WORK_EXPLANATION }
+        ui.waitNode("Gamma back (collapsed)") { row(it, s.gammaLabel) }
+        assertCount(ui, 2, "restored collapsed", enabled = true, label = EXPAND, state = "Collapsed")
+
+        // 8. Negative controls: activity for an agent outside the roster, or of a host not paired, adds nothing.
+        onMain {
+            model.activities.received(s.host, activity(s.ghost, JSONObject().put("kind", "task").put("task", "t-${s.nonce}-ghost"), 0))
+            model.activities.received(s.unpaired, activity(s.gamma, JSONObject().put("kind", "task").put("task", "t-${s.nonce}-unpaired"), 0))
+            setup(model.activityOf("${s.host}/${s.ghost}") != null && model.activityOf("${s.unpaired}/${s.gamma}") != null) { "the non-roster activity was not held" }
+        }
+        settle()
+        ui.waitNode("3 agents total with non-roster activity") { it.visible && it.desc == "3 agents total" }
+        assertCount(ui, 2, "non-roster and unpaired activity", enabled = true, label = EXPAND, state = "Collapsed")
+        assertTrue("SIMULATED-MODEL FAIL (non-roster): Gamma shown at work: ${ui.waitNode("Gamma row") { row(it, s.gammaLabel) }.texts}",
+            "no message yet" in ui.waitNode("Gamma row") { row(it, s.gammaLabel) }.texts)
+
+        // 9. State changes: Beta goes idle (2 -> 1); Alpha leaves the roster, its activity still held (1 -> 0).
+        onMain { model.activities.received(s.host, activity(s.beta, null, 0)) }
+        assertCount(ui, 1, "Beta idle", enabled = true, label = EXPAND, state = "Collapsed")
+        ui.waitNode("Beta idle row") { row(it, s.betaLabel) && "no message yet" in it.texts }
+        onMain {
+            model.agents.removeAll { it.host == s.host && it.name == s.alpha }
+            setup(model.activityOf("${s.host}/${s.alpha}") != null) { "Alpha's activity is expected still held after its removal" }
+        }
+        ui.waitNode("2 agents total after Alpha left") { it.visible && it.desc == "2 agents total" }
+        assertCount(ui, 0, "Alpha removed", enabled = true, label = EXPAND, state = "Collapsed")
+        ui.waitGone("Alpha row gone") { row(it, s.alphaLabel) }
+
+        // 10. None at work: Working only says so, its count held at 0; off again gives back Collapsed.
+        ui.clickUnique("Working only on (none working)") { switch(it) }
+        ui.waitNode("No agents working") { it.visible && it.text == "No agents working" }
+        assertCount(ui, 0, "Working only, none working", enabled = false, label = null, state = HELD)
+        assertEquals("SIMULATED-MODEL FAIL (none working): explanations", 1, explanations(ui))
+        ui.clickUnique("Working only off (none working)") { switch(it) }
+        ui.waitNode("Working only unchecked (none working)") { switch(it) && !it.checked }
+        ui.waitGone("explanation closed (none working)") { it.text == WORK_EXPLANATION }
+        assertCount(ui, 0, "none working, restored", enabled = true, label = EXPAND, state = "Collapsed")
+
+        // The same Activity and model throughout.
+        assertSame("SIMULATED-MODEL FAIL: the Activity changed", owned.activity, onMain { owned.resumed() })
+        note("scenario done: same activity ${System.identityHashCode(owned.activity)}, model ${System.identityHashCode(model)}, pid ${Process.myPid()}")
+    }
+
+    private fun settle() {
+        instrumentation.waitForIdleSync()
+        SystemClock.sleep(200)
+    }
+
+    private fun row(n: Node, label: String) = n.visible && n.clickable && n.clickLabel == "Open $label"
+    private fun switch(n: Node) = n.visible && n.clickable && n.checkable && "Working only" in n.texts
+    private fun countButton(n: Node, count: Int) = n.visible && n.clickable && n.texts.contains("$count working, agents shown at work")
+    private fun explanations(ui: Ui) = ui.nodes().count { it.visible && it.text == WORK_EXPLANATION }
+
+    /** The one working count control: [count] in its description, enabled or not, its click label and spoken state. */
+    private fun assertCount(ui: Ui, count: Int, context: String, enabled: Boolean, label: String?, state: String) {
+        val description = "$count working, agents shown at work"
+        // Waits for the UI to show it: a model change reaches the screen at the next frame.
+        ui.waitNode("$description ($context)") { countButton(it, count) && it.enabled == enabled && it.clickLabel == label }
+        val buttons = ui.nodes().filter { it.visible && it.clickable && description in it.texts }
+        assertEquals("SIMULATED-MODEL FAIL ($context): one count control: $buttons", 1, buttons.size)
+        assertEquals("SIMULATED-MODEL FAIL ($context): enabled", enabled, buttons.single().enabled)
+        assertEquals("SIMULATED-MODEL FAIL ($context): click label", label, buttons.single().clickLabel)
+        val stated = ui.nodes().filter { it.visible && it.state != null && description in it.texts }
+        assertEquals("SIMULATED-MODEL FAIL ($context): one spoken state: $stated", 1, stated.size)
+        assertEquals("SIMULATED-MODEL FAIL ($context): spoken state", state, stated.single().state)
+        assertTrue("SIMULATED-MODEL FAIL ($context): another count shown", ui.nodes().none { it.visible && it.desc?.matches(Regex("\\d+ working, agents shown at work")) == true && it.desc != description })
+    }
+
+    // ---- what the test owns, and gives back
+
+    /**
+     * Everything the run makes, each recorded before it is made, and what it
+     * read before anything was made ([refuseOrRecord]). [release] tries every
+     * step whatever failed before and returns the failures; [assertAsBefore]
+     * then compares the app's data, keys and hooks with what was read.
+     */
+    private inner class Owned(val nonce: String) {
+        val data = IsolatedData(target, nonce)
+        val ui = Ui()
+        var model: AppModel? = null
+        var activity: Activity? = null
+        private var store: ViewModelStore? = null
+        private val executors = mutableListOf<Pair<String, ExecutorService>>()
+        private var modelStore: Store? = null
+        private var threadsBefore: Set<Thread> = emptySet()
+
+        var recorded = false
+            private set
+        private var storesBefore: Map<String, String> = emptyMap()
+        private var appDatabaseBefore: Map<String, String> = emptyMap()
+        private var aliasesBefore: List<String> = emptyList()
+        private var platformBefore: Platform? = null
+
+        /** Read only: refuses a target this run could change, else records what must be the same afterwards. */
+        fun refuseOrRecord() {
+            val devices = AppStores.deviceAliases()
+            if (devices.isNotEmpty()) throw AssertionError("REFUSED (nothing made): device keys ${devices.size} present; a model's start deletes those its own (isolated, empty) data does not name")
+            if (PushTokens.changed != null) throw AssertionError("REFUSED (nothing made): an AppModel's push-token listener is set: a model is live in this process")
+            val main = onMain { listOf(Stage.PRE_ON_CREATE, Stage.CREATED, Stage.STARTED, Stage.RESUMED, Stage.PAUSED, Stage.STOPPED, Stage.RESTARTED).flatMap { ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(it) } }
+            if (main.isNotEmpty()) throw AssertionError("REFUSED (nothing made): activities alive in this process: ${main.map { it.javaClass.name }}")
+            if (!data.root.parentFile!!.isDirectory) throw AssertionError("REFUSED (nothing made): the app's cache folder ${data.root.parentFile} is missing; this run makes none")
+            if (data.root.exists()) throw AssertionError("REFUSED (nothing made): ${data.root} exists")
+            val prefixed = data.preferenceFilesPresent()
+            if (prefixed.isNotEmpty()) throw AssertionError("REFUSED (nothing made): preferences with this run's prefix exist: $prefixed")
+            val isolatedDb = data.databaseFiles(data.expectedDatabase).filter(File::exists)
+            if (isolatedDb.isNotEmpty()) throw AssertionError("REFUSED (nothing made): this run's database files exist: $isolatedDb")
+            storesBefore = appData()
+            appDatabaseBefore = appDatabase()
+            aliasesBefore = AppStores.keyStore().aliases().toList().sorted()
+            platformBefore = Platform.get()
+            recorded = true
+            assertClientIdle("before")
+            threadsBefore = Thread.getAllStackTraces().keys.toSet()
+            note("recorded before: app folders and files ${storesBefore.filterValues { it != "absent" }.keys} (read by path, never opened), app database files $appDatabaseBefore, keystore aliases ${aliasesBefore.size}")
+        }
+
+        /** The model, in the test's own [ViewModelStore], on [data]; started and its cache read (of the isolated data: nothing). */
+        fun makeModel() {
+            onMain {
+                val owner = ViewModelStore().also { store = it }
+                val made = ViewModelProvider(owner, object : ViewModelProvider.Factory {
+                    @Suppress("UNCHECKED_CAST")
+                    override fun <T : ViewModel> create(modelClass: Class<T>): T = AppModel(data) as T
+                })[AppModel::class.java]
+                model = made
+                // Recorded at once, to be ended whatever fails next.
+                listOf("saving", "work", "disk").forEach { executors += it to made.privateField<ExecutorService>(it) }
+                executors += "agentImages.io" to made.agentImages.privateField<ExecutorService>("io")
+                modelStore = made.privateField<Store>("store")
+            }
+            val model = model!!
+            poll("the model's start (its isolated cache read)", 20) { if (onMain { model.ready }) Unit else null }
+            onMain {
+                setup(model.paired.isEmpty() && model.agents.isEmpty() && model.links.isEmpty() && model.conversations.isEmpty()) {
+                    "the fresh model did not start empty: paired ${model.paired.size}, agents ${model.agents.size}, links ${model.links.size}"
+                }
+            }
+            assertIsolatedDatabase("after the model's start")
+            note("model ${System.identityHashCode(model)} made in the test's ViewModelStore on isolated data ${data.prefix}")
+        }
+
+        /**
+         * The model's [Store] is open on this run's file under [IsolatedData.root],
+         * by [Store]'s own name, and on nothing else; the app's own database
+         * files are as they were read before the run.
+         */
+        fun assertIsolatedDatabase(stage: String) {
+            val db = modelStore
+            setup(db != null) { "$stage: the model's Store was not read" }
+            db!!
+            setup(db.databaseName == IsolatedData.STORE_DATABASE) { "$stage: the Store's name is ${db.databaseName}" }
+            setup(data.databasesAsked == listOf(IsolatedData.STORE_DATABASE)) { "$stage: databases asked for: ${data.databasesAsked}" }
+            setup(data.databasesOpenedDirectly.all { it == IsolatedData.STORE_DATABASE }) { "$stage: databases opened directly: ${data.databasesOpenedDirectly}" }
+            // Already open (the model's start read it): this returns that connection, it opens none.
+            val open = File(db.readableDatabase.path).canonicalFile
+            val expected = data.expectedDatabase.canonicalFile
+            setup(open == expected) { "$stage: the Store is open on $open, not $expected" }
+            setup(open.path.startsWith(data.root.canonicalPath + File.separator)) { "$stage: $open is outside ${data.root}" }
+            setup(open.isFile) { "$stage: $open is not a file" }
+            setup(open != appDatabaseFile().canonicalFile) { "$stage: the Store is open on the app's own database" }
+            setup(appDatabase() == appDatabaseBefore) { "$stage: the app's own database files changed: before $appDatabaseBefore, now ${appDatabase()}" }
+            setup(data.refused.isEmpty()) { "$stage: storage calls refused: ${data.refused}" }
+            note("$stage: Store '${db.databaseName}' open on $open (this run's), app database files unchanged: $appDatabaseBefore")
+        }
+
+        /** The app's own database file (by raw path, its folder never made) and its SQLite companions: SHA-256 of the bytes, or absent. Read only. */
+        fun appDatabase(): Map<String, String> = data.databaseFiles(appDatabaseFile())
+            .associate { it.path to if (it.isFile) AppStores.digest(it.readBytes()) else "absent" }
+
+        fun appDatabaseFile() = File(File(target.dataDir, "databases"), IsolatedData.STORE_DATABASE)
+
+        /** The test's Activity, its content the production composition over [model]. */
+        fun launch(content: @androidx.compose.runtime.Composable (AppModel) -> Unit) {
+            val model = model!!
+            val intent = Intent().setClassName(target, ComponentActivity::class.java.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val started = instrumentation.startActivitySync(intent)
+            // Recorded before any check, to be finished whatever fails next.
+            activity = started
+            setup(started.javaClass == ComponentActivity::class.java) { "started ${started.javaClass.name}, not the plain ComponentActivity" }
+            onMain { (started as ComponentActivity).setContent { content(model) } }
+            onMain {
+                val all = listOf(Stage.PRE_ON_CREATE, Stage.CREATED, Stage.STARTED, Stage.RESUMED, Stage.PAUSED, Stage.STOPPED, Stage.RESTARTED)
+                    .flatMap { ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(it) }
+                setup(all.none { it is MainActivity }) { "MainActivity is alive: ${all.map { it.javaClass.name }}" }
+                setup(started.application !== data) { "the Activity's application is the isolated data" }
+            }
+            instrumentation.waitForIdleSync()
+            note("activity ${started.javaClass.name} ${System.identityHashCode(started)} in package ${started.packageName} pid ${Process.myPid()}; its own ViewModelStore holds no model of the test")
+        }
+
+        fun resumed(): Activity? = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).singleOrNull()
+
+        /** The production HTTP client, which every bridge connection goes through, made no call and holds no connection. */
+        fun assertClientIdle(stage: String) {
+            val client = BridgeConnection.client
+            setup(client.dispatcher.runningCallsCount() == 0 && client.dispatcher.queuedCallsCount() == 0) {
+                "$stage: the bridge client has calls: running ${client.dispatcher.runningCallsCount()}, queued ${client.dispatcher.queuedCallsCount()}"
+            }
+            setup(client.connectionPool.connectionCount() == 0) { "$stage: the bridge client holds ${client.connectionPool.connectionCount()} connections" }
+        }
+
+        /**
+         * The app's own stores, read by raw path under its data folder without
+         * opening any and without the context's folder getters (which create a
+         * missing `databases` or `shared_prefs` folder): whether each of
+         * [APP_FOLDERS] exists, and every file in them by path, SHA-256 of
+         * its bytes; this run's prefixed preferences and its own folder
+         * ([IsolatedData.root], under `cache`) left out. Covers [AppStores]'
+         * list (`agent-goals` included) and more.
+         */
+        fun appData(): Map<String, String> {
+            val root = data.root.canonicalFile
+            return APP_FOLDERS.flatMap { name ->
+                val folder = File(target.dataDir, name)
+                val files = folder.walkTopDown()
+                    .onEnter { it.canonicalFile != root }
+                    .filter { it.isFile && !(name == "shared_prefs" && it.name.startsWith(data.prefix)) }
+                    .map { it.path to AppStores.digest(it.readBytes()) }
+                    .toList()
+                listOf(folder.path to if (folder.isDirectory) "dir" else "absent") + files
+            }.toMap()
+        }
+
+        /** The folders of [APP_FOLDERS] absent before the run and present now: made by it (the platform makes `shared_prefs` at a first preference). */
+        fun foldersMade(): List<File> = APP_FOLDERS.map { File(target.dataDir, it) }.filter { storesBefore[it.path] == "absent" && it.exists() }
+
+        /** Gives back what was made, each step tried whatever failed before: the failures, none when all went. */
+        fun release(): List<Throwable> {
+            val failures = mutableListOf<Throwable>()
+            fun step(label: String, action: () -> Unit) {
+                runCatching(action).onSuccess { note("released $label") }.onFailure {
+                    note("NOT GIVEN BACK $label: $it")
+                    failures += AssertionError("NOT GIVEN BACK: $label", it)
+                }
+            }
+            activity?.let { a ->
+                step("activity") {
+                    onMain { a.finish() }
+                    poll("the test's Activity destroyed", 20) {
+                        if (onMain { ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(a) } == Stage.DESTROYED) Unit else null
+                    }
+                }
+            }
+            store?.let { owner -> step("model cleared (onCleared: executors shut down, push-token listener dropped)") { onMain { owner.clear() } } }
+            executors.forEach { (name, executor) ->
+                step("executor $name ended") { check(executor.awaitTermination(10, TimeUnit.SECONDS) && executor.isTerminated) { "$name still running" } }
+            }
+            modelStore?.let { db -> step("the model's Store closed") { db.close() } }
+            step("isolated preferences deleted (opened by the model: ${data.opened})") { data.deletePreferences() }
+            step("isolated folder deleted, this run's database (${data.databasesAsked}) with it") {
+                if (data.root.exists()) data.root.deleteRecursively()
+                check(!data.root.exists()) { "${data.root} still there" }
+                val left = data.databaseFiles(data.expectedDatabase).filter(File::exists)
+                check(left.isEmpty()) { "this run's database files still there: $left" }
+            }
+            if (recorded) step("app folders this run made, empty, removed") {
+                val made = foldersMade()
+                val notEmpty = made.filter { !it.list().isNullOrEmpty() }
+                check(notEmpty.isEmpty()) { "folders made by the run hold files: ${notEmpty.associate { it.path to it.list()?.toList() }}" }
+                made.forEach { check(it.delete()) { "${it.path} not deleted" } }
+                note("app folders made by the run and removed: ${made.map { it.name }}")
+            }
+            return failures
+        }
+
+        /** The app's data, keys and process hooks as they were read before the run; no storage call refused; no OkHttp thread left. */
+        fun assertAsBefore() {
+            val problems = mutableListOf<String>()
+            val stores = appData()
+            if (stores != storesBefore) problems += "the app's stores changed: before ${storesBefore.keys}, after ${stores.keys}, differing ${(stores.keys + storesBefore.keys).filter { stores[it] != storesBefore[it] }}"
+            val appDb = appDatabase()
+            if (appDb != appDatabaseBefore) problems += "the app's own database files changed: before $appDatabaseBefore, after $appDb"
+            if (data.root.exists()) problems += "${data.root} still there"
+            val aliases = AppStores.keyStore().aliases().toList().sorted()
+            if (aliases != aliasesBefore) problems += "keystore aliases changed: ${aliasesBefore.size} before, ${aliases.size} after"
+            if (PushTokens.changed != null) problems += "the push-token listener is still set"
+            if (Platform.get() !== platformBefore) problems += "OkHttp's platform hook changed"
+            runCatching { assertClientIdle("after") }.onFailure { problems += it.message.orEmpty() }
+            if (data.refused.isNotEmpty()) problems += "storage calls outside the isolated data were refused: ${data.refused}"
+            val prefixed = data.preferenceFilesPresent()
+            if (prefixed.isNotEmpty()) problems += "isolated preferences still present: $prefixed"
+            val newThreads = Thread.getAllStackTraces().keys.filter { it.isAlive && it !in threadsBefore }
+            note("threads alive after release, made during the run: ${newThreads.map { it.name }}")
+            if (newThreads.any { it.name.startsWith("OkHttp") }) problems += "OkHttp threads alive: ${newThreads.map { it.name }}"
+            if (problems.isNotEmpty()) throw AssertionError("NOT GIVEN BACK: $problems")
+            note("as before: app stores ${stores.size} unchanged, keystore aliases ${aliases.size} unchanged, no push-token listener, platform hook unchanged, bridge client idle, no refused storage call")
+        }
+    }
+
+    // ---- the app through the platform's accessibility nodes
+
+    /** A node as the platform's accessibility API reports it; [texts] its own text and description, then its descendants'. */
+    data class Node(
+        val text: String?, val desc: String?, val state: String?, val className: String?,
+        val checkable: Boolean, val checked: Boolean, val clickable: Boolean, val enabled: Boolean, val editable: Boolean,
+        val visible: Boolean, val clickLabel: String?, val bounds: Rect, val depth: Int, val texts: List<String>,
+    )
+
+    /**
+     * The test Activity's window, through [android.app.UiAutomation]'s active window, the app's package only; no service flag is changed.
+     *
+     * Node ownership: every [AccessibilityNodeInfo] a walk obtains (the root
+     * and each `getChild`) is the walk's own copy (the interaction client
+     * copies the nodes an in-process query returns), is used only inside that
+     * walk ([walk]'s `then`, where clicks and taps act), and is given back at
+     * its end: recycled below API 33, where nodes are pooled; from API 33
+     * `recycle()` does nothing and the walk drops its last reference. The
+     * client's node cache is cleared before each walk (API 34 and up) or each
+     * node refreshed. [obtained] and [released] count them: equal after every
+     * walk, or the test fails; nothing is held across polls.
+     */
+    private inner class Ui {
+        private val automation = instrumentation.uiAutomation
+        var walks = 0
+            private set
+        var obtained = 0L
+            private set
+        var released = 0L
+            private set
+        var largest = 0
+            private set
+
+        private fun root(): AccessibilityNodeInfo? {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) automation.clearCache()
+            val root = automation.rootInActiveWindow ?: return null
+            if (root.packageName?.toString() == target.packageName) return root
+            obtained++
+            give(listOf(root))
+            return null
+        }
+
+        @Suppress("DEPRECATION")
+        private fun give(nodes: List<AccessibilityNodeInfo>) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) nodes.forEach { it.recycle() }
+            released += nodes.size
+        }
+
+        /** Visits every node of the window, then runs [then] while they are still the walk's; gives them all back, whatever [then] did. */
+        private fun <R> walk(visit: (AccessibilityNodeInfo, Node) -> Unit, then: () -> R): R {
+            val held = mutableListOf<AccessibilityNodeInfo>()
+            walks++
+            try {
+                root()?.let { root ->
+                    held += root
+                    fun go(n: AccessibilityNodeInfo, depth: Int): List<String> {
+                        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) n.refresh()
+                        val own = listOfNotNull(n.text?.toString(), n.contentDescription?.toString())
+                        val children = (0 until n.childCount).mapNotNull { n.getChild(it) }
+                        held += children
+                        val below = children.flatMap { go(it, depth + 1) }
+                        visit(n, read(n, depth, own + below))
+                        return own + below
+                    }
+                    go(root, 0)
+                }
+                return then()
+            } finally {
+                obtained += held.size
+                largest = maxOf(largest, held.size)
+                give(held)
+                check(obtained == released) { "accessibility nodes obtained $obtained, given back $released" }
+            }
+        }
+
+        private fun walk(visit: (AccessibilityNodeInfo, Node) -> Unit) = walk(visit) { }
+
+        // isChecked: deprecated from API 36 for a tri-state; the boolean is still set.
+        @Suppress("DEPRECATION")
+        private fun read(n: AccessibilityNodeInfo, depth: Int, texts: List<String>) = Node(
+            text = n.text?.toString(), desc = n.contentDescription?.toString(),
+            state = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) n.stateDescription?.toString() else null,
+            className = n.className?.toString(), checkable = n.isCheckable, checked = n.isChecked, clickable = n.isClickable,
+            enabled = n.isEnabled, editable = n.isEditable, visible = n.isVisibleToUser,
+            clickLabel = n.actionList.firstOrNull { it.id == AccessibilityNodeInfo.ACTION_CLICK }?.label?.toString(),
+            bounds = Rect().also(n::getBoundsInScreen), depth = depth, texts = texts,
+        )
+
+        fun nodes(): List<Node> = mutableListOf<Node>().also { list -> walk { _, n -> list += n } }
+
+        /** The visible nodes that [match], handed to [use] while the walk still holds them (never kept after it). */
+        private fun <R> live(match: (Node) -> Boolean, use: (List<Pair<AccessibilityNodeInfo, Node>>) -> R): R {
+            val found = mutableListOf<Pair<AccessibilityNodeInfo, Node>>()
+            return walk({ info, n -> if (n.visible && match(n)) found += info to n }) { use(found) }
+        }
+
+        fun waitNode(what: String, seconds: Long = 20, match: (Node) -> Boolean): Node =
+            poll(what, seconds, { dump() }) { nodes().firstOrNull(match) }
+
+        fun waitGone(what: String, seconds: Long = 20, match: (Node) -> Boolean) {
+            poll("$what gone", seconds, { dump() }) { if (nodes().none { it.visible && match(it) }) Unit else null }
+        }
+
+        /** Clicks (accessibility ACTION_CLICK) the one visible node that [match]es; two is an identity failure, never a guess. */
+        fun clickUnique(what: String, match: (Node) -> Boolean) {
+            poll("$what to click", 20, { dump() }) {
+                live(match) { all ->
+                    if (all.size > 1) throw AssertionError("SIMULATED-MODEL FAIL: ${all.size} nodes match $what")
+                    all.singleOrNull()?.first?.performAction(AccessibilityNodeInfo.ACTION_CLICK)?.takeIf { it }
+                }
+            }
+            note("clicked $what")
+        }
+
+        /** The one visible node that [match]es is disabled, refuses ACTION_CLICK, and gets a real touchscreen tap at its centre. */
+        fun attemptUnavailableTap(what: String, match: (Node) -> Boolean) {
+            val n = live(match) { found ->
+                assertEquals("SIMULATED-MODEL FAIL: one visible node for $what, found ${found.map { it.second }}", 1, found.size)
+                val (info, n) = found.single()
+                assertFalse("SIMULATED-MODEL FAIL: $what enabled before the unavailable tap", info.isEnabled || n.enabled)
+                assertFalse("SIMULATED-MODEL FAIL: unavailable $what accepted ACTION_CLICK", info.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                n
+            }
+            val x = n.bounds.exactCenterX()
+            val y = n.bounds.exactCenterY()
+            val at = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            val up = MotionEvent.obtain(at, at + 40, MotionEvent.ACTION_UP, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
+            try {
+                setup(automation.injectInputEvent(down, true)) { "touch DOWN refused for $what" }
+                setup(automation.injectInputEvent(up, true)) { "touch UP refused for $what" }
+            } finally {
+                down.recycle()
+                up.recycle()
+            }
+            settle()
+            note("tapped unavailable $what at (${x.toInt()}, ${y.toInt()})")
+        }
+
+        /** Types [value] into the Agents search, the one editable field its description labels; "" clears it. */
+        fun search(value: String) {
+            val label = waitNode("Agents search") { it.visible && it.desc == "Search sandboxes and agents" }
+            val args = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
+            poll("the Agents search to take the text", 20, { dump() }) {
+                live({ it.editable && it.className == "android.widget.EditText" && it.bounds == label.bounds }) { fields ->
+                    if (fields.size > 1) throw AssertionError("SIMULATED-MODEL FAIL: ${fields.size} editable fields under the Agents search")
+                    fields.singleOrNull()?.first?.takeIf { it.isEnabled }?.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)?.takeIf { it }
+                }
+            }
+            note("searched: $value")
+        }
+
+        fun dump(): String = nodes().filter { it.visible && (it.text != null || it.desc != null) }
+            .joinToString(" | ") { "${it.text ?: ""}/${it.desc ?: ""}/${it.state ?: ""}/c=${it.clickable}/e=${it.enabled}/l=${it.clickLabel ?: ""}" }
+            .take(4000)
+    }
+
+    private fun <T> poll(what: String, seconds: Long, detail: () -> String = { "" }, attempt: () -> T?): T {
+        val until = SystemClock.uptimeMillis() + seconds * 1000
+        while (true) {
+            attempt()?.let { return it }
+            if (SystemClock.uptimeMillis() >= until) {
+                val shown = runCatching(detail).getOrElse { "unread: ${it.javaClass.simpleName}" }
+                throw AssertionError("SIMULATED-MODEL FAIL: $what not reached in $seconds s; shown: $shown")
+            }
+            SystemClock.sleep(100)
+        }
+    }
+
+    private companion object {
+        const val TAG = "SimulatedModelUI"
+        const val EXPAND = "Expand work count explanation"
+        const val COLLAPSE = "Collapse work count explanation"
+        const val HELD = "Shown while Working only is on"
+        /** The app's folders the model's stores live in (preferences, database, caches), checked as before after the run. */
+        val APP_FOLDERS = listOf("shared_prefs", "databases", "cache")
+    }
+}
+
+/** Reads (never writes) a private field of a production object, for the test's checks and teardown only. */
+@Suppress("UNCHECKED_CAST")
+internal fun <T> Any.privateField(name: String): T =
+    javaClass.getDeclaredField(name).apply { isAccessible = true }.get(this) as T
+
+/**
+ * The application an [AppModel] made by a test is given: the app's own
+ * context underneath, but its preferences named with a per-run [prefix] and
+ * its files, cache and databases under a per-run [root], so the model reads
+ * and writes none of the app's own stores. [Store]'s database is opened here
+ * by a per-run path ([getDatabasePath], [openOrCreateDatabase]), never by the
+ * app's context. Any other storage entry point is refused ([refused]) and
+ * fails the test. Never registered with the system: the Activity's own
+ * application stays the app's.
+ *
+ * Not isolated, and so guarded by the test instead: the Android Keystore
+ * (per app) and process-wide objects ([PushTokens], OkHttp's client).
+ */
+internal class IsolatedData(private val target: Context, nonce: String) : Application() {
+    val prefix = "simulated-model-$nonce-"
+    /** This run's folder, in the app's (no-backup) cache folder by raw path: `getCacheDir` would make that folder if it were missing. */
+    val root = File(File(target.dataDir, "cache"), "simulated-model-$nonce")
+    private val preferences: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    /** The preferences the model opened, by their own names. */
+    val opened: List<String> get() = synchronized(preferences) { preferences.toList() }
+    val refused: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    private val databases: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+    private val directlyOpened: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
+
+    init {
+        attachBaseContext(target.applicationContext)
+    }
+
+    private fun dir(name: String) = File(root, name).apply { mkdirs() }
+
+    private fun refuse(what: String): Nothing {
+        refused += what
+        throw UnsupportedOperationException("not isolated for this test: $what")
+    }
+
+    override fun getApplicationContext(): Context = this
+
+    override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+        preferences += name
+        return super.getSharedPreferences(prefix + name, mode)
+    }
+
+    override fun deleteSharedPreferences(name: String): Boolean = super.deleteSharedPreferences(prefix + name)
+    override fun moveSharedPreferencesFrom(sourceContext: Context, name: String): Boolean = refuse("moveSharedPreferencesFrom")
+
+    override fun getDataDir(): File = root.apply { mkdirs() }
+    override fun getFilesDir(): File = dir("files")
+    override fun getNoBackupFilesDir(): File = dir("no-backup")
+    override fun getCacheDir(): File = dir("cache")
+    override fun getCodeCacheDir(): File = dir("code-cache")
+    override fun getExternalFilesDir(type: String?): File = dir("external-files" + (type?.let { "/$it" } ?: ""))
+    override fun getExternalFilesDirs(type: String?): Array<File> = arrayOf(getExternalFilesDir(type))
+    override fun getExternalCacheDir(): File = dir("external-cache")
+    override fun getExternalCacheDirs(): Array<File> = arrayOf(getExternalCacheDir())
+    override fun getExternalMediaDirs(): Array<File> = refuse("getExternalMediaDirs")
+    override fun getObbDir(): File = refuse("getObbDir")
+    override fun getObbDirs(): Array<File> = refuse("getObbDirs")
+    override fun getDir(name: String, mode: Int): File = dir("app_$name")
+    override fun getFileStreamPath(name: String): File = File(filesDir, name)
+    override fun openFileInput(name: String) = File(filesDir, name).inputStream()
+    override fun openFileOutput(name: String, mode: Int) = refuse("openFileOutput")
+    override fun deleteFile(name: String): Boolean = File(filesDir, name).delete()
+    override fun fileList(): Array<String> = filesDir.list() ?: emptyArray()
+
+    /**
+     * The database [Store] opens: `SQLiteOpenHelper` asks this for the
+     * file (API 27 and up: `getDatabasePath`, then `SQLiteDatabase.openDatabase`
+     * on it), so it is this run's file under [root], never the app's. Only a
+     * plain file name is taken: a path (absolute or with a separator), which
+     * the platform's own context would follow out of any folder, is refused.
+     */
+    override fun getDatabasePath(name: String): File {
+        if (name.isEmpty() || name == "." || name == ".." || name.contains(File.separatorChar) || File(name).isAbsolute) refuse("getDatabasePath($name): not a plain file name")
+        databases += name
+        return File(dir("databases"), name)
+    }
+
+    /** Older helpers' entry point (before API 27), and any direct caller: the same per-run file, opened here, never by the app's context. */
+    override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?): SQLiteDatabase =
+        openOrCreateDatabase(name, mode, factory, null)
+
+    override fun openOrCreateDatabase(name: String, mode: Int, factory: SQLiteDatabase.CursorFactory?, errorHandler: DatabaseErrorHandler?): SQLiteDatabase {
+        val path = getDatabasePath(name)
+        val wal = if (mode and Context.MODE_ENABLE_WRITE_AHEAD_LOGGING != 0) SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING else 0
+        directlyOpened += name
+        return SQLiteDatabase.openDatabase(path.path, factory, SQLiteDatabase.CREATE_IF_NECESSARY or wal, errorHandler)
+    }
+
+    override fun deleteDatabase(name: String): Boolean = SQLiteDatabase.deleteDatabase(getDatabasePath(name))
+    override fun databaseList(): Array<String> = File(root, "databases").list() ?: emptyArray()
+    override fun moveDatabaseFrom(sourceContext: Context, name: String): Boolean = refuse("moveDatabaseFrom")
+
+    /** The database names asked for (by `getDatabasePath`, `openOrCreateDatabase` or `deleteDatabase`). */
+    val databasesAsked: List<String> get() = synchronized(databases) { databases.toList() }
+    /** Those opened through [openOrCreateDatabase] rather than by path. */
+    val databasesOpenedDirectly: List<String> get() = synchronized(directlyOpened) { directlyOpened.toList() }
+
+    /** The one database a model of this data may open: [Store]'s default name, under [root]. */
+    val expectedDatabase: File get() = File(File(root, "databases"), STORE_DATABASE)
+
+    /** [file] and SQLite's companions of it (journal, WAL, shared memory, wipe check). */
+    fun databaseFiles(file: File): List<File> = listOf(file) + listOf("-journal", "-wal", "-shm", "-wipecheck").map { File(file.path + it) }
+
+    companion object {
+        /** [Store]'s default database name, the one [AppModel] opens. */
+        const val STORE_DATABASE = "conversations.db"
+    }
+
+    /** This run's preference files in the app's preferences folder: none before the run, none after its release. */
+    fun preferenceFilesPresent(): List<String> =
+        File(target.dataDir, "shared_prefs").list()?.filter { it.startsWith(prefix) }.orEmpty()
+
+    /** Each preferences file the model opened: a commit barrier for queued writes, then deleted, and checked gone. */
+    fun deletePreferences() {
+        val failures = mutableListOf<String>()
+        preferences.toList().forEach { name ->
+            val prefs = super.getSharedPreferences(prefix + name, Context.MODE_PRIVATE)
+            if (!prefs.edit().commit()) failures += "$name: commit barrier answered false"
+            if (!super.deleteSharedPreferences(prefix + name)) failures += "$name: delete answered false"
+        }
+        val left = preferenceFilesPresent()
+        if (left.isNotEmpty()) failures += "still present: $left"
+        check(failures.isEmpty()) { failures.joinToString("; ") }
+    }
+}
