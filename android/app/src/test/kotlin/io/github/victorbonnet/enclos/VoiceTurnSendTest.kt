@@ -198,7 +198,7 @@ class VoiceTurnSendTest {
         }
     }
 
-    @Test fun a_turn_said_in_voice_mode_is_known_by_its_stored_message_and_another_devices_is_not() {
+    @Test fun a_turn_said_in_voice_mode_is_known_by_the_bridges_stored_frame_and_another_devices_is_not() {
         withAgent(listOf("voice")) { model, c, bridge ->
             val phone = FakeVoicePhone()
             model.voice.phone = phone
@@ -206,21 +206,90 @@ class VoiceTurnSendTest {
             phone.say(1_600)
             settle { model.outgoing.files.phase(FileKey(c.host, c.id)) is FilePhase.AwaitingAck }
             val id = bridge.ofType("message.begin").single().getString("id")
-            fun echo(seq: Long, size: Int) = fixture("to_device_message_spoken").put("conversation", c.id).put("agent", c.agent)
+            val size = wav(ShortArray(1_600)).size
+            fun echo(seq: Long) = fixture("to_device_message_spoken").put("conversation", c.id).put("agent", c.agent)
                 .put("id", "m-$seq").put("seq", seq).apply {
                     remove("heard")
                     getJSONArray("attachments").getJSONObject(0).put("size", size).put("id", java.util.UUID.randomUUID().toString())
                 }
-            // Spoken on another device meanwhile: its "stop" ends nothing here.
-            model.receive(c.host, echo(60, 96_044))
+            fun stored(of: String, seq: Long) = fixture("to_device_message_stored").put("of", of).put("conversation", c.id).put("seq", seq)
+            // Spoken on another device meanwhile, a clip of the same length, and its message comes
+            // first: its "stop" ends nothing here.
+            model.receive(c.host, echo(60))
             model.receive(c.host, message("message.heard", "conversation" to c.id, "seq" to 60, "text" to "stop"))
             assertEquals(ConversationKey(c.host, c.id), model.voice.active)
             assertNull(model.voice.state.heard)
-            // This phone's clip, as the bridge stored it: its message, then its receipt.
-            model.receive(c.host, echo(61, wav(ShortArray(1_600)).size))
+            // This phone's clip: the bridge says where it stored it, then its message and its receipt.
+            model.receive(c.host, stored(id, 61))
+            model.receive(c.host, echo(61))
             model.receive(c.host, message("ack", "of" to id))
+            assertEquals(ConversationKey(c.host, c.id), model.voice.active)
             model.receive(c.host, message("message.heard", "conversation" to c.id, "seq" to 61, "text" to "Stop."))
             assertNull("the person said so", model.voice.active)
+            assertTrue("both are kept as the person's spoken messages", model.lines.getValue(c.id).filter { it.from != "agent" }.all { it.spoken })
+        }
+    }
+
+    @Test fun the_stored_frame_after_its_message_still_makes_the_turn_this_phones() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val phone = FakeVoicePhone()
+            model.voice.phone = phone
+            assertNull(model.voice.start(c))
+            phone.say(1_600)
+            settle { model.outgoing.files.phase(FileKey(c.host, c.id)) is FilePhase.AwaitingAck }
+            val id = bridge.ofType("message.begin").single().getString("id")
+            val echo = fixture("to_device_message_spoken").put("conversation", c.id).put("agent", c.agent).put("seq", 61).put("heard", "Stop.")
+            model.receive(c.host, echo)
+            assertEquals("not known to be said here yet", ConversationKey(c.host, c.id), model.voice.active)
+            // One about a frame this phone did not send says nothing of it.
+            model.receive(c.host, fixture("to_device_message_stored").put("of", "another-frame").put("conversation", c.id).put("seq", 61))
+            assertEquals(ConversationKey(c.host, c.id), model.voice.active)
+            model.receive(c.host, fixture("to_device_message_stored").put("of", id).put("conversation", c.id).put("seq", 61))
+            assertNull(model.voice.active)
+        }
+    }
+
+    @Test fun the_stored_fixture_is_a_type_the_app_knows() {
+        val stored = fixture("to_device_message_stored")
+        assertTrue(stored.getString("type") in BRIDGE_TYPES)
+        assertTrue("left out with its conversation's other frames", stored.getString("type") in conversationScoped)
+        assertEquals(fixture("from_device_message_begin_spoken").getString("id"), stored.getString("of"))
+        assertEquals(fixture("to_device_message_spoken").getLong("seq"), stored.getLong("seq"))
+    }
+
+    @Test fun a_clip_the_bridge_refuses_as_unsupported_ends_voice_mode_with_the_agent_still_listed_with_voice() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val phone = FakeVoicePhone()
+            model.voice.phone = phone
+            val held = model.outgoing.files.budget.used()
+            assertNull(model.voice.start(c))
+            phone.say(1_600)
+            settle { model.outgoing.files.phase(FileKey(c.host, c.id)) is FilePhase.AwaitingAck }
+            val id = bridge.ofType("message.begin").single().getString("id")
+            // No new list of agents came, and no new connection: the bridge's refusal alone says it.
+            assertTrue(model.offersVoice(c))
+            model.receive(c.host, message("error", "of" to id, "code" to "unsupported", "message" to "this agent takes no spoken turn"))
+            assertNull(model.voice.active)
+            assertFalse("the microphone is closed", phone.listening)
+            assertFalse("the service is stopped", phone.kept)
+            assertEquals(VoiceEnded(ConversationKey(c.host, c.id), VoiceSession.AGENT_TAKES_NONE), model.voice.ended)
+            assertEquals("the clip is not left for the composer", FilePhase.Draft, model.outgoing.files.phase(FileKey(c.host, c.id)))
+            settle { model.outgoing.files.budget.used() == held }
+        }
+    }
+
+    @Test fun voice_mode_asks_for_the_agents_again_and_a_list_without_voice_ends_it() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val phone = FakeVoicePhone()
+            model.voice.phone = phone
+            assertNull(model.voice.start(c))
+            val before = bridge.ofType("agents").size
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(9, java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals("asked at the periodic check", before + 1, bridge.ofType("agents").size)
+            model.receive(c.host, message("agents.list").put("agents", org.json.JSONArray().put(
+                JSONObject().put("agent", "box/agent").put("runtime", "hermes").put("capabilities", org.json.JSONArray(listOf("typing"))))))
+            assertNull(model.voice.active)
+            assertFalse(phone.listening || phone.kept)
         }
     }
 

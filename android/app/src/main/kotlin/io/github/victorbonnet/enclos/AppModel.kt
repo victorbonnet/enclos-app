@@ -191,7 +191,7 @@ fun heldByAnotherHost(conversations: List<Conversation>, host: String, id: Strin
     heldByAnotherHostRow(conversations, host, id) != null
 
 /** The messages whose `conversation` names what this phone keeps by that id: the conversation, its lines, typing, steps, usage, a group's state. */
-val conversationScoped = setOf("conversation", "message", "message.heard", "group.state", "typing", "tool", "usage")
+val conversationScoped = setOf("conversation", "message", "message.heard", "message.stored", "group.state", "typing", "tool", "usage")
 
 /**
  * Whether a message of [type] from [host] about conversation [id] is left out: it names
@@ -572,6 +572,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun dismissClip(c: Conversation, id: String) = outgoing.files.dismissSpoken(FileKey(c.host, c.id), id)
         override fun fetch(host: String, audio: Attachment) = this@AppModel.fetch(host, audio)
         override fun file(host: String, id: String) = files[AttachmentKey(host, id)]
+        override fun askAgents(host: String) { connections[host]?.send(message("agents")) }
         override fun working(conversation: String) = this@AppModel.working(conversation)
         override fun waiting(c: Conversation) = questions.questions.values.count { it.belongsTo(c) && it.state == QuestionState.Pending }
         override fun agentLabel(c: Conversation) = this@AppModel.agentLabel("${c.host}/${c.agent}")
@@ -1750,6 +1751,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 val now = lines[id].orEmpty()
                 heardIn(host.name, id, seq, text)
             }
+            // The bridge stored a message this device sent (to this device alone, before its `message`):
+            // how voice mode knows a spoken message as a turn said here.
+            "message.stored" -> voice.stored(host.name, m.getString("of"), m.getString("conversation"), m.getLong("seq"))
             // Where a group's discussion is.
             "group.state" -> groups[m.getString("conversation")] = groupStatusOf(host.name, m)
             "typing" -> {
@@ -2276,16 +2280,53 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (!offersVoice(c) || !connected(c.host)) return null
         val key = ConversationKey(c.host, c.id)
         if (key in deletion.pending || key in deletion.deleted) return null
-        val connection = connections[c.host] ?: return null
+        val frames = messageFrames(c, text, spoken = true)
+        if (!fits(frames.last())) return null
+        val id = transmit(c.host, frames) ?: return null
+        awaitAnswer(id, c.id)
+        return id
+    }
+
+    /**
+     * The frames that send [text] in [c], typed or [spoken], in order ([firstSent]): a draft
+     * becomes a conversation on the bridge with its first message, and stays a draft until the
+     * bridge sends it back, so a `conversation.new` lost with the connection goes again. The
+     * last is the message.
+     */
+    private fun messageFrames(c: Conversation, text: String, spoken: Boolean = false): List<JSONObject> {
         val named = conversations.firstOrNull { it.id == c.id } ?: c
-        val frames = firstSent(named, c.id in drafts, text, spoken = true).map { message(it.type, *it.fields.toTypedArray()) }
+        return firstSent(named, c.id in drafts, text, spoken).map { message(it.type, *it.fields.toTypedArray()) }
+    }
+
+    /**
+     * Hands [frames] ([messageFrames]) to [host]'s connection in order. The message's id, or none
+     * when the conversation was not started on the bridge or the message not handed over.
+     */
+    private fun transmit(host: String, frames: List<JSONObject>): String? {
+        if (!connected(host)) return null
+        val connection = connections[host] ?: return null
         val out = frames.last()
-        if (!fits(out)) return null
         for ((i, frame) in frames.withIndex()) {
             if (!connection.send(frame) && (i == 0 || frame === out)) return null
         }
-        awaitAnswer(out.getString("id"), c.id)
         return out.getString("id")
+    }
+
+    /**
+     * Sends [wav] in [c] as a spoken turn's voice clip: a message with one file, on the path of
+     * any message with files ([sendFiles]), with its receipt, refusals and unknown delivery. Why
+     * it did not start, or `null`.
+     */
+    internal fun sendSpokenClip(c: Conversation, wav: ByteArray): String? {
+        val state = outgoing.files
+        if (state.busy(c.host)) return "Wait for the current message."
+        if (!state.budget.reserve(wav.size)) return "The phone holds too many files to send."
+        val clip = SendFile(VOICE_NAME, VOICE_MIME, wav)
+        if (state.beginSpoken(FileKey(c.host, c.id), clip) == null) {
+            clip.releaseFrom(state.budget)
+            return "Retry or discard the original file message first."
+        }
+        return sendFiles(c, "", begun = true)
     }
 
     /** A message was handed to the connection in [conversation]: its agent shows at work until it answers. */
@@ -2469,25 +2510,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (ConversationKey(conversation.host, conversation.id) in deletion.deleted) return "This conversation was deleted."
         if (includeFiles && outgoing.files.draft(fileKey).isNotEmpty()) return sendFiles(conversation, text)
         said.remove(conversation.host)
-        // A draft becomes a conversation on the bridge with its first message
-        // ([firstSent]); it stays a draft until the bridge sends it back, so a
-        // `conversation.new` lost with the connection goes again.
-        val draft = conversation.id in drafts
-        val named = conversations.firstOrNull { it.id == conversation.id } ?: conversation
-        val frames = firstSent(named, draft, text).map { message(it.type, *it.fields.toTypedArray()) }
+        val frames = messageFrames(conversation, text)
         val out = frames.last()
         if (!fits(out)) {
             return "Too long to send: ${text.toByteArray(Charsets.UTF_8).size / 1000} KB, and at most about 63 KB go at once."
         }
-        val sent = outgoing.send(conversation.id, conversation.host, text) transmit@{
-            if (!connected(conversation.host)) return@transmit null
-            val connection = connections[conversation.host] ?: return@transmit null
-            for ((i, frame) in frames.withIndex()) {
-                // Not started on the bridge, or the message not handed over: it stays in the field.
-                if (!connection.send(frame) && (i == 0 || frame === out)) return@transmit null
-            }
-            out.getString("id")
-        }
+        // Not started on the bridge, or the message not handed over: it stays in the field.
+        val sent = outgoing.send(conversation.id, conversation.host, text) { transmit(conversation.host, frames) }
         if (!sent) return "Not sent: not connected to ${conversation.host}. Your message is still here."
         awaitAnswer(out.getString("id"), conversation.id)
         return null

@@ -29,6 +29,8 @@ internal class FakeVoicePhone : VoicePhone {
     override val stopWords = listOf("stop")
     var granted = true
     var keptOn = 0
+    /** Whether the service that keeps voice mode on runs. */
+    var kept = false
     var listening = false
     val cues = mutableListOf<VoiceCue>()
     /** Every file asked to play, in order; the one playing now, and what to tell when it ends. */
@@ -39,14 +41,16 @@ internal class FakeVoicePhone : VoicePhone {
     val unplayable = mutableSetOf<File>()
     private var onEvent: ((TurnEvent) -> Unit)? = null
     private var onFailed: (() -> Unit)? = null
+    private var onPaused: ((Boolean) -> Unit)? = null
 
     override fun microphoneGranted() = granted
-    override fun keepOn(agent: String, stop: () -> Unit): Boolean { keptOn++; return true }
-    override fun letGo() {}
+    override fun keepOn(agent: String, stop: () -> Unit): Boolean { keptOn++; kept = true; return true }
+    override fun letGo() { kept = false }
     override fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit) {
         listening = true
         this.onEvent = onEvent
         this.onFailed = onFailed
+        this.onPaused = onPaused
     }
     override fun stopListening() { listening = false }
     override fun play(file: File, done: (played: Boolean) -> Unit) {
@@ -64,6 +68,8 @@ internal class FakeVoicePhone : VoicePhone {
         onEvent!!(TurnEvent.Turn(ShortArray(samples)))
     }
     fun microphoneFails() = onFailed!!()
+    /** Another app takes the audio (a call), or gives it back. */
+    fun call(on: Boolean) = onPaused!!(on)
     /** What plays reaches its end; the callback it returns is that reply's, to call again late. */
     fun finish(): (Boolean) -> Unit {
         val ended = done!!
@@ -88,6 +94,9 @@ class VoiceSessionTest {
         val clips = mutableListOf<ByteArray>()
         val dismissed = mutableListOf<String>()
         val closed = mutableListOf<String>()
+        /** The hosts asked for their agents again. */
+        val asked = mutableListOf<String>()
+        var waits by mutableStateOf(0)
 
         override fun conversation(key: ConversationKey) = conversations.firstOrNull { it.host == key.host && it.id == key.id }
         override fun offersVoice(c: Conversation) = offers
@@ -110,8 +119,9 @@ class VoiceSessionTest {
         }
         override fun fetch(host: String, audio: Attachment) {}
         override fun file(host: String, id: String) = files[id]
+        override fun askAgents(host: String) { asked += host }
         override fun working(conversation: String) = false
-        override fun waiting(c: Conversation) = 0
+        override fun waiting(c: Conversation) = waits
         override fun agentLabel(c: Conversation) = "Ada"
 
         /** The bridge's receipt for the clip going. */
@@ -205,7 +215,7 @@ class VoiceSessionTest {
         idle()
         assertEquals(VoiceMode.TOO_MANY_TURNS, session.state.problem)
         assertEquals(1, phone.cues.count { it == VoiceCue.Error })
-        assertEquals("a sent cue for each turn taken", 4, phone.cues.count { it == VoiceCue.Sent })
+        assertEquals("a sent cue for the one turn that went: the others wait", 1, phone.cues.count { it == VoiceCue.Sent })
         // Each receipt lets the next go, without waiting for anything else.
         for (sent in 2..4) {
             host.receipt()
@@ -216,6 +226,7 @@ class VoiceSessionTest {
         host.receipt()
         idle()
         assertEquals(listOf(1_000, 2_000, 3_000, 4_000).map { 44 + it * 2 }, host.clips.map { it.size })
+        assertEquals("a sent cue for each, as it went", 4, phone.cues.count { it == VoiceCue.Sent })
         // There is room again.
         phone.say(6_000)
         assertEquals(5, host.clips.size)
@@ -229,9 +240,75 @@ class VoiceSessionTest {
         assertTrue(host.clips.isEmpty())
         assertNull("waiting is no failure", session.state.problem)
         assertEquals(VoicePhase.Working, session.state.phase)
+        assertFalse("not sent yet: no cue says so", VoiceCue.Sent in phone.cues)
         host.busy = false
         idle()
         assertEquals(1, host.clips.size)
+        assertEquals(1, phone.cues.count { it == VoiceCue.Sent })
+    }
+
+    @Test fun a_turn_that_never_went_is_said_when_the_connection_ends_even_after_the_agent_showed_idle() {
+        open()
+        // The host is busy with another conversation's files: the turn waits to go.
+        host.busy = true
+        idle()
+        phone.say(1_000)
+        // Two checks find the agent idle: no reply is waited for, but the turn still is.
+        shadowOf(Looper.getMainLooper()).idleFor(17, TimeUnit.SECONDS)
+        assertTrue(host.clips.isEmpty())
+        assertEquals(VoicePhase.Working, session.state.phase)
+        assertTrue("nothing said yet", phone.cues.none { it == VoiceCue.Sent || it == VoiceCue.Error })
+        session.disconnected("h")
+        idle()
+        assertEquals("the listener hears that the turn was dropped", 1, phone.cues.count { it == VoiceCue.Error })
+        assertEquals("The connection to the host ended. Your last turn was not sent: say it again.", session.state.problem)
+        assertEquals(VoicePhase.Listening, session.state.phase)
+        host.busy = false
+        idle()
+        assertTrue("it is not sent later, unannounced", host.clips.isEmpty())
+        assertFalse(VoiceCue.Sent in phone.cues)
+    }
+
+    @Test fun a_turn_that_cannot_start_to_go_gives_an_error_cue_and_no_sent_cue() {
+        open()
+        // Another message with files holds the conversation by the time the turn would go.
+        host.phase = FilePhase.Unknown(FileSend("typed", "h", "c-1", "see this", listOf(SendFile("a.txt", "text/plain", byteArrayOf(1)))))
+        phone.say(1_000)
+        idle()
+        assertEquals(VoiceSession.FILE_MESSAGE_FIRST, session.state.problem)
+        assertEquals(listOf(VoiceCue.Error), phone.cues)
+        assertEquals(VoicePhase.Listening, session.state.phase)
+    }
+
+    @Test fun no_cue_sounds_during_a_call_and_the_most_pressing_one_sounds_after_it() {
+        open()
+        phone.say(1_000)
+        assertEquals(listOf(VoiceCue.Sent), phone.cues)
+        phone.call(true)
+        assertTrue(session.state.paused)
+        // A question waits, a reply comes as text, a turn is refused: shown, with no sound over the call.
+        host.waits = 1
+        idle()
+        assertTrue(session.state.waiting)
+        receive(Line(++seq, "agent", "It is sunny.", "reply", 0))
+        assertEquals("It is sunny.", session.state.reply)
+        host.receipt()
+        idle()
+        phone.call(false)
+        phone.call(true)
+        assertEquals("what waits for the person sounds once the call ends", listOf(VoiceCue.Sent, VoiceCue.Attention), phone.cues)
+        host.waits = 2
+        idle()
+        host.phase = FilePhase.Failed("clip-1", "", listOf(VOICE_NAME), "The agent is not connected: nothing was sent.", spoken = true)
+        idle()
+        assertEquals("The agent is not connected: nothing was sent.", session.state.problem)
+        assertEquals("still nothing over the call", listOf(VoiceCue.Sent, VoiceCue.Attention), phone.cues)
+        phone.call(false)
+        assertFalse(session.state.paused)
+        assertEquals("the failure first, once", listOf(VoiceCue.Sent, VoiceCue.Attention, VoiceCue.Error), phone.cues)
+        phone.call(true)
+        phone.call(false)
+        assertEquals("nothing is said twice", 3, phone.cues.size)
     }
 
     @Test fun a_file_message_left_unsettled_keeps_voice_mode_from_opening() {
@@ -295,29 +372,75 @@ class VoiceSessionTest {
         assertEquals(VoicePhase.Listening, session.state.phase)
     }
 
-    @Test fun only_a_clip_sent_here_is_this_conversations_turn() {
+    @Test fun only_a_clip_the_bridge_says_was_stored_for_this_phone_is_this_conversations_turn() {
         open()
         phone.say(1_000)
-        // Spoken on another device meanwhile, with another length: not what was said here.
-        val theirs = stored(700, heard = "stop")
+        // Spoken on another device meanwhile, a clip of the very same length, and its message comes
+        // first: no `message.stored` names it for this phone, so it is not what was said here.
+        val theirs = stored(1_000)
         receive(theirs)
+        session.heard("h", "c-1", theirs.seq, "stop")
         assertEquals("it ends nothing here", key, session.active)
         assertNull(session.state.heard)
+        // This phone's clip: the bridge says where it stored it, then sends the message.
         val mine = stored(1_000)
+        session.stored("h", "clip-1", "c-1", mine.seq)
         receive(mine)
         session.heard("h", "c-1", mine.seq, "What is the weather?")
         assertEquals("What is the weather?", session.state.heard)
-        // One of the same length that comes after it was matched is another's too.
-        receive(stored(1_000, heard = "stop"))
+        // Said again for the same clip (its id sent twice), or about a frame not sent here: nothing changes.
+        session.stored("h", "clip-1", "c-1", mine.seq)
+        session.stored("h", "not-sent-here", "c-1", theirs.seq)
+        session.stored("another-host", "clip-1", "c-1", theirs.seq)
+        session.heard("h", "c-1", theirs.seq, "stop")
         assertEquals(key, session.active)
         assertEquals("What is the weather?", session.state.heard)
-        // The person saying it here ends voice mode.
+        // The person saying it here ends voice mode, also when the message and what was heard in
+        // it come before the bridge says it is this phone's.
         host.receipt()
         idle()
-        phone.say(900)
-        receive(stored(900, heard = "Stop."))
+        phone.say(1_000)
+        val last = stored(1_000)
+        receive(last)
+        session.heard("h", "c-1", last.seq, "Stop.")
+        assertEquals("not known to be said here yet", key, session.active)
+        session.stored("h", "clip-2", "c-1", last.seq)
         assertNull(session.active)
         assertNull("the person ended it: nothing to say", session.ended)
+    }
+
+    @Test fun a_turn_refused_as_unsupported_ends_voice_mode_whatever_the_phone_knows_of_the_agent() {
+        open()
+        phone.say(1_000)
+        assertTrue(phone.listening && phone.kept)
+        // The phone's list still says the agent takes spoken turns; the bridge says it does not.
+        assertTrue(host.offers)
+        assertTrue("settled here", session.refused("h", "clip-1", "unsupported", "this agent takes no spoken turn"))
+        assertNull(session.active)
+        assertFalse("the microphone is closed", phone.listening)
+        assertFalse("the service is stopped", phone.kept)
+        assertEquals(VoiceEnded(key, VoiceSession.AGENT_TAKES_NONE), session.ended)
+        assertEquals("the refused clip is left to no one", listOf("clip-1"), host.dismissed)
+        assertEquals(VoiceCue.Error, phone.cues.last())
+        // The catch-up's words refused the same way end it too.
+        assertNull(session.start(c))
+        assertTrue(session.refused("h", "text-2", "unsupported", "this agent takes no spoken turn"))
+        assertNull(session.active)
+        assertFalse(phone.listening || phone.kept)
+    }
+
+    @Test fun the_agents_are_asked_for_again_while_voice_mode_is_on() {
+        assertNull(session.start(c))
+        idle()
+        assertTrue(host.asked.isEmpty())
+        shadowOf(Looper.getMainLooper()).idleFor(17, TimeUnit.SECONDS)
+        assertEquals(listOf("h", "h"), host.asked)
+        // Not of a host the phone lost, and not once voice mode is off.
+        host.connected = false
+        shadowOf(Looper.getMainLooper()).idleFor(8, TimeUnit.SECONDS)
+        session.stop()
+        shadowOf(Looper.getMainLooper()).idleFor(17, TimeUnit.SECONDS)
+        assertEquals(2, host.asked.size)
     }
 
     @Test fun voice_mode_ending_lets_its_hosts_connection_go_but_not_the_apps_end() {
@@ -372,7 +495,8 @@ class VoiceSessionTest {
         host.phase = FilePhase.Unknown((host.phase as FilePhase.Sending).send)
         session.disconnected("h")
         idle()
-        assertEquals("said once", 1, phone.cues.count { it == VoiceCue.Error })
+        assertEquals("one for the turn that may not have arrived, one for the turn that never went", 2, phone.cues.count { it == VoiceCue.Error })
+        assertEquals("The connection to the host ended. Your last turn was not sent: say it again.", session.state.problem)
         assertEquals(listOf("clip-1"), host.dismissed)
         assertEquals("the turn that waited is not sent later, unannounced", 1, host.clips.size)
         assertEquals(VoicePhase.Listening, session.state.phase)

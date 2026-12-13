@@ -10,6 +10,15 @@ Decision: the app uses no speech recognition and no speech synthesis of its own.
 
 Reason: one voice and one ear per agent, whatever the device, and a conversation whose spoken turns are the same record everywhere. The app needs no speech engine, model or language setting of its own, and iOS will not have to match Android's. The cost is real: each turn waits for the clip's sending, the transcription, the answer, the synthesis and the audio's fetching, with nothing heard meanwhile but a cue; the person's voice leaves the phone for the host and the runtime's speech service, which the voice view says; and nothing can be recognized on the phone, so a spoken "stop" ends voice mode only once the runtime has reported it, and a runtime approval cannot be decided by voice at all, since the words would be the sandbox's report of the person's consent.
 
+## Runtimes
+
+Generic: a spoken turn. The person's voice clip goes to the agent as a spoken message, the agent's runtime says what it heard in it and answers with a spoken reply, and an agent that does this names the capability `voice`. The app, the bridge and the protocol know only that; which speech service hears and speaks is the runtime's.
+
+- Hermes: its own speech-to-text and text-to-speech, through its enclos channel plugin, which announces `voice`. To verify on a live Hermes: the capability announced, a clip transcribed, and a reply that comes as audio first and its text in the message after.
+- OpenClaw: its own speech-to-text and text-to-speech, through its enclos channel plugin, which announces `voice`. To verify on a live OpenClaw: the capability announced, a clip transcribed, and a reply whose audio and text come in one message.
+
+Where it is missing (a runtime, or an agent, that does not announce `voice`): no voice button. Where it goes away while voice mode is on (the agent is listed without `voice`, or the bridge refuses a spoken turn as `unsupported`): voice mode ends and the conversation says why.
+
 ## Consequences
 
 - Detecting the end of a turn stays on the phone, the one part of listening that cannot wait for the host.

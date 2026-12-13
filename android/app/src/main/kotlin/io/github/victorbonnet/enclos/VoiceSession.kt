@@ -31,6 +31,8 @@ internal interface VoiceHost {
     fun dismissClip(c: Conversation, id: String)
     fun fetch(host: String, audio: Attachment)
     fun file(host: String, id: String): FileState?
+    /** Asks [host]'s bridge for its agents again (`agents`): what they can do may have changed since the connection opened. */
+    fun askAgents(host: String)
     /** Whether the conversation's agent shows at work. */
     fun working(conversation: String): Boolean
     /** How many questions and runtime approvals of the conversation wait for the person. */
@@ -50,9 +52,14 @@ internal data class VoiceEnded(val key: ConversationKey, val why: String)
  * A turn is sent as any message with a file, so its receipt, refusals and
  * unknown delivery are those of [SendingFiles]. One goes at a time: a turn
  * recorded meanwhile waits here ([turns], a few at most) and goes when the
- * one before is settled. Voice mode retries none itself: a turn refused or
- * of unknown delivery is said by a cue and on the screen, dropped, and said
- * again by the person, so none is sent twice.
+ * one before is settled, and is said to be sent (the cue) only once it is
+ * handed to the host's connection. Voice mode retries none itself: a turn
+ * refused or of unknown delivery is said by a cue and on the screen,
+ * dropped, and said again by the person, so none is sent twice.
+ *
+ * While another app holds the audio (a call) no cue sounds, whatever it is
+ * for: the screen still changes, and the most pressing one kept silent
+ * sounds once the audio is back ([missed]).
  */
 internal class VoiceSession(
     private val scope: CoroutineScope,
@@ -83,12 +90,20 @@ internal class VoiceSession(
     private val clips = mutableSetOf<String>()
     private val told = mutableSetOf<String>()
     /**
-     * The clips sent whose stored message has not come back, each with its size in bytes. The
-     * bridge's `message` names no device and no `message.begin` id, so a person's spoken message
-     * is taken as this voice conversation's turn when it comes while a clip of exactly its size
-     * is awaited here, once for each clip: one spoken on another device meanwhile is not.
+     * The `seq` of each stored message that is a clip sent here: the bridge says so to the device
+     * that sent it alone (`message.stored`, whose `of` is the clip's id). A person's spoken
+     * message is this voice conversation's turn only when its `seq` is one of these: one spoken
+     * on another device, whatever its length, is not.
      */
-    private val unechoed = LinkedHashMap<String, Int>()
+    private val own = mutableSetOf<Long>()
+    /**
+     * The person's spoken messages that came before any `message.stored` named them, newest last,
+     * each with what was heard in it since: the bridge sends `message.stored` first, but one that
+     * comes after its message still makes it this conversation's turn.
+     */
+    private val unclaimed = LinkedHashMap<Long, Line>()
+    /** The most pressing cue kept silent while another app held the audio. */
+    private var missed: VoiceCue? = null
     /** Turns recorded while a message with files was going to the bridge, oldest first: each goes in its turn. */
     private val turns = ArrayDeque<ByteArray>()
 
@@ -130,7 +145,7 @@ internal class VoiceSession(
                     }
                 }
             },
-            onPaused = { on -> step { paused(on) } },
+            onPaused = ::paused,
             onFailed = { step { failed(MICROPHONE_FAILED) } },
         )
         step { opened() }
@@ -146,6 +161,9 @@ internal class VoiceSession(
                 delay(WORKING_CUE_MS)
                 settled()
                 agentChecked()
+                // What the phone knows of the agent is as old as its last list: asked again, so that an
+                // agent that stopped taking spoken turns ends voice mode without a new connection.
+                active?.let { if (host.connected(it.host)) host.askAgents(it.host) }
                 step { stillWorking(active?.let { host.working(it.id) } == true) }
             }
         }
@@ -177,7 +195,9 @@ internal class VoiceSession(
         texts.clear()
         clips.clear()
         told.clear()
-        unechoed.clear()
+        own.clear()
+        unclaimed.clear()
+        missed = null
         state = VoiceState()
         if (!closing && was != null) host.closed(was.host)
     }
@@ -193,22 +213,42 @@ internal class VoiceSession(
     /** A message of [conversation] came from [from]'s bridge. */
     fun received(from: String, conversation: String, line: Line) {
         if (active != ConversationKey(from, conversation)) return
-        val own = line.from != "agent" && echoed(line)
-        step { message(line, own) }
+        if (line.from != "agent" && line.seq !in own) {
+            // Not known to be said here: kept in case its `message.stored` comes after it.
+            if (line.spoken) {
+                unclaimed[line.seq] = line
+                while (unclaimed.size > MOST_UNCLAIMED) unclaimed.remove(unclaimed.keys.first())
+            }
+            return
+        }
+        step { message(line, own = true) }
     }
 
-    /** Whether [line], a person's message as the bridge stored it, is a clip this voice conversation sent ([unechoed]). */
-    private fun echoed(line: Line): Boolean {
-        if (!line.spoken) return false
-        val size = line.attachments.singleOrNull()?.size ?: return false
-        val id = unechoed.entries.firstOrNull { it.value.toLong() == size }?.key ?: return false
-        unechoed.remove(id)
-        return true
+    /**
+     * The bridge stored the message this device sent as the frame [of], at [seq] of [conversation]
+     * (`message.stored`, sent to this device alone). A clip sent here makes that message this
+     * voice conversation's turn, whether its `message` comes after or came before; said again
+     * (the same id sent twice), it changes nothing.
+     */
+    fun stored(from: String, of: String, conversation: String, seq: Long) {
+        if (active != ConversationKey(from, conversation) || of !in clips) return
+        if (!own.add(seq)) return
+        unclaimed.remove(seq)?.let { line -> step { message(line, own = true) } }
     }
 
     /** The runtime said what it heard in the spoken message [seq]. */
     fun heard(from: String, conversation: String, seq: Long, text: String) {
-        if (active == ConversationKey(from, conversation)) step { heard(seq, text) }
+        if (active != ConversationKey(from, conversation)) return
+        unclaimed[seq]?.let { unclaimed[seq] = it.copy(heard = text) }
+        step { heard(seq, text) }
+    }
+
+    /** Another app took the audio (a call), or gave it back: back, what was kept silent meanwhile sounds once. */
+    private fun paused(on: Boolean) {
+        step { paused(on) }
+        if (on || mode == null || state.paused) return
+        missed?.let(phone::cue)
+        missed = null
     }
 
     /** [from]'s list of agents came: the conversation's agent may be gone, or take no spoken turn any more. */
@@ -229,15 +269,23 @@ internal class VoiceSession(
     /**
      * The bridge's `error` about the frame [of]. A voice clip's is said here and left to
      * [SendingFiles] to settle; the spoken words' (the catch-up asked for) is said here only,
-     * and this returns true: they are put in no field.
+     * and this returns true: they are put in no field. `unsupported` says the agent takes no
+     * spoken turn now, whatever the phone's list of agents still says: voice mode ends, saying
+     * so, the refused clip dropped with it (true again: nothing is left to settle).
      */
     fun refused(from: String, of: String, code: String, reason: String): Boolean {
         if (active?.host != from) return false
+        val clip = of in clips
+        if (code == "unsupported" && (clip || of in texts)) {
+            if (clip) conversation()?.let { host.dismissClip(it, of) }
+            step { failed(AGENT_TAKES_NONE) }
+            return true
+        }
         if (texts.remove(of)) {
             step { notSent(refusal(code, reason)) }
             return true
         }
-        if (of in clips && told.add(of)) step { notSent(refusal(code, reason)) }
+        if (clip && told.add(of)) step { notSent(refusal(code, reason)) }
         return false
     }
 
@@ -251,13 +299,15 @@ internal class VoiceSession(
         val id = phase.operation()
         if (id != null && phase.spoken() && (phase is FilePhase.Failed || phase is FilePhase.Unknown)) {
             if (id in clips && told.add(id)) step { notSent(if (phase is FilePhase.Failed) phase.reason else "Your last turn may not have reached the agent. Say it again.") }
-            unechoed.remove(id)
             host.dismissClip(c, id)
         }
         send()
     }
 
-    /** [from]'s connection ended: what went over it may not have arrived, and what waited to go is dropped with it. */
+    /**
+     * [from]'s connection ended: what went over it may not have arrived, and what waited to go is
+     * dropped with it, each turn said by an error cue ([VoiceMode.disconnected]).
+     */
     fun disconnected(from: String) {
         if (active?.host != from) return
         // Said once, for all of them.
@@ -269,7 +319,6 @@ internal class VoiceSession(
 
     private fun refusal(code: String, reason: String) = when (code) {
         "agent_unavailable" -> "The agent is not connected: nothing was sent."
-        "unsupported" -> "This agent takes no spoken turns now."
         else -> reason
     }
 
@@ -287,13 +336,15 @@ internal class VoiceSession(
             turns.removeFirst()
             val why = host.sendClip(c, next)
             if (why != null) {
-                step { notSent(why) }
+                // Never handed over, so never said to be sent: an error cue, and why on the screen.
+                step { turnDropped(why) }
+                // The agent may be why: voice mode ends once it takes no spoken turn.
+                agentChecked()
                 continue
             }
-            host.clip(c).send()?.takeIf { it.spoken }?.let {
-                clips += it.id
-                unechoed[it.id] = next.size
-            }
+            host.clip(c).send()?.takeIf { it.spoken }?.let { clips += it.id }
+            // Handed to the host's connection: only now does the sent cue sound.
+            step { turnSent() }
             return
         }
     }
@@ -342,7 +393,8 @@ internal class VoiceSession(
                     playing = null
                     phone.stopPlaying()
                 }
-                is VoiceAction.Cue -> phone.cue(action.cue)
+                // Another app holds the audio (a call): no sound over it, for any cue.
+                is VoiceAction.Cue -> if (machine.state.paused) missed = pressing(missed, action.cue) else phone.cue(action.cue)
                 is VoiceAction.End -> {
                     val key = active
                     stop()
@@ -352,6 +404,14 @@ internal class VoiceSession(
         }
     }
 
+    /**
+     * Of two cues kept silent, the one to sound once the audio is back: a failure before something
+     * that waits for the person, before a reply in text. That a turn was sent or is worked on is
+     * not said late.
+     */
+    private fun pressing(a: VoiceCue?, b: VoiceCue): VoiceCue? =
+        listOf(VoiceCue.Error, VoiceCue.Attention, VoiceCue.TextReply).firstOrNull { it == a || it == b }
+
     companion object {
         const val MICROPHONE_REFUSED = "Voice mode needs the microphone. Allow it in the app's settings."
         const val MICROPHONE_FAILED = "Voice mode ended: the microphone could not be used."
@@ -359,6 +419,8 @@ internal class VoiceSession(
         const val FILE_MESSAGE_FIRST = "Retry or discard the original file message first."
         /** Turns that may wait for the one being sent; one more is refused, and said. */
         const val MOST_WAITING = 3
+        /** Spoken messages of the person kept in case their `message.stored` comes late. */
+        private const val MOST_UNCLAIMED = 8
         private const val WORKING_CUE_MS = 8_000L
         private const val FETCH_MS = 60_000L
     }

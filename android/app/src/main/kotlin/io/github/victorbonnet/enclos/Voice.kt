@@ -2,7 +2,7 @@ package io.github.victorbonnet.enclos
 
 // Voice mode's rules, apart from Android so they are tested on the JVM: which
 // conversation offers it, how a spoken message shows, and what the mode does
-// on each thing that happens ([VoiceMode]). Speech is the runtime's (ADR 0017,
+// on each thing that happens ([VoiceMode]). Speech is the runtime's (ADR 0020,
 // enclos ADR 0085): the app records a voice clip and plays one, and uses no
 // speech recognition or synthesis of its own.
 
@@ -118,8 +118,10 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     var state = VoiceState()
         private set
 
-    /** Turns sent whose reply has not come. */
+    /** Turns handed to the host's connection whose reply has not come. */
     private var pending = 0
+    /** Turns recorded that wait to go to the host's connection ([VoiceAction.SendClip] asked, [turnSent] not yet said). */
+    private var queued = 0
     /** A spoken reply came without words: the next text reply is its words, not a reply of its own. */
     private var wordsToCome = false
     /** The `seq` of the person's newest spoken message, whose words [heard] shows. */
@@ -157,8 +159,9 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
 
     /**
      * The person paused: their turn goes, whether or not the agent is still working on the one
-     * before. Without [room] (too many turns already wait to go to the bridge) it is not taken:
-     * said, and for the person to say again.
+     * before. It may wait behind another message with files: the phone says [turnSent] once it is
+     * handed to the host's connection, or [turnDropped]. Without [room] (too many turns already
+     * wait to go to the bridge) it is not taken: said, and for the person to say again.
      */
     fun turnRecorded(wav: ByteArray, room: Boolean = true): List<VoiceAction> {
         if (!room) {
@@ -166,14 +169,30 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
             if (state.phase == VoicePhase.Hearing) rest()
             return listOf(VoiceAction.Cue(VoiceCue.Error))
         }
-        pending++
-        idle = 0
+        queued++
         wordsToCome = false
         state = state.copy(phase = VoicePhase.Working, heard = null, reply = null, problem = null)
-        return listOf(VoiceAction.SendClip(wav), VoiceAction.Cue(VoiceCue.Sent))
+        return listOf(VoiceAction.SendClip(wav))
     }
 
-    /** A turn did not reach the agent, or may not have: [why], in words safe to show. */
+    /** The oldest turn that waited was handed to the host's connection: only now is it said to be sent. */
+    fun turnSent(): List<VoiceAction> {
+        if (queued == 0) return emptyList()
+        queued--
+        pending++
+        idle = 0
+        return listOf(VoiceAction.Cue(VoiceCue.Sent))
+    }
+
+    /** A turn that waited could not start to go: [why], in words safe to show. It was never said to be sent. */
+    fun turnDropped(why: String): List<VoiceAction> {
+        queued = (queued - 1).coerceAtLeast(0)
+        state = state.copy(problem = why)
+        if (state.phase == VoicePhase.Working) rest()
+        return listOf(VoiceAction.Cue(VoiceCue.Error))
+    }
+
+    /** A turn handed to the connection did not reach the agent, or may not have: [why], in words safe to show. */
     fun notSent(why: String): List<VoiceAction> {
         pending = (pending - 1).coerceAtLeast(0)
         state = state.copy(problem = why)
@@ -246,7 +265,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     /**
      * Every few seconds: while a turn waits and the agent [working] on it,
      * a quiet cue. A turn the agent stopped working on without a reply is
-     * no longer waited for.
+     * no longer waited for; one that still waits to go to the host is.
      */
     fun stillWorking(working: Boolean): List<VoiceAction> {
         if (state.phase != VoicePhase.Working) return emptyList()
@@ -309,21 +328,33 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         return if (on && playing) listOf(VoiceAction.StopPlaying) else emptyList()
     }
 
-    /** The host's connection ended: a turn still waited for may not have reached the agent. */
+    /**
+     * The host's connection ended. A turn that waited to go is dropped with it, each said by a
+     * cue of its own and counted in the problem shown; turns already handed over may not have
+     * reached the agent, said once for all of them.
+     */
     fun disconnected(): List<VoiceAction> {
-        state = state.copy(problem = "The connection to the host ended.")
-        if (pending == 0) return emptyList()
+        val dropped = queued
+        val doubted = pending > 0
+        queued = 0
         pending = 0
+        state = state.copy(problem = when {
+            dropped == 1 -> "$DISCONNECTED Your last turn was not sent: say it again."
+            dropped > 1 -> "$DISCONNECTED $dropped turns were not sent: say them again."
+            doubted -> "$DISCONNECTED Your last turn may not have reached the agent."
+            else -> DISCONNECTED
+        })
         if (state.phase == VoicePhase.Working) rest()
-        return listOf(VoiceAction.Cue(VoiceCue.Error))
+        return List(dropped + if (doubted) 1 else 0) { VoiceAction.Cue(VoiceCue.Error) }
     }
 
-    /** Back to waiting for the reply still to come, else to listening. */
+    /** Back to waiting for a turn still to go or a reply still to come, else to listening. */
     private fun rest() {
-        state = state.copy(phase = if (pending > 0) VoicePhase.Working else VoicePhase.Listening)
+        state = state.copy(phase = if (pending > 0 || queued > 0) VoicePhase.Working else VoicePhase.Listening)
     }
 
     companion object {
+        const val DISCONNECTED = "The connection to the host ended."
         const val TOO_MANY_TURNS = "Too many turns wait to be sent: this one was not. Say it again in a moment."
     }
 }

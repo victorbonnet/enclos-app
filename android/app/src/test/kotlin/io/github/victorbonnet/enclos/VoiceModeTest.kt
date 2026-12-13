@@ -46,8 +46,11 @@ class VoiceModeTest {
         assertEquals(VoicePhase.Hearing, mode.state.phase)
         val wav = byteArrayOf(1, 2, 3)
         val actions = mode.turnRecorded(wav)
-        assertTrue((actions[0] as VoiceAction.SendClip).wav === wav)
-        assertEquals(cue(VoiceCue.Sent), actions[1])
+        assertTrue((actions.single() as VoiceAction.SendClip).wav === wav)
+        assertEquals(VoicePhase.Working, mode.state.phase)
+        // The cue says it was sent: only once it is handed to the host's connection, and once.
+        assertEquals(listOf(cue(VoiceCue.Sent)), mode.turnSent())
+        assertTrue(mode.turnSent().isEmpty())
         assertEquals(VoicePhase.Working, mode.state.phase)
         assertNull("the reply before is no longer the last word", mode.state.reply)
         val stored = turn()
@@ -77,9 +80,10 @@ class VoiceModeTest {
 
     @Test fun a_new_turn_while_the_agent_works_goes_and_both_replies_are_taken() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         mode.speechStarted()
-        assertEquals(2, mode.turnRecorded(byteArrayOf(2)).size)
+        assertEquals(1, mode.turnRecorded(byteArrayOf(2)).size)
+        assertEquals(listOf(cue(VoiceCue.Sent)), mode.turnSent())
         assertEquals(VoicePhase.Working, mode.state.phase)
         mode.message(spokenReply("First."))
         mode.playbackEnded()
@@ -94,7 +98,7 @@ class VoiceModeTest {
         mode.speechStarted()
         mode.speechDropped()
         assertEquals(VoicePhase.Listening, mode.state.phase)
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         mode.speechStarted()
         mode.speechDropped()
         assertEquals(VoicePhase.Working, mode.state.phase)
@@ -102,7 +106,7 @@ class VoiceModeTest {
 
     @Test fun a_reply_that_comes_while_the_person_speaks_is_shown_not_played() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         mode.speechStarted()
         assertTrue(mode.message(spokenReply("Late.")).isEmpty())
         assertEquals(VoicePhase.Hearing to "Late.", mode.state.phase to mode.state.reply)
@@ -110,7 +114,7 @@ class VoiceModeTest {
 
     @Test fun a_reply_with_no_audio_is_a_cue_and_its_text() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertEquals(listOf(cue(VoiceCue.TextReply)), mode.message(textReply("I could not speak this.")))
         assertEquals(VoicePhase.Listening to "I could not speak this.", mode.state.phase to mode.state.reply)
         // A second message of the agent's that answers no turn makes no sound.
@@ -119,7 +123,7 @@ class VoiceModeTest {
 
     @Test fun a_spoken_reply_without_words_takes_them_from_the_message_that_follows() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertEquals(listOf(VoiceAction.Play(audio)), mode.message(spokenReply("")))
         assertNull(mode.state.reply)
         assertTrue("its words: no cue, and it still plays", mode.message(textReply("It is sunny.")).isEmpty())
@@ -128,7 +132,7 @@ class VoiceModeTest {
 
     @Test fun what_the_agent_sends_on_its_own_is_neither_played_nor_a_reply() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertTrue(mode.message(Line(++seq, "agent", "A routine ran.", "notify", 0)).isEmpty())
         assertTrue(mode.message(Line(++seq, "agent", "gateway online", "status", 0)).isEmpty())
         assertTrue(mode.message(Line(++seq, "person", "typed elsewhere", "message", 0)).isEmpty())
@@ -138,11 +142,11 @@ class VoiceModeTest {
 
     @Test fun a_turn_not_sent_is_an_error_cue_and_why() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertEquals(listOf(cue(VoiceCue.Error)), mode.notSent("The agent is not connected: nothing was sent."))
         assertEquals(VoicePhase.Listening to "The agent is not connected: nothing was sent.", mode.state.phase to mode.state.problem)
         // The next turn clears it.
-        mode.turnRecorded(byteArrayOf(2))
+        mode.turnRecorded(byteArrayOf(2)); mode.turnSent()
         assertNull(mode.state.problem)
     }
 
@@ -156,7 +160,7 @@ class VoiceModeTest {
     @Test fun a_quiet_cue_marks_the_agent_still_working_and_a_turn_it_gave_up_is_not_waited_for() {
         val mode = caughtUp()
         assertTrue("nothing waits: no cue", mode.stillWorking(working = true).isEmpty())
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertEquals(listOf(cue(VoiceCue.Working)), mode.stillWorking(working = true))
         assertTrue(mode.stillWorking(working = false).isEmpty())
         assertEquals("once is not yet the end", VoicePhase.Working, mode.state.phase)
@@ -181,7 +185,7 @@ class VoiceModeTest {
         // Saying yes decides nothing: a turn is only ever sent as a message.
         mode.waiting(1)
         val stored = turn("yes")
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertTrue(mode.message(stored).isEmpty())
         assertTrue(mode.state.waiting)
     }
@@ -189,13 +193,13 @@ class VoiceModeTest {
     @Test fun stop_as_the_whole_turn_ends_voice_mode() {
         for (said in listOf("stop", "Stop.", " STOP ", "Stop!")) {
             val mode = caughtUp()
-            mode.turnRecorded(byteArrayOf(1))
+            mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
             val stored = turn()
             mode.message(stored)
             assertEquals(said, listOf(VoiceAction.StopPlaying, VoiceAction.End()), mode.heard(stored.seq, said))
         }
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertEquals("heard with the message itself, at a sync", listOf(VoiceAction.StopPlaying, VoiceAction.End()), mode.message(turn("stop")))
         for (said in listOf("stop the build", "don't stop", "stopped", "")) assertFalse(said, asksToStop(said, listOf("stop")))
         assertTrue("another language's word, when the app has one", asksToStop("Arrête.", listOf("stop", "arrête")))
@@ -207,7 +211,7 @@ class VoiceModeTest {
         assertTrue(mode.state.paused)
         assertEquals(VoicePhase.Listening, mode.state.phase)
         assertTrue(mode.paused(true).isEmpty())
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertTrue("not played over a call", mode.message(spokenReply("Later.")).isEmpty())
         assertEquals("Later.", mode.state.reply)
         assertTrue(mode.paused(false).isEmpty())
@@ -217,10 +221,45 @@ class VoiceModeTest {
     @Test fun the_connection_ending_is_said_when_a_turn_waited() {
         val mode = caughtUp()
         assertTrue(mode.disconnected().isEmpty())
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertEquals(listOf(cue(VoiceCue.Error)), mode.disconnected())
         assertEquals(VoicePhase.Listening, mode.state.phase)
-        assertEquals("The connection to the host ended.", mode.state.problem)
+        assertEquals("The connection to the host ended. Your last turn may not have reached the agent.", mode.state.problem)
+    }
+
+    @Test fun a_turn_that_waits_to_go_is_not_said_sent_and_outlives_an_idle_agent() {
+        val mode = caughtUp()
+        mode.speechStarted()
+        // The host is busy with another conversation's files: the turn waits, with no sent cue.
+        assertEquals(1, mode.turnRecorded(byteArrayOf(1)).size)
+        // The agent shows no work, twice: no reply is given up on, as none is waited for yet.
+        assertTrue(mode.stillWorking(working = false).isEmpty())
+        assertTrue(mode.stillWorking(working = false).isEmpty())
+        assertEquals("it still waits to go", VoicePhase.Working, mode.state.phase)
+        // The connection ends before it went: said, by a cue and in words.
+        assertEquals(listOf(cue(VoiceCue.Error)), mode.disconnected())
+        assertEquals("The connection to the host ended. Your last turn was not sent: say it again.", mode.state.problem)
+        assertEquals(VoicePhase.Listening, mode.state.phase)
+        assertTrue("said once", mode.disconnected().isEmpty())
+    }
+
+    @Test fun the_connection_ending_gives_a_cue_for_each_turn_it_drops() {
+        val mode = caughtUp()
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
+        mode.turnRecorded(byteArrayOf(2))
+        mode.turnRecorded(byteArrayOf(3))
+        // One for the turn that went and may not have arrived, one for each that never went.
+        assertEquals(List(3) { cue(VoiceCue.Error) }, mode.disconnected())
+        assertEquals("The connection to the host ended. 2 turns were not sent: say them again.", mode.state.problem)
+    }
+
+    @Test fun a_turn_that_could_not_start_to_go_is_an_error_and_never_a_sent_cue() {
+        val mode = caughtUp()
+        mode.speechStarted()
+        mode.turnRecorded(byteArrayOf(1))
+        assertEquals(listOf(cue(VoiceCue.Error)), mode.turnDropped("The phone holds too many files to send."))
+        assertEquals(VoicePhase.Listening to "The phone holds too many files to send.", mode.state.phase to mode.state.problem)
+        assertTrue("nothing waits to be said sent", mode.turnSent().isEmpty())
     }
 
     @Test fun a_microphone_that_fails_ends_voice_mode_saying_why() {
@@ -287,7 +326,7 @@ class VoiceModeTest {
         assertEquals(VoicePhase.Listening to VoiceMode.TOO_MANY_TURNS, mode.state.phase to mode.state.problem)
         // Nothing was sent: no reply is waited for, and no working cue marks one.
         assertTrue(mode.stillWorking(working = true).isEmpty())
-        mode.turnRecorded(byteArrayOf(2))
+        mode.turnRecorded(byteArrayOf(2)); mode.turnSent()
         mode.speechStarted()
         mode.turnRecorded(byteArrayOf(3), room = false)
         assertEquals("the turn before still waits for its reply", VoicePhase.Working, mode.state.phase)
@@ -298,7 +337,7 @@ class VoiceModeTest {
 
     @Test fun no_working_cue_sounds_over_a_call() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         mode.paused(true)
         assertEquals(VoicePhase.Working, mode.state.phase)
         assertTrue(mode.stillWorking(working = true).isEmpty())
@@ -308,7 +347,7 @@ class VoiceModeTest {
 
     @Test fun a_spoken_message_of_another_device_is_not_this_conversations_turn() {
         val mode = caughtUp()
-        mode.turnRecorded(byteArrayOf(1))
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         val theirs = turn("stop")
         assertTrue("it ends nothing here", mode.message(theirs, own = false).isEmpty())
         assertTrue(mode.heard(theirs.seq, "stop").isEmpty())
