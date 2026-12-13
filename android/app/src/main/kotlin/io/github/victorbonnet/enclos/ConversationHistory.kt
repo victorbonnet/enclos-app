@@ -2,6 +2,7 @@
 package io.github.victorbonnet.enclos
 
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -620,6 +621,12 @@ internal fun restoredPlace(
 internal class RunPlaces {
     var list: LayoutCoordinates? = null
     val runs = mutableMapOf<Any, RunMarks>()
+
+    fun marks(key: Any?, layout: LazyListLayoutInfo): Pair<List<MarkPlace>, Float> {
+        // Use the padding of the measured list, including the glass bars and their insets.
+        // In the reversed conversation list, "before" is the physical bottom.
+        return marks(key, layout.afterContentPadding.toFloat(), layout.beforeContentPadding.toFloat())
+    }
 
     /**
      * Where the marks of the run keyed [key] are drawn ([MarkPlace]), and the

@@ -43,6 +43,7 @@ import io.github.victorbonnet.enclos.Visible
 import io.github.victorbonnet.enclos.LinkDestination
 import io.github.victorbonnet.enclos.MessageLink
 import io.github.victorbonnet.enclos.WebLinks
+import io.github.victorbonnet.enclos.MailLinks
 import io.github.victorbonnet.enclos.openMailLink
 import io.github.victorbonnet.enclos.openWebLink
 import org.commonmark.ext.autolink.AutolinkExtension
@@ -248,10 +249,15 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, plac
     val context = LocalContext.current
     // A web link waiting for the person to confirm it, as a page's link does.
     var leaving by remember { mutableStateOf<LinkDestination?>(null) }
+    // A mail link waiting the same way: its address, as the mail app would get it.
+    var mailing by remember { mutableStateOf<String?>(null) }
     val open: (String, String) -> Unit = remember(context) {
         { label, url ->
             when (val link = if (WebLinks.accepts(url)) WebLinks.fromMessage(label, url) else null) {
-                null -> openMailLink(context, url)
+                // A mail link is confirmed too: it can fill in recipients, a subject and a body.
+                null -> if (MailLinks.accepts(url)) {
+                    if (MailLinks.shown(url) != null) mailing = url else linkRefused(context)
+                }
                 is MessageLink.Open -> openWebLink(context, link.address)
                 is MessageLink.Confirm -> leaving = link.destination
                 MessageLink.Refused -> linkRefused(context)
@@ -261,6 +267,12 @@ fun MarkdownText(text: String, color: Color, modifier: Modifier = Modifier, plac
     CompositionLocalProvider(LocalLinkOpener provides open) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Blocks(document, color, depth = 0)
+        }
+    }
+    mailing?.let { url ->
+        MailConfirmation(MailLinks.shown(url).orEmpty(), place, dismiss = { mailing = null }) {
+            mailing = null
+            openMailLink(context, url)
         }
     }
     leaving?.let { destination ->

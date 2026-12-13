@@ -214,6 +214,29 @@ fun WebsiteConfirmation(destination: LinkDestination, from: String, dismiss: () 
     )
 }
 
+/** Asks before a `mailto:` link leaves [from] for the mail app: [shown] is all of it, as [MailLinks.shown] writes it. */
+@Composable
+fun MailConfirmation(shown: String, from: String, dismiss: () -> Unit, open: () -> Unit) {
+    val p = palette
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("Open the mail app?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
+                    SelectionContainer { Text(shown, style = Type.code, color = p.textMuted) }
+                }
+                Text(
+                    "The link leaves $from for the mail app, which it may fill in with recipients, a subject and a text. Nothing is sent until you send it there.",
+                    style = Type.small, color = p.textMuted,
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = open) { Text("Open") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Cancel") } },
+    )
+}
+
 /** Says that a link was not opened: one the confirmation could not show whole. */
 fun linkRefused(context: Context) {
     Toast.makeText(context, "This link is too long or malformed to check, so it was not opened.", Toast.LENGTH_SHORT).show()

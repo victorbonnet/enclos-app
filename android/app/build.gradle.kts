@@ -104,6 +104,17 @@ android {
     }
 }
 
+// The app's configurations resolve to the versions written in
+// gradle.lockfile, direct and transitive, the lint and Kotlin compiler
+// tools included: a locked configuration that would resolve another version
+// fails the build. After changing a dependency or a plugin, write the file
+// again:
+//   ./gradlew :app:dependencies --write-locks
+// Dependabot is meant to do so in its own pull requests (not yet seen here).
+dependencyLocking {
+    lockAllConfigurations()
+}
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
