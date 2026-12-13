@@ -4,6 +4,7 @@
         <activity android:name=".AgentListProbeActivity" android:exported="false" />
         <activity android:name=".NeedsYouProbeActivity" android:exported="false" />
         <activity android:name=".HeldTaskProbeActivity" android:exported="false" />
+        <activity android:name=".PolicyRequestProbeActivity" android:exported="false" />
         <!-- The production sandbox page with seeded state: MainActivity's window settings, none of its intents. -->
         <activity
             android:name=".SandboxPageProbeActivity"

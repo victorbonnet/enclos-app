@@ -79,44 +79,51 @@ fun ModelScreen(client: ModelClient, address: String, hostConnected: Boolean, ba
     val needsSetupCount = providersView.total - providersView.ready
     val trimmedQuery = query.trim()
     val hasQuery = trimmedQuery.isNotEmpty()
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
-        AppBar {
-            IconButton(Glyphs.back, "Back", back)
-            Text("Model", style = Type.name, color = p.text, modifier = Modifier.weight(1f))
-            ActionButton("Refresh", enabled = live && !busy, onClick = { client.refresh(address) })
-            ActionButton("Save", enabled = canSave, onClick = { if (options?.restarts == true) confirming = true else save() })
-        }
-        Hairline()
-        // Pinned search-and-filter band: 104dp as approved (4 + 44 + 4 + 1 + 3 + 44 + 3 + 1).
-        SearchField(
-            query = query,
-            onQuery = { query = it },
-            label = "Search model providers and models",
-            modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
-        )
-        Hairline()
-        Row(
-            Modifier.fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 3.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Choice(
-                label = if (options == null) "Ready here" else "Ready here · $readyCount",
-                on = filter == ModelProviderFilter.ReadyHere,
-                multiple = true,
-                onClick = { filter = if (filter == ModelProviderFilter.ReadyHere) null else ModelProviderFilter.ReadyHere },
-            )
-            Choice(
-                label = if (options == null) "Needs host setup" else "Needs host setup · $needsSetupCount",
-                on = filter == ModelProviderFilter.NeedsHostSetup,
-                multiple = true,
-                onClick = { filter = if (filter == ModelProviderFilter.NeedsHostSetup) null else ModelProviderFilter.NeedsHostSetup },
-            )
-        }
-        Hairline()
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+    val scroll = rememberScrollState()
+    GlassScaffold(
+        insets = WindowInsets.navigationBars,
+        scrolling = { scroll.isScrollInProgress },
+        top = {
+            Column {
+                AppBar {
+                    IconButton(Glyphs.back, "Back", back)
+                    Text("Model", style = Type.name, color = p.text, modifier = Modifier.weight(1f))
+                    ActionButton("Refresh", enabled = live && !busy, onGlass = true, onClick = { client.refresh(address) })
+                    ActionButton("Save", enabled = canSave, onGlass = true, onClick = { if (options?.restarts == true) confirming = true else save() })
+                }
+                // Pinned search-and-filter band in the glass top bar so the list scrolls under it.
+                SearchField(
+                    query = query,
+                    onQuery = { query = it },
+                    label = "Search model providers and models",
+                    modifier = Modifier.padding(top = 4.dp, bottom = 4.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Choice(
+                        label = if (options == null) "Ready here" else "Ready here · $readyCount",
+                        on = filter == ModelProviderFilter.ReadyHere,
+                        multiple = true,
+                        onGlass = true,
+                        onClick = { filter = if (filter == ModelProviderFilter.ReadyHere) null else ModelProviderFilter.ReadyHere },
+                    )
+                    Choice(
+                        label = if (options == null) "Needs host setup" else "Needs host setup · $needsSetupCount",
+                        on = filter == ModelProviderFilter.NeedsHostSetup,
+                        multiple = true,
+                        onGlass = true,
+                        onClick = { filter = if (filter == ModelProviderFilter.NeedsHostSetup) null else ModelProviderFilter.NeedsHostSetup },
+                    )
+                }
+            }
+        },
+    ) { room ->
+        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(room).padding(bottom = 24.dp)) {
             Text(address, style = Type.code, color = p.textFaint, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
             Text("The model this agent uses for all its conversations, as its runtime on the host keeps it.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(horizontal = 16.dp))
             options?.current?.let { Text("Now: ${it.label}", style = Type.label, color = p.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }

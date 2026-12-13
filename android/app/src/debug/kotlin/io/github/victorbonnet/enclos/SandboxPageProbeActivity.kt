@@ -1,5 +1,6 @@
 package io.github.victorbonnet.enclos
 
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -8,10 +9,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -36,9 +34,10 @@ import io.github.victorbonnet.enclos.ui.palette
  * host is connected and no bridge, network or credential is used. Every callback the
  * screen takes is inert: it is only recorded in [calls].
  *
- * Its frame follows what MainActivity and `Screens` give a full-screen route: edge to edge
- * with transparent bars, the status-bar inset over the app's ground, then the route's own
- * ground with its hairline left edge; [SandboxScreen] takes the navigation-bar inset itself.
+ * Its frame follows what MainActivity gives a full-screen route: edge to edge with
+ * transparent bars and no navigation-bar contrast scrim, a root at the window's top over the
+ * app's ground, then the route's own ground with its hairline left edge; [SandboxScreen]'s
+ * `GlassScaffold` takes the status-bar and navigation-bar insets itself.
  *
  * It refuses (renders nothing, makes no model) unless the app's data is a disposable empty
  * target: no paired host, no device signing key (the model's start deletes those no host
@@ -74,6 +73,9 @@ class SandboxPageProbeActivity : ComponentActivity() {
             finish()
             return
         }
+        // As MainActivity: edge to edge from the first frame, with no navigation-bar contrast scrim.
+        enableEdgeToEdge()
+        clearNavigationBarScrim()
         val forced = if (intent.hasExtra("dark")) intent.getBooleanExtra("dark", false) else null
         setContent {
             // As MainActivity: the system's light or dark unless the person chose; a test may force one.
@@ -81,10 +83,13 @@ class SandboxPageProbeActivity : ComponentActivity() {
             LaunchedEffect(dark) {
                 val bars = SystemBarStyle.auto(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT) { dark }
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+                clearNavigationBarScrim()
             }
             EnclosTheme(dark) {
                 CompositionLocalProvider(LocalAgentPictures provides model.agentImages.pictures) {
-                    Box(Modifier.fillMaxSize().background(palette.bg).windowInsetsPadding(WindowInsets.statusBars)) {
+                    // As MainActivity: the root starts at the window's top; the status bar's room is
+                    // the screen's own (its `GlassScaffold` top bar fills it).
+                    Box(Modifier.fillMaxSize().background(palette.bg)) {
                         val line = palette.line
                         Box(
                             Modifier.fillMaxSize().background(palette.bg).drawBehind {
@@ -106,6 +111,11 @@ class SandboxPageProbeActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** As MainActivity's: Android 10+ paints a scrim behind a 3-button navigation bar unless told not to. */
+    private fun clearNavigationBarScrim() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
     }
 
     /** Why the app's data is not a disposable empty target, read only; null when it is. */

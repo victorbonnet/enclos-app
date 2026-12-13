@@ -1,19 +1,29 @@
 package io.github.victorbonnet.enclos
 
 import android.app.Application
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.AbstractApplier
 import androidx.compose.runtime.ControlledComposition
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import io.github.victorbonnet.enclos.ui.EnclosTheme
+import io.github.victorbonnet.enclos.ui.GlassScaffold
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -35,6 +45,57 @@ import kotlin.coroutines.EmptyCoroutineContext
 @Config(application = Application::class)
 class RunPlacesTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun a_reversed_run_uses_the_glass_content_edges_when_the_bottom_inset_changes() {
+        val places = RunPlaces()
+        val list = LazyListState()
+        var bottomInset by mutableStateOf(24.dp)
+        var composerHeight by mutableStateOf(48.dp)
+        compose.setContent {
+            EnclosTheme(dark = false) {
+                GlassScaffold(
+                    insets = WindowInsets(bottom = bottomInset),
+                    frost = false,
+                    top = { Spacer(Modifier.height(32.dp)) },
+                    bottom = { Spacer(Modifier.height(composerHeight)) },
+                ) { room ->
+                    LazyColumn(
+                        Modifier.fillMaxSize().onPlaced { places.list = it },
+                        state = list,
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(
+                            top = 8.dp + room.calculateTopPadding(),
+                            bottom = 12.dp + room.calculateBottomPadding(),
+                        ),
+                        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
+                    ) {
+                        item(key = "run-5") {
+                            val marks = rememberRunMarks(places, "run-5")
+                            MarkedBox(marks, RunMark.Last) { Spacer(Modifier.size(20.dp)) }
+                        }
+                    }
+                }
+            }
+        }
+
+        fun measuredHeight() = compose.runOnIdle {
+            val layout = list.layoutInfo
+            assertTrue(layout.beforeContentPadding > layout.afterContentPadding)
+            val (marks, height) = places.marks("run-5", layout)
+            assertEquals(MarkPlace(RunMark.Last, with(compose.density) { -20.dp.roundToPx().toFloat() }, 0f), marks.single())
+            assertEquals(0, list.firstVisibleItemIndex)
+            assertEquals(0, list.firstVisibleItemScrollOffset)
+            height
+        }
+
+        val initialHeight = measuredHeight()
+        compose.runOnIdle { bottomInset = 72.dp }
+        val insetHeight = measuredHeight()
+        assertEquals(with(compose.density) { 72.dp.roundToPx() - 24.dp.roundToPx() }.toFloat(), initialHeight - insetHeight, 0f)
+
+        compose.runOnIdle { composerHeight = 64.dp }
+        assertEquals(with(compose.density) { 64.dp.roundToPx() - 48.dp.roundToPx() }.toFloat(), insetHeight - measuredHeight(), 0f)
+    }
 
     /** Nodes of nothing: what [rememberRunKeys] gives needs no layout. */
     private object NoNodes : AbstractApplier<Unit>(Unit) {

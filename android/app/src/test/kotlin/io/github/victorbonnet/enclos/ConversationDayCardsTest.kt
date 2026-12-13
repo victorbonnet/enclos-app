@@ -2,12 +2,15 @@ package io.github.victorbonnet.enclos
 
 import android.app.Application
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -17,10 +20,13 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
+import io.github.victorbonnet.enclos.ui.CanFrost
 import io.github.victorbonnet.enclos.ui.EnclosTheme
+import io.github.victorbonnet.enclos.ui.Glass
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -670,7 +676,7 @@ class ConversationDayCardsTest {
         compose.onNodeWithText("15 runtime updates").performClick()
         compose.waitForIdle()
         // Up to Wednesday's separator, in the run's one item: the card under it, Wednesday's later notices below.
-        compose.onNodeWithText("wed 5 mar").performScrollTo()
+        compose.onNodeWithText("wed 5 mar").scrollClearOfGlass()
         compose.waitForIdle()
         val card = "task card: Synthetic live task"
         val before = reading()
@@ -787,7 +793,7 @@ class ConversationDayCardsTest {
             listOf("status: synthetic notice 18", "status: synthetic notice 19", "date: wed 5 mar", "reply: Synthetic gap reply", "fold: 20 runtime updates"),
             placed.dropWhile { it != "status: synthetic notice 18" }.take(5),
         )
-        compose.onNodeWithText("10 runtime updates").performScrollTo()
+        compose.onNodeWithText("10 runtime updates").scrollClearOfGlass()
         compose.waitForIdle()
         val older = reading()
         assertEquals(
@@ -833,7 +839,7 @@ class ConversationDayCardsTest {
         assertEquals(before, reading())
         assertEquals(top, topOf("date: tue 4 mar"), 1f)
         // Just below it, the older part, open, under its control; each part with its own; Tuesday's separator once.
-        compose.onNodeWithText("synthetic notice A", substring = true).performScrollTo()
+        compose.onNodeWithText("synthetic notice A", substring = true).scrollClearOfGlass()
         compose.waitForIdle()
         assertEquals(
             reading().toString(),
@@ -888,7 +894,7 @@ class ConversationDayCardsTest {
         assertEquals(before, reading())
         assertEquals(top, topOf("date: tue 4 mar"), 1f)
         // Just below it, the older part, open, from the older notice, under its control; Tuesday's separator once.
-        compose.onNodeWithText("synthetic notice O", substring = true).performScrollTo()
+        compose.onNodeWithText("synthetic notice O", substring = true).scrollClearOfGlass()
         compose.waitForIdle()
         assertEquals(
             reading().toString(),
@@ -1373,7 +1379,7 @@ class ConversationDayCardsTest {
      * first notice under it, the only control.
      */
     private fun scrollToControl(label: String, first: String) {
-        compose.onNodeWithText(label).performScrollTo()
+        compose.onNodeWithText(label).scrollClearOfGlass()
         compose.waitForIdle()
         val shown = visible()
         val at = shown.indexOf("fold: $label")
@@ -1727,15 +1733,44 @@ class ConversationDayCardsTest {
         return list.boundsInRoot to found
     }
 
+    /** The part of the list clear of the two glass bars and their fades. */
+    private fun clearFrame(list: Rect): Rect {
+        fun bar(index: Float) = compose.onNode(
+            SemanticsMatcher.expectValue(SemanticsProperties.TraversalIndex, index),
+            useUnmergedTree = true,
+        ).fetchSemanticsNode().boundsInRoot
+        val fade = if (CanFrost) 0f else with(compose.density) { Glass.fade.roundToPx().toFloat() }
+        return Rect(list.left, bar(-1f).bottom + fade, list.right, bar(1f).top - fade)
+    }
+
+    /** Compose scrolls to the full list viewport, which extends behind the bars. */
+    private fun SemanticsNodeInteraction.scrollClearOfGlass() {
+        performScrollTo()
+        compose.waitForIdle()
+        val node = fetchSemanticsNode()
+        val list = compose.onNode(hasScrollToIndexAction(), useUnmergedTree = true)
+        val frame = clearFrame(list.fetchSemanticsNode().boundsInRoot)
+        val top = node.positionInRoot.y
+        val bottom = top + node.size.height
+        val distance = when {
+            top < frame.top -> frame.top - top
+            bottom > frame.bottom -> frame.bottom - bottom
+            else -> return
+        }
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, distance) }
+        compose.waitForIdle()
+    }
+
     private fun tokens(found: List<Triple<Rect, String, Boolean>>): List<String> =
         found.sortedWith(compareBy({ it.first.top }, { it.first.left })).mapNotNull { token(it.second, it.third) }
 
     /** What the list composed, top to bottom as drawn (then left to right). */
     private fun order(): List<String> = tokens(drawn().second)
 
-    /** What is on screen of the list, top to bottom: what is placed and drawn within its bounds. */
+    /** What is placed and drawn between the bars, top to bottom. */
     private fun visible(): List<String> {
-        val (frame, found) = drawn(placedOnly = true)
+        val (list, found) = drawn(placedOnly = true)
+        val frame = clearFrame(list)
         return tokens(found.filter { (bounds) -> bounds.height > 0f && bounds.top < frame.bottom && bounds.bottom > frame.top })
     }
 
@@ -1749,7 +1784,8 @@ class ConversationDayCardsTest {
      * frame ending at 286).
      */
     private fun reading(): List<String> {
-        val (frame, found) = drawn(placedOnly = true)
+        val (list, found) = drawn(placedOnly = true)
+        val frame = clearFrame(list)
         val top = frame.top + with(compose.density) { 8.dp.toPx() }
         val bottom = frame.bottom - with(compose.density) { 12.dp.toPx() }
         return tokens(found.filter { (bounds) -> bounds.height > 0f && bounds.top < bottom && bounds.bottom > top })
