@@ -545,9 +545,27 @@ class ConnectedNeedsYouCaptureTest {
         val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
         val owner = ActivityOwner(fixture, run)
         val native = Native(instrumentation.uiAutomation, target.packageName, run)
-        withNative(native, run) { owner.around { agentsWorkingCountScenario(fixture, owner, native, run, s) } }
+        try {
+            withNative(native, run) { owner.around { agentsWorkingCountScenario(fixture, owner, native, run, s) } }
+        } finally {
+            // After the fixture's teardown, whatever stopped the check: the bridge's lifecycle, through its close.
+            noteBridgeLifecycle(owner, run)
+        }
         assertGivenBack(owner, fixture, hooks, listOf(s.host), run, bridges = 1)
         assertTrue("SETUP: UiAutomation's flags not restored", native.restored())
+    }
+
+    /**
+     * Test-only: each bridge's lifecycle trace ([FakeBridge.lifecycle]: stage
+     * names, outcomes, synthetic names and exception class names only), one
+     * note per event, after the fixture's teardown. A note never throws.
+     */
+    private fun noteBridgeLifecycle(owner: ActivityOwner, run: Run) {
+        run.note("bridge lifecycle: ${owner.bridgesMade.size} bridge(s) made")
+        owner.bridgesMade.forEach { b ->
+            run.note("bridge lifecycle ${b.name}: ${b.lifecycle.size} events")
+            b.lifecycle.forEach { run.note("bridge lifecycle ${b.name}: $it") }
+        }
     }
 
     private fun agentsScript(s: AgentsSynthetic): BridgeScript {
@@ -597,7 +615,12 @@ class ConnectedNeedsYouCaptureTest {
         run.note("activity ${owner.activityId} model ${owner.modelId} pid ${Process.myPid()}")
 
         // ---- connected and synced: wait for the consumed sync-1 sentinel after agents.list + agent.activity
-        val session = bridge.nextSession() ?: setupFail("${s.host}'s bridge authenticated no connection: ${bridge.problems}")
+        val session = bridge.nextSession() ?: setupFail(
+            "${s.host}'s bridge authenticated no connection: ${bridge.problems}; " +
+                // The link's kind only (never its reason text), and the bridge's synthetic lifecycle so far.
+                "app link ${runCatching { onMain { model.links[s.host]?.javaClass?.simpleName ?: "none" } }.getOrElse { "unread: ${it.javaClass.simpleName}" }}; " +
+                "bridge lifecycle ${bridge.lifecycle}",
+        )
         awaitSentinel(model, "${s.host}/${s.alpha}", "sync-1")
         setup(onMain { model.connected(s.host) }) { "${s.host} is not connected: ${onMain { model.links.toMap() }}" }
         onMain {
@@ -2528,6 +2551,7 @@ class ConnectedNeedsYouCaptureTest {
             val origin = if (failure is Carried) failure.cause else failure
             val outcome = when {
                 origin != null && origin.message.orEmpty().startsWith("REFUSED") -> "REFUSED"
+                origin != null && origin.message.orEmpty().startsWith("SETUP") -> "FAIL (SETUP, no product result)"
                 failure != null -> "FAIL"
                 writesFailed.isNotEmpty() -> "FAIL (evidence not written)"
                 else -> "PASS"
