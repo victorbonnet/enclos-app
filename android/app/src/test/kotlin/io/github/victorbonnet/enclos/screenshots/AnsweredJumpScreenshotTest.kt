@@ -1,25 +1,14 @@
 package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Text
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.clickable
-import androidx.compose.ui.semantics.Role
+import io.github.victorbonnet.enclos.*
 import io.github.victorbonnet.enclos.ui.*
 import org.junit.Rule
 import org.junit.Test
@@ -28,106 +17,145 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Proposal-only UI for the unavailable original-message outcome in #67. */
+/** Proposal-only states in the current app's actual Inbox and Conversation compositions. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = Application::class)
 class AnsweredJumpScreenshotTest {
-    @get:Rule val compose = androidx.compose.ui.test.junit4.createComposeRule()
+    @get:Rule val compose = createComposeRule()
 
-    private fun draw(look: Look, state: String = "original-unavailable") {
-        val staysInInbox = state in setOf("missing-ambiguous", "removed", "offline-no-cache")
-        val screen = if (staysInInbox) "inbox-$state" else "answered-jump-$state"
-        compose.drawn(screen, look) {
-            val p = palette
-            if (staysInInbox) {
+    private val host = "studio"
+    private val agent = "lab/engineer"
+    private val id = "home.lab.engineer"
+    private val models = mutableListOf<AppModel>()
+
+    private fun model(): AppModel {
+        val m = fixtureModel()
+        models += m
+        m.paired.add(fixtureHost(host))
+        FakeBridge().attach(m, host)
+        m.agents.add(Agent(host, agent, "hermes", emptyList(), displayName = "Engineer"))
+        m.conversations.add(Conversation(host, agent, id, home = true))
+        val now = System.currentTimeMillis() / 1000
+        m.lines[id] = listOf(
+            Line(1, "person", "Can you fix the reconnect backoff?", "reply", now - 7200),
+            Line(2, "agent", "I have capped it at five minutes and added a test.", "reply", now - 3600),
+        )
+        return m
+    }
+
+    private fun card(m: AppModel, state: String) {
+        val answered = state != "removed"
+        val c = HeldTask(
+            host = host, agent = agent, conversation = id, task = "task-42", title = "Fix the reconnect backoff",
+            reason = "Waiting for your answer", since = System.currentTimeMillis() / 1000 - 7200,
+            resume = "Continue the task.", stateWire = if (answered) "answered" else "held", revision = 2,
+            ask = HeldTaskAsk("Cap the backoff?", "Retries take too long.", listOf("Cap at five minutes"), recommended = 0),
+            answer = if (answered) "Cap at five minutes" else null,
+        )
+        check(m.heldTasks.merge(c))
+        if (state == "existing-linked") {
+            m.lines[id] = m.lines[id].orEmpty() + Line(3, "agent", "This is the task I asked you to fix.", "reply", System.currentTimeMillis() / 1000 - 1800, heldTask = c.task)
+        }
+        if (state == "removed") {
+            m.heldTasks.cards.remove(c.key)
+            m.heldTasks.gone[c.key] = System.currentTimeMillis() / 1000
+        }
+    }
+
+    private fun drawConversation(look: Look, state: String) {
+        val m = model()
+        try {
+            card(m, state)
+            val file = compose.drawn("answered-jump-$state", look) {
+                val p = palette
                 Column(Modifier.fillMaxSize().background(p.bg)) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Inbox", color = p.text, style = Type.heading)
-                        Text("Answered · waiting on the agent", color = p.textMuted, style = Type.small)
-                    }
-                    Hairline()
-                    LazyColumn(Modifier.weight(1f)) {
-                        item {
-                            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Text(when(state) {
-                                    "missing-ambiguous" -> "This conversation is not available on this phone."
-                                    "removed" -> "This task is no longer available."
-                                    else -> "Reconnect the host to open this conversation."
-                                }, color = p.text, style = Type.body)
-                                Text("Fix the reconnect backoff", style = Type.name, color = p.text)
-                                Text("Answered · waiting on the agent", style = Type.small, color = p.textMuted)
-                            }
+                    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("‹", color = p.accent, style = Type.label)
+                        Column {
+                            Text("Engineer", color = p.text, style = Type.heading)
+                            Text("studio/lab/engineer", color = p.textMuted, style = Type.code)
                         }
                     }
                     Hairline()
-                    Text("No conversation was opened.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(16.dp))
-                }
-            } else {
-                val taskAvailable = state != "removed"
-                val message = when (state) {
-                    "offline-cached" -> "Offline · last known. Only messages already on this phone are shown."
-                    else -> "The original message is not available here."
-                }
-                Column(Modifier.fillMaxSize().background(p.bg)) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("‹  Inbox", color = p.accent, style = Type.label,
-                            modifier = Modifier.clickable(role = Role.Button, onClickLabel = "Back to Inbox") {})
-                        Text("Conversation", color = p.text, style = Type.heading)
-                        Text("Engineer · studio", color = p.textMuted, style = Type.small)
+                    Column(Modifier.weight(1f).fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Bubble("Can you fix the reconnect backoff?", "10:00", outgoing = true)
+                        Bubble("I have capped it at five minutes and added a test.", "11:00", outgoing = false)
+                        if (state == "existing-linked") {
+                            Bubble("This is the task I asked you to fix.", "11:30", outgoing = false, content = { HeldTaskCard(m.heldTasks, m.heldTasks.cards.values.single()) })
+                        } else if (state == "removed") {
+                            SystemLine("This task is no longer available.")
+                        } else {
+                            SystemLine(if (state == "offline-cached") "Offline · last known. Only messages already on this phone are shown." else "The original message is not available here.")
+                            Text("This task is shown below the conversation.", color = p.textMuted, style = Type.small)
+                            if (state == "offline-cached") Text("Conversation history may be incomplete.", color = p.textMuted, style = Type.small)
+                            if (state != "removed") Bubble("", "12:00", outgoing = false, content = { HeldTaskCard(m.heldTasks, m.heldTasks.cards.values.single()) })
+                        }
                     }
                     Hairline()
+                    Text("Message Engineer", modifier = Modifier.fillMaxWidth().padding(16.dp), color = p.textMuted, style = Type.small)
+                }
+            }
+            println("drew ${file.path}")
+        } finally { m.endFixture(); models.remove(m) }
+    }
+
+    private fun drawInbox(look: Look, state: String) {
+        val m = model()
+        try {
+            card(m, state)
+            val file = compose.drawn("inbox-$state", look) {
+                val p = palette
+                Column(Modifier.fillMaxSize().background(p.bg)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("Conversations", color = p.text, style = Type.heading)
+                        Spacer(Modifier.weight(1f))
+                        Text("Settings", color = p.textMuted, style = Type.small)
+                    }
+                    Text("All   Unread   Archived", color = p.textMuted, style = Type.small, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    Hairline()
                     LazyColumn(Modifier.weight(1f)) {
+                        item { FoldHeading("Agents", true, 0, false) {} }
+                        item { Text("Engineer · studio/lab/engineer", color = p.textMuted, style = Type.small, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
+                        item { SettingRow { Text("Engineer", style = Type.name, color = p.text) } }
                         item {
-                            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Earlier messages", color = p.textMuted, style = Type.meta, modifier = Modifier.semantics { heading() })
-                                if (state == "existing-linked") Text("This is the task I asked you to fix.", color = p.text, style = Type.body)
-                                if (state == "original-unavailable") Text(message, color = p.text, style = Type.body)
-                                if (state == "original-unavailable") Text("This task is shown below the conversation.", color = p.textMuted, style = Type.small)
-                                if (state == "offline-cached") Text(message, color = p.text, style = Type.body)
-                            }
-                        }
-                        if (taskAvailable) items(listOf("Fix the reconnect backoff")) { title ->
-                            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.surface).padding(14.dp)) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        Text("Held task · task-42", style = Type.small, color = p.textMuted)
-                                        Text(title, style = Type.name, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        Text("Answered", style = Type.label, color = p.accent)
-                                        Text("Waiting on the agent to continue this task.", style = Type.small, color = p.textMuted)
-                                    }
+                            SettingRow {
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text("Fix the reconnect backoff", style = Type.name, color = p.text)
+                                    Text("Engineer · studio · 2 hours ago", style = Type.small, color = p.textMuted)
+                                    Text(if (state == "offline-no-cache") "Reconnect the host to open this conversation." else "This conversation is not available on this phone.", style = Type.small, color = p.textMuted)
+                                    if (state == "removed") Text("This task is no longer available.", style = Type.small, color = p.textMuted)
+                                    Text("No conversation was opened.", style = Type.small, color = p.textMuted)
                                 }
                             }
                         }
                     }
                     Hairline()
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Conversation history may be incomplete.", style = Type.small, color = p.textMuted)
-                        Text("Only messages already on this phone are shown.", style = Type.small, color = p.textMuted)
-                    }
+                    Text("Search conversations     Compose", color = p.textMuted, style = Type.small, modifier = Modifier.padding(16.dp))
                 }
             }
-        }
+            println("drew ${file.path}")
+        } finally { m.endFixture(); models.remove(m) }
     }
 
-    @Test fun lightSmall() = draw(Look(Phone.Small, dark = false))
-    @Test fun darkSmall() = draw(Look(Phone.Small, dark = true))
-    @Test fun lightLargeText() = draw(Look(Phone.Small, dark = false, fontScale = 1.3f))
-    @Test fun darkLargeText() = draw(Look(Phone.Small, dark = true, fontScale = 1.3f))
-    @Test fun lightLargePhone() = draw(Look(Phone.Large, dark = false))
-    @Test fun darkLargePhone() = draw(Look(Phone.Large, dark = true))
-    @Test fun missingOrAmbiguousTargetLight() = draw(Look(Phone.Small, dark = false), "missing-ambiguous")
-    @Test fun missingOrAmbiguousTargetDark() = draw(Look(Phone.Small, dark = true), "missing-ambiguous")
-    @Test fun missingOrAmbiguousTargetLargeText() = draw(Look(Phone.Small, dark = false, fontScale = 1.3f), "missing-ambiguous")
-    @Test fun missingOrAmbiguousTargetLargePhone() = draw(Look(Phone.Large, dark = false), "missing-ambiguous")
-    @Test fun removedTaskLight() = draw(Look(Phone.Small, dark = false), "removed")
-    @Test fun removedTaskDark() = draw(Look(Phone.Small, dark = true), "removed")
-    @Test fun offlineCachedLight() = draw(Look(Phone.Small, dark = false), "offline-cached")
-    @Test fun offlineCachedDark() = draw(Look(Phone.Small, dark = true), "offline-cached")
-    @Test fun offlineNoCacheLight() = draw(Look(Phone.Small, dark = false), "offline-no-cache")
-    @Test fun offlineNoCacheDark() = draw(Look(Phone.Small, dark = true), "offline-no-cache")
-    @Test fun existingLinkedTargetLight() = draw(Look(Phone.Small, dark = false), "existing-linked")
-    @Test fun existingLinkedTargetDark() = draw(Look(Phone.Small, dark = true), "existing-linked")
-    @Test fun existingUnlinkedCardLight() = draw(Look(Phone.Small, dark = false), "existing-unlinked")
-    @Test fun existingUnlinkedCardDark() = draw(Look(Phone.Small, dark = true), "existing-unlinked")
+    @Test fun linkedLight() = drawConversation(Look(Phone.Small, false), "existing-linked")
+    @Test fun linkedDark() = drawConversation(Look(Phone.Small, true), "existing-linked")
+    @Test fun linkedLargePhone() = drawConversation(Look(Phone.Large, false), "existing-linked")
+    @Test fun linkedLargeText() = drawConversation(Look(Phone.Small, false, fontScale = 1.3f), "existing-linked")
+    @Test fun unlinkedLight() = drawConversation(Look(Phone.Small, false), "existing-unlinked")
+    @Test fun unlinkedDark() = drawConversation(Look(Phone.Small, true), "existing-unlinked")
+    @Test fun unlinkedLargePhone() = drawConversation(Look(Phone.Large, false), "existing-unlinked")
+    @Test fun unlinkedLargeText() = drawConversation(Look(Phone.Small, false, fontScale = 1.3f), "existing-unlinked")
+    @Test fun cachedOfflineLight() = drawConversation(Look(Phone.Small, false), "offline-cached")
+    @Test fun cachedOfflineDark() = drawConversation(Look(Phone.Small, true), "offline-cached")
+    @Test fun removedLight() = drawConversation(Look(Phone.Small, false), "removed")
+    @Test fun removedDark() = drawConversation(Look(Phone.Small, true), "removed")
+    @Test fun inboxMissingLight() = drawInbox(Look(Phone.Small, false), "missing-ambiguous")
+    @Test fun inboxMissingDark() = drawInbox(Look(Phone.Small, true), "missing-ambiguous")
+    @Test fun inboxMissingLarge() = drawInbox(Look(Phone.Large, false), "missing-ambiguous")
+    @Test fun inboxMissingLargeText() = drawInbox(Look(Phone.Small, false, fontScale = 1.3f), "missing-ambiguous")
+    @Test fun inboxRemovedLight() = drawInbox(Look(Phone.Small, false), "removed")
+    @Test fun inboxRemovedDark() = drawInbox(Look(Phone.Small, true), "removed")
+    @Test fun inboxOfflineLight() = drawInbox(Look(Phone.Small, false), "offline-no-cache")
+    @Test fun inboxOfflineDark() = drawInbox(Look(Phone.Small, true), "offline-no-cache")
 }
