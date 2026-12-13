@@ -129,6 +129,49 @@ class HeldTaskSnapshotTest {
         }
     }
 
+    @Test fun the_device_does_not_advertise_held_task_snapshots() {
+        assertFalse(HELD_TASKS_SYNC_V1 in DEVICE_CAPABILITIES)
+    }
+
+    @Test fun a_conflicting_correlated_result_cannot_confirm_resume_or_answer() {
+        for (answer in listOf(false, true)) {
+            val f = Fixture()
+            f.client.authenticated("mac", answers = true)
+            f.client.received("mac", live(held))
+            f.client.synced("mac")
+            val id = if (answer) f.client.answer(held, HeldTaskAnswer.Agent)!! else f.client.resume(held)!!
+            val conflicting = held.copy(stateWire = if (answer) "answered" else "resumed")
+
+            assertFalse(f.client.result("mac", id, conflicting))
+            assertEquals(id, f.client.pending[held.key]?.id)
+            f.timers.single().second()
+            val doubt = f.client.notes[held.key]
+            assertNotNull(doubt)
+            assertFalse(f.client.result("mac", id, conflicting))
+            assertEquals(doubt, f.client.notes[held.key])
+            assertEquals(true, f.client.uncertain[held.key])
+            f.client.synced("mac")
+            assertEquals(held, f.client.cards[held.key])
+            assertEquals(true, f.client.uncertain[held.key])
+            assertNull(f.client.receipts[held.key])
+            assertNull(f.client.answered[held.key])
+            assertFalse(f.client.canResume(held))
+            assertFalse(f.client.canAnswer(held))
+            assertNull(f.client.resume(held))
+            assertNull(f.client.answer(held, HeldTaskAnswer.Agent))
+            assertEquals(id, f.sent.single().id)
+
+            val confirmed = conflicting.copy(revision = held.revision + 1)
+            f.client.received("mac", live(confirmed))
+            assertTrue(f.client.result("mac", id, confirmed))
+            assertEquals(confirmed, f.client.cards[held.key])
+            assertNull(f.client.uncertain[held.key])
+            assertNull(f.client.notes[held.key])
+            assertEquals(if (answer) null else id, f.client.receipts[held.key])
+            assertEquals(if (answer) id else null, f.client.answered[held.key])
+        }
+    }
+
     @Test fun an_unreadable_update_keeps_the_doubt_and_notice_until_a_readable_resolution() {
         val f = Fixture()
         f.client.authenticated("mac", answers = true)
@@ -136,12 +179,14 @@ class HeldTaskSnapshotTest {
         f.client.synced("mac")
         val id = f.client.resume(held)!!
         f.client.received("mac", JSONObject().put("type", "error").put("of", id).put("code", "unconfirmed"))
-        val notice = f.client.notes[held.key]
-        assertTrue(notice!!.contains("may have resumed"))
+        val refreshing = "The task may have resumed. Refreshing…"
         val newer = held.copy(revision = held.revision + 1)
         val malformed = live(newer).apply { getJSONObject("held_task").remove("title") }
         f.client.received("mac", malformed)
+        assertEquals(true, f.client.uncertain[held.key])
+        assertEquals(refreshing, f.client.notes[held.key])
         f.client.synced("mac")
+        val notice = "The task may have resumed. mac sent a newer version of this task that this app cannot read."
         assertEquals(newer.revision, f.client.unreadable[held.key])
         assertEquals(true, f.client.uncertain[held.key])
         assertEquals(notice, f.client.notes[held.key])

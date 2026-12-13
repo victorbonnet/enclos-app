@@ -480,6 +480,11 @@ class HeldTaskClient(
     fun result(host: String, of: String, incoming: HeldTask): Boolean {
         val request = requests[of] ?: return false
         if (!request.matches(host, incoming)) return false
+        val kept = cards[incoming.key]
+        if (kept?.revision == incoming.revision && kept != incoming) {
+            noteReceipt(incoming)
+            return false
+        }
         val sentVersion = sentDrafts[request.id]
         finish(request)
         merge(incoming)
@@ -742,8 +747,13 @@ class HeldTaskClient(
         }
         uncertain.keys.filter { it.host == host }.forEach { key ->
             val card = cards[key]
-            // A newer unreadable card leaves the earlier doubt and its notice in place.
-            if (key in unreadable) return@forEach
+            // A newer unreadable card leaves the outcome unknown after the sync ends.
+            if (key in unreadable) {
+                val outcome = if (lastAnswer[key] == true) "Your answer may have reached the agent."
+                else "The task may have resumed."
+                notes[key] = "$outcome $host sent a newer version of this task that this app cannot read."
+                return@forEach
+            }
             if (card != null && !listedSince(card, doubtedAt[key] ?: 0L)) {
                 unlisted[key] = true
                 notes[key] = if (lastAnswer[key] == true) "$host did not send this task when it synced, so whether your answer reached the agent is unknown."
