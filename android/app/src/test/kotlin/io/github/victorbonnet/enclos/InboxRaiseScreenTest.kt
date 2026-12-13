@@ -228,7 +228,8 @@ class InboxRaiseScreenTest {
             // C14: Needs you above Groups above Agents.
             assertTrue(topOf("Needs you") < topOf("Groups"))
             assertTrue(topOf("Groups") < topOf("Agents"))
-            assertTrue(topOf("enclos-org · Approve the palette?") < topOf("Groups"))
+            // The row names the request's kind before its summary (approved design #392, image 01).
+            assertTrue(topOf("enclos-org · Question · Approve the palette?") < topOf("Groups"))
             // C13: Groups order is unchanged (Newer group above Team standup), while PM rises above Designer in Agents.
             assertTrue(topOf("Newer group") < topOf("Team standup"))
             val agentsTop = topOf("Agents")

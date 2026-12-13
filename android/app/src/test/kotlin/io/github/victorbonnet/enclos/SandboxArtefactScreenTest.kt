@@ -1,13 +1,16 @@
 package io.github.victorbonnet.enclos
 
 import android.os.Looper
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.material3.Text
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,8 +25,7 @@ import java.io.File
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicReference
-import io.github.victorbonnet.enclos.ui.ArtefactViewer
-import io.github.victorbonnet.enclos.ui.FileViewer
+import io.github.victorbonnet.enclos.ui.LocalDownloadsOffered
 
 @RunWith(RobolectricTestRunner::class)
 class SandboxArtefactScreenTest {
@@ -135,21 +137,78 @@ class SandboxArtefactScreenTest {
         check(failure is java.io.IOException) { "Expected a stopped transfer, got $failure" }
     }
 
-    @Test fun onlyPublishedFilesGetAnOptionalViewerDownloadAction() {
+    /** A listed sandbox with one published [name], its Download drawn only when [offered]. */
+    private fun listedRow(name: String, mime: String, offered: Boolean) {
+        val requests = mutableListOf<JSONObject>()
+        lateinit var client: SandboxArtefacts
         compose.setContent {
-            FileViewer(Attachment("id", "application/octet-stream", "bundle", 1), File("absent"), download = {
-                Text("Download published file")
-            }) {}
+            val scope = rememberCoroutineScope()
+            client = androidx.compose.runtime.remember {
+                SandboxArtefacts(scope, { true }, { _, request -> requests.add(request) }, { cache.root }).apply {
+                    authenticated("mac", "person", setOf("artefacts"))
+                    listed("mac", setOf("lab"))
+                }
+            }
+            CompositionLocalProvider(LocalDownloadsOffered provides offered) {
+                SandboxArtefactScreen(client, key) {}
+            }
         }
-        compose.onNodeWithText("Download published file").assertExists()
+        compose.runOnIdle {
+            val answer = JSONObject("""{"type":"artefacts.list","sandbox":"lab","count":1,"files":[{"id":"ABCDEFGHIJKLMNOPQRST_1","name":"$name","mime":"$mime","size":3,"arrived":2}]}""")
+                .put("of", requests.single().getString("id"))
+            client.receive("mac", answer)
+        }
+        compose.onNodeWithText(name).assertExists()
     }
 
-    @Test fun htmlViewerCanShowTheDownloadActionWithoutOpeningTheDocument() {
+    @Test fun aRowOffersTheSharedDownloadWhereDownloadIsOffered() {
+        listedRow("build.apk", "application/vnd.android.package-archive", offered = true)
+        compose.onNodeWithText("Download").assertExists()
+        compose.onNodeWithContentDescription("Download build.apk").assertExists()
+    }
+
+    // Android 9 (API 28): no Download and no permission to ask; the row still opens the file.
+    @Test fun aRowDrawsNoDownloadWhereDownloadIsNotOffered() {
+        listedRow("build.apk", "application/vnd.android.package-archive", offered = false)
+        compose.onNodeWithText("Download").assertDoesNotExist()
+        compose.onNodeWithText("build.apk").assertHasClickAction()
+    }
+
+    @Test fun aPageRowAsksBeforeSavingThePageFile() {
+        listedRow("report.html", "text/html", offered = true)
+        compose.onNodeWithText("Download").performClick()
+        compose.onNodeWithText("Save the page's file?").assertExists()
+        compose.onNodeWithText("Cancel").performClick()
+        compose.onNodeWithText("Save the page's file?").assertDoesNotExist()
+    }
+
+    private fun publishedViewer(attachment: Attachment, offered: Boolean) {
+        val file = cache.newFile(attachment.name).apply { writeText("abc") }
         compose.setContent {
-            ArtefactViewer(Attachment("id", "text/html", "page.html", 1), File("absent"), download = {
-                Text("Download published page")
-            }) {}
+            CompositionLocalProvider(LocalDownloadsOffered provides offered) {
+                PublishedArtefactViewer(attachment, file) {}
+            }
         }
-        compose.onNodeWithText("Download published page").assertExists()
+        compose.onNodeWithText("Share").assertExists()
+    }
+
+    @Test fun aPublishedDocumentHasTheSharedDownload() {
+        publishedViewer(Attachment("ABCDEFGHIJKLMNOPQRST_2", "application/octet-stream", "bundle", 3), offered = true)
+        compose.onNodeWithText("Download").assertExists()
+    }
+
+    @Test fun aPublishedDocumentHasNoDownloadWhereNotOffered() {
+        publishedViewer(Attachment("ABCDEFGHIJKLMNOPQRST_2", "application/octet-stream", "bundle", 3), offered = false)
+        compose.onNodeWithText("Download").assertDoesNotExist()
+    }
+
+    @Test fun aPublishedPageHasTheSharedDownload() {
+        publishedViewer(Attachment("ABCDEFGHIJKLMNOPQRST_3", "text/html", "page.html", 3), offered = true)
+        compose.onNodeWithText("Download").assertExists()
+    }
+
+    @Test fun aPublishedPageHasNoDownloadWhereNotOffered() {
+        publishedViewer(Attachment("ABCDEFGHIJKLMNOPQRST_3", "text/html", "page.html", 3), offered = false)
+        compose.onNodeWithText("Download").assertDoesNotExist()
     }
 }

@@ -137,10 +137,56 @@ object Notifier {
             is PushDecision.Drop -> decision.why?.let { Log.w("enclos", "push dropped: $it") }
             // Kept as shown only once it is: a push the phone did not show
             // (notifications refused) is no reason to drop the next.
-            is PushDecision.Show -> if (show(context, decision.preview)) {
+            // A reminder never advances a conversation's last shown `seq` (enclos ADR 0080).
+            is PushDecision.Show -> if (decision.preview.reminder) showReminder(context, decision.preview.host)
+            else if (show(context, decision.preview)) {
                 prefs.edit { putLong(Push.shownKey(decision.preview.host, decision.preview.conversation), decision.preview.seq) }
             }
         }
+    }
+
+    /** What a reminder notification opens: Needs you, refreshed from the host before any action. */
+    const val OPEN_NEEDS_YOU = "io.github.victorbonnet.enclos.OPEN_NEEDS_YOU"
+
+    /**
+     * Shows a host's generic decision reminder: the app's own words, the same on the lock screen,
+     * with no agent, conversation or request in it. Opening it shows Needs you, which the
+     * connection refreshes before anything can be answered.
+     */
+    private fun showReminder(context: Context, host: String): Boolean {
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+        if (!allowed(context) || !manager.areNotificationsEnabled()) {
+            Log.w("enclos", "reminder not shown: notifications are off for the app")
+            return false
+        }
+        val channel = Push.reminderChannel(host)
+        manager.createNotificationChannel(
+            NotificationChannel(channel, "Needs you on $host", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "Reminders of decisions waiting on you, on $host"
+            },
+        )
+        val open = Intent(context, MainActivity::class.java)
+            .setAction(OPEN_NEEDS_YOU)
+            .setData(Uri.Builder().scheme("enclos-notification").authority(host).appendPath("needs-you").build())
+            .putExtra(EXTRA_HOST, host)
+        val tap = PendingIntent.getActivity(context, Push.REMINDER_ID, open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        val generic = Notification.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(Push.REMINDER_TITLE)
+            .setContentText(Push.REMINDER_TEXT)
+            .build()
+        val notification = Notification.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(Push.REMINDER_TITLE)
+            .setContentText(Push.REMINDER_TEXT)
+            .setCategory(Notification.CATEGORY_REMINDER)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(generic)
+            .setContentIntent(tap)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(host, Push.REMINDER_ID, notification)
+        return true
     }
 
     /** Whether the app may show notifications: on Android 13 and later, the person said so. */
@@ -214,7 +260,7 @@ object Notifier {
         prefs.edit { prefs.all.keys.filter { it.startsWith(Push.shownPrefix(host)) }.forEach { remove(it) } }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         manager.activeNotifications.filter { it.tag == host }.forEach { manager.cancel(host, it.id) }
-        manager.notificationChannels.filter { it.id.startsWith(Push.channelPrefix(host)) }.forEach {
+        manager.notificationChannels.filter { it.id.startsWith(Push.channelPrefix(host)) || it.id == Push.reminderChannel(host) }.forEach {
             manager.deleteNotificationChannel(it.id)
         }
     }

@@ -14,8 +14,12 @@ data class PushData(val host: String, val seq: Long, val sealed: ByteArray) {
     override fun hashCode() = 31 * (31 * host.hashCode() + seq.hashCode()) + sealed.contentHashCode()
 }
 
-/** What a push's preview says, once opened by the host it came from. */
-data class PushPreview(val host: String, val agent: String, val conversation: String, val text: String, val seq: Long)
+/**
+ * What a push's preview says, once opened by the host it came from. A [reminder] is the host's
+ * generic `held_decision_reminder` (enclos ADR 0080): it names no agent or conversation, its text is
+ * the app's own, and its `seq` is never compared with, nor advances, a conversation's last shown.
+ */
+data class PushPreview(val host: String, val agent: String, val conversation: String, val text: String, val seq: Long, val reminder: Boolean = false)
 
 /** What becomes of a push: shown, or dropped, and why when that is worth a log line. */
 sealed interface PushDecision {
@@ -40,6 +44,13 @@ object Push {
 
     /** What a notification says when the app lock is on, or the preview has no words. */
     const val GENERIC = "New message"
+
+    /** A quiet decision's reminder: the app's own words, whatever the preview carries, on any screen. */
+    const val REMINDER_TITLE = "Needs you"
+    const val REMINDER_TEXT = "A decision is waiting. Open Enclos to review it."
+
+    /** The `kind` of the host's generic decision reminder preview. */
+    const val REMINDER_KIND = "held_decision_reminder"
 
     /**
      * FCM's [data] as a push, or null for anything else: another version,
@@ -101,6 +112,8 @@ object Push {
         } catch (_: Exception) {
             return null
         }
+        // Generic by contract: nothing of the preview is shown or used to route, whatever it holds.
+        if (json.opt("kind") == REMINDER_KIND) return PushPreview(host, "", "", REMINDER_TEXT, seq, reminder = true)
         val agent = json.optString("agent").takeIf { it.isNotEmpty() && it.length <= ID_CHARS && !Visible.hasHidden(it) } ?: return null
         val conversation = json.optString("conversation").takeIf { it.isNotEmpty() && it.length <= ID_CHARS && !Visible.hasHidden(it) } ?: return null
         return PushPreview(host, agent, conversation, json.optString("text"), seq)
@@ -124,9 +137,16 @@ object Push {
         val push = parse(data, decode) ?: return PushDecision.Drop("a push the app cannot read (version ${data["v"]})")
         val preview = open(push, hosts, unwrap, open, unwrapFailed)
             ?: return PushDecision.Drop("a push no paired host opens")
-        if (seen(preview, lastShown(preview.host, preview.conversation))) return PushDecision.Drop(null)
+        // A reminder's `seq` is the history message it authenticates against, not a push cursor.
+        if (!preview.reminder && seen(preview, lastShown(preview.host, preview.conversation))) return PushDecision.Drop(null)
         return PushDecision.Show(preview)
     }
+
+    /** The notification channel of a host's quiet decision reminders. */
+    fun reminderChannel(host: String) = "needs-you:$host"
+
+    /** A host's reminder notification, within its host's: one at a time, replaced by the next. */
+    const val REMINDER_ID = 0x6e656564
 
     /**
      * The notification's words: the preview's, without the markdown's marks

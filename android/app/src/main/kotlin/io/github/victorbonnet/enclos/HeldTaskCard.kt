@@ -7,6 +7,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -38,6 +40,22 @@ fun HeldTaskCard(client: HeldTaskClient, card: HeldTask, onViewTask: (() -> Unit
     var reasonUnfolded by rememberSaveable(card.host, card.agent, card.task) { mutableStateOf(false) }
     var unfolded by rememberSaveable(card.host, card.agent, card.task) { mutableStateOf(false) }
     val unavailable = client.unavailable(card)
+    if (card.state == HeldTaskState.Answered) {
+        // Settled in place (approved design, #392): the card changes where it is, no new line.
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Held task · ${card.task}", style = Type.small, color = p.textMuted, modifier = Modifier.weight(1f, fill = false))
+                StatusTag("Answered", emphasized = true)
+            }
+            SelectionContainer { Text(card.ask?.decision ?: card.title, style = Type.name, color = p.text) }
+            Text(client.status(card), style = Type.body, color = p.text)
+            // The answer is the agent's turn now (enclos ADR 0073): it waits on the agent, not on you.
+            Text("Waiting on the agent to continue this task.", style = Type.small, color = p.textMuted)
+            onViewTask?.let { RequestSecondaryButton("View task", onClick = it) }
+            client.notes[card.key]?.let { Text(it, style = Type.small, color = p.textMuted) }
+        }
+        return
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // The runtime wrote all that follows; this line is the app's.
         Text(if (card.resumable) HELD_TASK_FRAME else "Held task", style = Type.small, color = p.textMuted)
@@ -76,6 +94,8 @@ fun HeldTaskCard(client: HeldTaskClient, card: HeldTask, onViewTask: (() -> Unit
             Text(card.resume.ifBlank { "This task cannot be resumed from the app." }, style = Type.small, color = p.textMuted)
         }
         Text(client.status(card), style = Type.body, color = p.text)
+        // A quiet snapshot hold: why this card offers no action (ownership, freshness, source).
+        if (card.state == HeldTaskState.Held) client.quietReason(card)?.let { Text(it, style = Type.small, color = p.textMuted) }
         if (client.offersResume(card)) {
             PrimaryButton("Resume task", enabled = unavailable == null) { client.resume(card) }
             unavailable?.let { Text(it, style = Type.small, color = p.textMuted) }

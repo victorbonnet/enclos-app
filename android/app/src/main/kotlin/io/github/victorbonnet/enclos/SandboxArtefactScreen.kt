@@ -1,7 +1,5 @@
 package io.github.victorbonnet.enclos
 
-import android.os.Build
-import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,9 +9,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalContext
 import io.github.victorbonnet.enclos.ui.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -107,15 +106,14 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
     val offered = client.offered(key)
     val live = client.canAsk(key)
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val downloads = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+    // Download is the shared control conversation files use (Downloads.kt): absent on Android 9.
+    val downloads = LocalDownloadsOffered.current
     val cached = remember(key) { mutableStateMapOf<PublishedArtefact, File>() }
-    val saved = remember(key) { mutableStateMapOf<PublishedArtefact, Boolean>() }
     var active by remember(key) { mutableStateOf<PublishedArtefact?>(null) }
-    var saving by remember(key) { mutableStateOf(false) }
     var failure by remember(key) { mutableStateOf<Pair<PublishedArtefact, String>?>(null) }
     var progress by remember(key) { mutableLongStateOf(0) }
     var viewing by remember(key) { mutableStateOf<Pair<PublishedArtefact, File>?>(null) }
+    var confirmingPage by remember(key) { mutableStateOf<Pair<PublishedArtefact, DownloadController>?>(null) }
     var job by remember(key) { mutableStateOf<Job?>(null) }
     var previous by remember(key) { mutableStateOf<List<PublishedArtefact>?>(null) }
     var unpublished by remember(key) { mutableStateOf(emptyList<String>()) }
@@ -127,7 +125,6 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
         if (!offered) {
             job?.cancel()
             cached.clear()
-            saved.clear()
         }
         viewing?.let { if (!offered || it.first !in state.files) viewing = null }
     }
@@ -141,9 +138,10 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
         }
     }
 
-    fun choose(entry: PublishedArtefact, download: Boolean) {
+    /** Opens [entry], or, given its row's [download], fetches it and hands the verified copy to the shared save. */
+    fun choose(entry: PublishedArtefact, download: DownloadController? = null) {
         if (active != null) return
-        if (!download) {
+        if (download == null) {
             cached[entry]?.takeIf { it.isFile }?.let {
                 viewing = entry to it
                 return
@@ -158,14 +156,8 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
             try {
                 val file = client.fetch(key, entry) { progress = it }
                 cached[entry] = file
-                if (download && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    saving = true
-                    val name = saveArtefactToDownloads(context, file, entry.attachment.mediaType)
-                    saved[entry] = true
-                    Toast.makeText(context, savedToDownloads(name), Toast.LENGTH_LONG).show()
-                } else {
-                    viewing = entry to file
-                }
+                // The save, its one notice and "Download again" are the shared controller's.
+                if (download != null) download.start(file) else viewing = entry to file
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: ArtefactRefused) {
@@ -173,7 +165,6 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
             } catch (_: Exception) {
                 failure = entry to "The transfer stopped. Nothing was saved."
             } finally {
-                saving = false
                 active = null
             }
         }
@@ -188,6 +179,8 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
             }
         }
         Hairline()
+        // One visit's row saves: "Download again" survives scrolling, and leaving lets a save finish.
+        ProvideDownloadVisit(key) {
         LazyColumn(Modifier.fillMaxSize()) {
             when {
                 !offered && !live -> item { ArtefactNotice("Artefacts are unavailable for this sandbox.") }
@@ -209,8 +202,9 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
                 val local = entry in cached
                 val canFetch = live && !state.loading && state.error == null && !client.fetching(key.host) && active == null
                 val file = entry.attachment
+                val download = rememberCardDownload(file)
                 val meta = when {
-                    working && saving -> "Saving to Downloads…"
+                    download.saving -> "Saving to Downloads…"
                     working -> "Fetching · ${size(progress)} of ${size(file.size)}"
                     failure?.first == entry -> failure?.second.orEmpty()
                     else -> "${artefactType(file)} · ${size(file.size)} · ${artefactAge(entry.arrived)}" +
@@ -219,13 +213,13 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(
                         Modifier.weight(1f).heightIn(min = 56.dp)
-                            .clickable(enabled = active == null && (local || canFetch)) { choose(entry, download = false) }
+                            .clickable(enabled = active == null && (local || canFetch)) { choose(entry) }
                             .padding(vertical = 10.dp),
                     ) {
                         Text(entry.name, style = Type.name, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(meta, style = Type.meta, color = p.textMuted)
                     }
-                    if (working && !saving) {
+                    if (working) {
                         TextButton(
                             onClick = {
                                 job?.cancel()
@@ -233,58 +227,49 @@ internal fun SandboxArtefactScreen(client: SandboxArtefacts, key: SandboxArtefac
                             },
                         ) { Text("Cancel") }
                     } else if (downloads) {
-                        TextButton(onClick = { choose(entry, download = true) }, enabled = canFetch) {
-                            Text(if (saved[entry] == true) "Download again" else "Download")
-                        }
+                        TextButton(
+                            // A page's file warns first, as its reader's and its file card's Download do.
+                            onClick = { if (file.artefact) confirmingPage = entry to download else choose(entry, download) },
+                            enabled = canFetch && download.enabled,
+                            modifier = Modifier.semantics { contentDescription = download.actionLabel },
+                        ) { Text(download.label) }
                     }
                 }
                 Hairline()
             }
             if (live) items(unpublished) { name -> ArtefactNotice("$name is no longer published.") }
         }
+        }
+    }
+    confirmingPage?.let { (entry, download) ->
+        SavePageFileConfirmation(
+            save = {
+                confirmingPage = null
+                choose(entry, download)
+            },
+            dismiss = { confirmingPage = null },
+        )
     }
     if (offered) viewing?.let { (entry, file) ->
-        PublishedArtefactViewer(entry.attachment, file, downloadsEnabled = live) { viewing = null }
+        PublishedArtefactViewer(entry.attachment, file) { viewing = null }
     }
 }
 
+/**
+ * A published file, verified and on the phone, in the viewer its type has.
+ * Each viewer carries the shared Download control conversation files use
+ * (none on Android 9). An image the phone cannot decode falls back to the
+ * file viewer.
+ */
 @Composable
-internal fun PublishedArtefactViewer(attachment: Attachment, file: File, downloadsEnabled: Boolean, close: () -> Unit) {
-    val download: (@Composable () -> Unit)? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        { PublishedDownload(attachment, file, downloadsEnabled) }
-    } else null
+internal fun PublishedArtefactViewer(attachment: Attachment, file: File, close: () -> Unit) {
     var imageUnavailable by remember(file) { mutableStateOf(false) }
     when {
-        attachment.artefact -> ArtefactViewer(attachment, file, download, close)
-        attachment.image && !imageUnavailable -> ImageViewer(
+        attachment.artefact -> ArtefactViewer(attachment, file, close)
+        attachment.image && !imageUnavailable -> Viewer(
             attachment, file, unavailable = { imageUnavailable = true }, close = close,
         )
-        else -> FileViewer(attachment, file, download, close)
-    }
-}
-
-@Composable
-private fun PublishedDownload(attachment: Attachment, file: File, enabled: Boolean) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var saving by remember(file) { mutableStateOf(false) }
-    ActionButton(if (saving) "Saving…" else "Download", Modifier.heightIn(min = 48.dp), enabled = enabled && !saving) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            saving = true
-            scope.launch {
-                val message = try {
-                    val name = saveArtefactToDownloads(context, file, attachment.mediaType)
-                    savedToDownloads(name)
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (_: Exception) {
-                    "The transfer stopped. Nothing was saved."
-                } finally {
-                    saving = false
-                }
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-            }
-        }
+        else -> FileViewer(attachment, file, close)
     }
 }
 

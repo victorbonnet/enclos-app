@@ -2,6 +2,7 @@ package io.github.victorbonnet.enclos
 
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.core.content.edit
@@ -30,10 +31,7 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.runtime.CompositionLocalProvider
 import io.github.victorbonnet.enclos.ui.LocalAgentPictures
 import androidx.compose.runtime.Composable
@@ -77,6 +75,8 @@ internal sealed interface Route {
     data class RoutinesPage(val address: String, val fromAgent: Boolean = false, val inSandbox: Boolean = false) : Route
     /** An agent's model, opened from its page. */
     data class ModelPage(val address: String, val inSandbox: Boolean = false) : Route
+    /** An agent's feature progress, opened from its page. */
+    data class FeaturePage(val address: String, val inSandbox: Boolean = false) : Route
 
     /** A sandbox's page: `host/sandbox`. */
     data class SandboxPage(val address: String) : Route
@@ -95,6 +95,7 @@ internal sealed interface Route {
         this is Chat && about != null -> ApprovalPage(about)
         this is RoutinesPage && fromAgent -> AgentPage(address, inSandbox)
         this is ModelPage -> AgentPage(address, inSandbox)
+        this is FeaturePage -> AgentPage(address, inSandbox)
         this is AgentPage && inSandbox -> SandboxPage(address.substringBeforeLast('/'))
         else -> Tabs
     }
@@ -117,6 +118,7 @@ internal sealed interface Route {
         is AgentPage -> if (inSandbox) "sandbox-agent:$address" else "agent:$address"
         is RoutinesPage -> (if (inSandbox) "sandbox-agent-routines:" else if (fromAgent) "agent-routines:" else "routines:") + address
         is ModelPage -> (if (inSandbox) "sandbox-agent-model:" else "agent-model:") + address
+        is FeaturePage -> (if (inSandbox) "sandbox-agent-features:" else "agent-features:") + address
         is SandboxPage -> "sandbox:$address"
         is ArtefactsPage -> "sandbox-artefacts:$address"
         is HostPage -> if (fromSettings) "settings-host:$name" else "host:$name"
@@ -147,6 +149,8 @@ internal sealed interface Route {
             saved.startsWith("routines:") -> RoutinesPage(saved.removePrefix("routines:"))
             saved.startsWith("sandbox-agent-model:") -> ModelPage(saved.removePrefix("sandbox-agent-model:"), inSandbox = true)
             saved.startsWith("agent-model:") -> ModelPage(saved.removePrefix("agent-model:"))
+            saved.startsWith("sandbox-agent-features:") -> FeaturePage(saved.removePrefix("sandbox-agent-features:"), inSandbox = true)
+            saved.startsWith("agent-features:") -> FeaturePage(saved.removePrefix("agent-features:"))
             saved.startsWith("policy:") -> PolicyPage(saved.removePrefix("policy:"))
             saved.startsWith("sandbox:") -> SandboxPage(saved.removePrefix("sandbox:"))
             saved.startsWith("sandbox-artefacts:") -> ArtefactsPage(saved.removePrefix("sandbox-artefacts:"))
@@ -184,6 +188,17 @@ class MainActivity : ComponentActivity() {
     private fun unlock() = unlocker.ask("Unlock Enclos") { ok, why -> model.lock.unlocked(ok, why) }
 
     /**
+     * Another app's window drawn over this one could cover what a button
+     * says and let a tap through to it (tapjacking). From Android 12 no
+     * such window shows while this one does; before, a touch that comes
+     * through one is dropped by the app's content.
+     */
+    private fun shield() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) window.setHideOverlayWindows(true)
+        findViewById<android.view.View>(android.R.id.content).filterTouchesWhenObscured = true
+    }
+
+    /**
      * While the lock is on, the window is secure: no screenshot, recording
      * or cast shows the app, nor does the recent apps' picture of it (all
      * versions; the app's dialogs inherit it). From Android 13 the recent
@@ -204,6 +219,10 @@ class MainActivity : ComponentActivity() {
             val host = intent.getStringExtra(Notifier.EXTRA_HOST) ?: return
             val conversation = intent.getStringExtra(Notifier.EXTRA_CONVERSATION) ?: return
             model.openFromNotification(host, conversation)
+            return
+        }
+        if (intent?.action == Notifier.OPEN_NEEDS_YOU) {
+            model.openNeedsYou(intent.getStringExtra(Notifier.EXTRA_HOST) ?: return)
             return
         }
         val link = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "enclos" } ?: return
@@ -229,11 +248,21 @@ class MainActivity : ComponentActivity() {
         open(intent)
     }
 
+    /** Android 10+ paints a scrim behind a 3-button navigation bar unless told not to: that is a band. */
+    private fun clearNavigationBarScrim() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Edge to edge from the first frame, not after the first composition: the window never shows its
+        // own background where a bar is; the navigation bar is transparent, with no contrast scrim.
+        enableEdgeToEdge()
+        clearNavigationBarScrim()
         applyTheme(this, model.theme.value)
         // Before the first frame, so none is drawn unsecured.
         secure(model.lock.on.value)
+        shield()
         // Not again when the activity is recreated: the link was handled.
         if (savedInstanceState == null) open(intent)
         // The launch screen stays until what the phone kept for the first
@@ -257,6 +286,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(dark) {
                 val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
                 enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+                clearNavigationBarScrim()
             }
             val lockOn = model.lock.on.value
             LaunchedEffect(lockOn) { secure(lockOn) }
@@ -363,6 +393,14 @@ internal fun Screens(model: AppModel, ask: Ask) {
     LaunchedEffect(notified, held) {
         if (notified != null && held) go(Route.Chat(notified.id))
     }
+    // A decision reminder tapped: the first screen, where Needs you leads the conversations.
+    val reminded = model.openedNeedsYou.value
+    LaunchedEffect(reminded) {
+        if (reminded != null) {
+            go(Route.Tabs)
+            model.openedNeedsYou.value = null
+        }
+    }
 
     // A conversation shown: its notification goes, from its own host.
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -376,7 +414,8 @@ internal fun Screens(model: AppModel, ask: Ask) {
     // swipe half way does not change what Back does.
     BackHandler(enabled = !onFullScreen && views.settledPage != View.Conversations.ordinal) { onView(View.Conversations) }
 
-    Box(Modifier.fillMaxSize().background(palette.bg).windowInsetsPadding(WindowInsets.statusBars)) {
+    // The status bar's room is each screen's own: its top bar is glass that fills it (`GlassScaffold`).
+    Box(Modifier.fillMaxSize().background(palette.bg)) {
         transition.AnimatedContent(transitionSpec = { routeMove(forward = targetState.depth > initialState.depth) }) { route ->
             val line = palette.line
             // A full screen's left edge is a hairline, so it reads crisply
@@ -417,12 +456,10 @@ internal fun Screens(model: AppModel, ask: Ask) {
                         )
                     }
                     is Route.Chat -> ConversationScreen(model, route.id, back = { go(route.up) })
-                    Route.Settings -> Column(Modifier.fillMaxSize()) {
-                        AppBar { IconButton(Glyphs.back, "Back", { go(Route.Tabs) }) }
-                        SettingsScreen(model, pair = { go(Route.Pair) }, ask = ask, openHost = { go(Route.HostPage(it, fromSettings = true)) })
-                    }
+                    Route.Settings -> SettingsScreen(model, back = { go(Route.Tabs) }, pair = { go(Route.Pair) }, ask = ask, openHost = { go(Route.HostPage(it, fromSettings = true)) })
                     Route.NewChat -> NewChatScreen(model, back = { go(Route.Tabs) }, opened = { go(Route.Chat(it)) })
-                    is Route.AgentPage -> AgentScreen(model, route.address, back = { go(route.up) }, openChat = { go(Route.Chat(it)) }, start = start, openRoutines = { go(Route.RoutinesPage(route.address, fromAgent = true, inSandbox = route.inSandbox)) }, openModel = { go(Route.ModelPage(route.address, inSandbox = route.inSandbox)) })
+                    is Route.AgentPage -> AgentScreen(model, route.address, back = { go(route.up) }, openChat = { go(Route.Chat(it)) }, start = start, openRoutines = { go(Route.RoutinesPage(route.address, fromAgent = true, inSandbox = route.inSandbox)) }, openModel = { go(Route.ModelPage(route.address, inSandbox = route.inSandbox)) }, openFeatures = { go(Route.FeaturePage(route.address, inSandbox = route.inSandbox)) })
+                    is Route.FeaturePage -> FeatureProgressScreen(model, route.address, back = { go(route.up) })
                     is Route.RoutinesPage -> RoutinesScreen(model, route.address, back = { go(route.up) })
                     is Route.HostPage -> HostScreen(model, route.name, back = { go(route.up) }, openSandbox = { go(Route.SandboxPage(it)) })
                     is Route.ModelPage -> ModelScreen(model.models, route.address, model.connected(route.address.substringBefore('/')), back = { go(route.up) })

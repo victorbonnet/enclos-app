@@ -62,6 +62,9 @@ pub struct NoiseKeyPair {
 #[uniffi::export]
 pub fn generate_noise_keypair() -> Result<NoiseKeyPair, CoreError> {
     let keys = noise::generate_keypair().map_err(refused)?;
+    // The private key leaves its zeroizing wrapper here: the binding takes
+    // plain bytes. This copy, the binding's buffer and the app's array are
+    // not wiped; scripts/check-snow-zeroize.py does not claim they are.
     Ok(NoiseKeyPair {
         private_key: keys.private.to_vec(),
         public_key: keys.public,
@@ -230,21 +233,139 @@ mod tests {
         );
     }
 
+    /// The app reads pause messages in Kotlin against its copies of enclos's
+    /// fixtures: each copy must still decode in the pinned crate so the two
+    /// cannot drift.
+    #[test]
+    fn the_apps_pause_fixtures_read_in_the_pinned_crate() {
+        use enclos_protocol::device::{FromDevice, ToDevice, decode_from_device, decode_to_device};
+        let req =
+            include_str!("../../android/app/src/test/resources/protocol/from_device_pause.json");
+        let FromDevice::Pause {
+            revision,
+            sandboxes,
+        } = decode_from_device(req.trim().as_bytes()).unwrap().body
+        else {
+            panic!("the fixture is a pause request");
+        };
+        assert_eq!(revision, Some(7));
+        assert_eq!(sandboxes, Some(vec!["lab".to_owned(), "home".to_owned()]));
+
+        let res = include_str!(
+            "../../android/app/src/test/resources/protocol/to_device_pause_result.json"
+        );
+        let ToDevice::PauseResult {
+            of,
+            paused,
+            partly,
+            revision,
+            sandboxes,
+        } = decode_to_device(res.trim().as_bytes()).unwrap().body
+        else {
+            panic!("the fixture is a pause.result");
+        };
+        assert_eq!(
+            (of.as_str(), paused, partly, revision),
+            ("p-1", false, true, 8)
+        );
+        assert_eq!(sandboxes.expect("sandboxes").len(), 2);
+
+        let state = include_str!(
+            "../../android/app/src/test/resources/protocol/to_device_pause_state.json"
+        );
+        let ToDevice::PauseState {
+            paused,
+            partly,
+            revision,
+            sandboxes,
+            ..
+        } = decode_to_device(state.trim().as_bytes()).unwrap().body
+        else {
+            panic!("the fixture is a pause.state");
+        };
+        assert_eq!((paused, partly, revision), (false, true, 8));
+        assert_eq!(sandboxes.len(), 2);
+    }
+
+    /// The Kotlin sources of the app, each file's text.
+    fn kotlin_sources() -> Vec<String> {
+        fn walk(dir: &std::path::Path, into: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).expect("a source directory") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    walk(&path, into);
+                } else if path.extension().is_some_and(|e| e == "kt") {
+                    into.push(std::fs::read_to_string(&path).expect("a Kotlin file"));
+                }
+            }
+        }
+        let mut sources = Vec::new();
+        let main = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../android/app/src/main/kotlin"
+        );
+        walk(std::path::Path::new(main), &mut sources);
+        sources
+    }
+
+    /// The wire names in Kotlin's `DEVICE_CAPABILITIES`, read from the app's
+    /// own sources: the list's constants, each resolved to its string.
+    /// It reads one shape: `listOf(` of plain names up to the first `)`,
+    /// each a `const val NAME = "..."`; another shape fails the test.
+    fn announced_capabilities() -> Vec<String> {
+        let sources = kotlin_sources();
+        let list = sources
+            .iter()
+            .find_map(|s| {
+                s.split_once("val DEVICE_CAPABILITIES = listOf(")
+                    .map(|(_, rest)| rest)
+            })
+            .and_then(|rest| rest.split_once(')'))
+            .map(|(names, _)| names)
+            .expect("Kotlin declares DEVICE_CAPABILITIES as one listOf(...)");
+        list.split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(|name| {
+                let declared = format!("const val {name} = \"");
+                sources
+                    .iter()
+                    .find_map(|s| s.split_once(&declared).map(|(_, rest)| rest))
+                    .and_then(|rest| rest.split_once('"'))
+                    .map(|(value, _)| value.to_owned())
+                    .unwrap_or_else(|| panic!("{name} is a const val with a string value"))
+            })
+            .collect()
+    }
+
     /// Every capability the app names in its `auth` (Kotlin's
-    /// `DEVICE_CAPABILITIES`) is one the pinned crate knows: a name it does
+    /// `DEVICE_CAPABILITIES`, read from the Kotlin sources, so a name added
+    /// there is checked here) is one the pinned crate knows: a name it does
     /// not know would be ignored by the bridge, and the feature left off.
     #[test]
     fn the_capabilities_the_app_announces_are_known_to_the_pinned_crate() {
         use enclos_protocol::device::{FromDevice, decode_from_device};
         use enclos_protocol::plugin::Capability;
-        let auth = br#"{"v":1,"id":"a-1","type":"auth","device":"d-1","sig":"c2ln","capabilities":["runtime_approval_scopes","task_events"]}"#;
-        let FromDevice::Auth { capabilities, .. } = decode_from_device(auth).unwrap().body else {
+        let names = announced_capabilities();
+        assert!(!names.is_empty(), "the app announces capabilities");
+        let quoted: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
+        let auth = format!(
+            r#"{{"v":1,"id":"a-1","type":"auth","device":"d-1","sig":"c2ln","capabilities":[{}]}}"#,
+            quoted.join(",")
+        );
+        let FromDevice::Auth { capabilities, .. } =
+            decode_from_device(auth.as_bytes()).unwrap().body
+        else {
             panic!("an auth");
         };
-        assert_eq!(
-            capabilities,
-            [Capability::RuntimeApprovalScopes, Capability::TaskEvents]
-        );
+        assert_eq!(capabilities.len(), names.len());
+        for (name, capability) in names.iter().zip(capabilities) {
+            assert_ne!(
+                capability,
+                Capability::Unknown,
+                "the pinned crate does not know the capability {name}"
+            );
+        }
     }
 
     /// The app reads a task event's `event` by the names in this copy, which

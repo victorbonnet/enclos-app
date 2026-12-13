@@ -11,10 +11,12 @@ targets = [
 all-features = true
 
 [advisories]
-# Vulnerabilities and unmaintained crates are denied by default. One exception,
-# for this build tool only (the app's own deny.toml has none): remove it once
-# a uniffi release no longer pulls basic-toml (Dependabot proposes uniffi
-# updates weekly).
+# Vulnerabilities, unmaintained and yanked crates are denied. `unmaintained =
+# "all"` checks every crate in the graph, transitive ones included; it is set
+# here rather than left to cargo-deny's default. One exception, for this build
+# tool only (the app's own deny.toml has none): remove it once a uniffi release
+# no longer pulls basic-toml (Dependabot proposes uniffi updates weekly).
+unmaintained = "all"
 yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2026-0374", reason = "basic-toml is unmaintained (not a vulnerability); uniffi_bindgen pulls it through askama's `config` feature, and no uniffi or askama release drops it yet" },

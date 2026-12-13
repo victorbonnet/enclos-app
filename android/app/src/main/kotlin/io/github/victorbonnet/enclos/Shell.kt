@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.victorbonnet.enclos.ui.AgentInitial
 import io.github.victorbonnet.enclos.ui.AppBar
+import io.github.victorbonnet.enclos.ui.GlassScaffold
 import io.github.victorbonnet.enclos.ui.Composer
 import io.github.victorbonnet.enclos.ui.ConversationFilters
 import io.github.victorbonnet.enclos.ui.Gap
@@ -124,43 +126,53 @@ fun HomeShell(
     // the two positions outlive the pages and never share a value.
     val inboxPlace = rememberLazyListState()
     val agentsPlace = rememberLazyListState()
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
-        Row(
-            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // The switch follows the finger: the view a swipe would settle on.
-            ViewSwitch(View.entries[views.targetPage], model.attentionItems().size, onView)
-            Spacer(Modifier.weight(1f))
-            if (view == View.Conversations && model.paired.isNotEmpty()) {
-                ConversationFilters(
-                    unreadOnly = unreadOnly,
-                    archivedOnly = archivedOnly,
-                    onUnreadChange = onUnreadOnly,
-                    onArchivedChange = onArchivedOnly,
-                )
-            }
-            IconButton(Glyphs.settings, "Settings", settings, tint = p.textMuted)
-        }
-        Box(Modifier.weight(1f)) {
-            HorizontalPager(state = views, modifier = Modifier.fillMaxSize()) { page ->
-                Box(Modifier.fillMaxSize().background(p.bg)) {
-                    when (View.entries[page]) {
-                        View.Conversations -> InboxScreen(model, query, unreadOnly, archivedOnly, openChat, start, openAgent, openRoutines, pair, openApproval, state = inboxPlace)
-                        View.Agents -> AgentsScreen(model, query, openAgent, openSandbox, pair, createSandbox, openHost, state = agentsPlace)
-                    }
+    // The Inbox search's last matches and the search they are for, with its
+    // place: back on the Inbox under that search, its rows are there from the
+    // first frame, at that place, and the search runs again over them; under
+    // another, changed on the agents, they are not shown. Not saved: under a
+    // full screen this shell goes, and the place, restored but not laid out,
+    // waits for the first pass instead.
+    val inboxMatches = remember { mutableStateOf<Matched?>(null) }
+    // The lists run the full height, under the switch and under the search (glass both).
+    GlassScaffold(
+        insets = WindowInsets.ime.union(WindowInsets.navigationBars),
+        scrolling = { inboxPlace.isScrollInProgress || agentsPlace.isScrollInProgress },
+        top = {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                // The switch follows the finger: the view a swipe would settle on.
+                ViewSwitch(View.entries[views.targetPage], model.attentionItems().size, onView)
+                Spacer(Modifier.weight(1f))
+                if (view == View.Conversations && model.paired.isNotEmpty()) {
+                    ConversationFilters(
+                        unreadOnly = unreadOnly,
+                        archivedOnly = archivedOnly,
+                        onUnreadChange = onUnreadOnly,
+                        onArchivedChange = onArchivedOnly,
+                    )
                 }
+                IconButton(Glyphs.settings, "Settings", settings, tint = p.textMuted)
             }
-            if (model.paired.isNotEmpty()) {
-                BottomBar(
-                    query,
-                    { query = it },
-                    if (view == View.Conversations) {
-                        if (archivedOnly) "Search archived conversations" else "Search conversations"
-                    } else "Search sandboxes and agents",
-                    compose,
-                    Modifier.align(Alignment.BottomCenter),
-                )
+        },
+        bottom = if (model.paired.isEmpty()) null else ({
+            BottomBar(
+                query,
+                { query = it },
+                if (view == View.Conversations) {
+                    if (archivedOnly) "Search archived conversations" else "Search conversations"
+                } else "Search sandboxes and agents",
+                compose,
+            )
+        }),
+    ) { room ->
+        HorizontalPager(state = views, modifier = Modifier.fillMaxSize()) { page ->
+            Box(Modifier.fillMaxSize().background(p.bg)) {
+                when (View.entries[page]) {
+                    View.Conversations -> InboxScreen(model, query, unreadOnly, archivedOnly, openChat, start, openAgent, openRoutines, pair, openApproval, state = inboxPlace, room = room, matches = inboxMatches)
+                    View.Agents -> AgentsScreen(model, query, openAgent, openSandbox, pair, createSandbox, openHost, state = agentsPlace, room = room)
+                }
             }
         }
     }
@@ -188,23 +200,25 @@ private fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
                 contentAlignment = Alignment.Center,
             ) { Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 Glyph(icon, if (on) p.text else p.textMuted, size = 22.dp)
-                if (option == View.Conversations && waiting > 0) Text(if (waiting > 99) "99+" else waiting.toString(), style = Type.small, color = p.accent)
+                if (option == View.Conversations && waiting > 0) Text(
+                    if (waiting > 99) "99+" else waiting.toString(), style = Type.small, color = p.accent,
+                    // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too.
+                    modifier = if (on) Modifier else Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp),
+                )
             } }
         }
     }
 }
 
 /**
- * Over the end of the view, on a fade to `bg`: the search, a pill on
- * `surface`, and the compose button.
+ * Over the end of the view, on glass (`GlassScaffold`'s bottom bar): the
+ * search, a pill on `surface`, and the compose button.
  */
 @Composable
-private fun BottomBar(query: String, onQuery: (String) -> Unit, placeholder: String, compose: () -> Unit, modifier: Modifier) {
+private fun BottomBar(query: String, onQuery: (String) -> Unit, placeholder: String, compose: () -> Unit) {
     val p = palette
     Row(
-        modifier.fillMaxWidth()
-            .background(Brush.verticalGradient(listOf(Color.Transparent, p.bg, p.bg)))
-            .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 12.dp),
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -250,7 +264,6 @@ private fun can(capability: String): String? = when (capability) {
     "tools" -> "shows the tools it runs"
     "titles" -> "names conversations"
     "commands" -> "lists its commands"
-    "attachments" -> "sends files"
     "activity" -> "says what it is doing"
     "tasks" -> "reports its tasks"
     "task_details" -> "shares its tasks' details"
@@ -266,15 +279,15 @@ private fun can(capability: String): String? = when (capability) {
  * controls.
  */
 @Composable
-fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (String) -> Unit, start: (Agent) -> Unit, openRoutines: () -> Unit, openModel: () -> Unit) {
+fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (String) -> Unit, start: (Agent) -> Unit, openRoutines: () -> Unit, openModel: () -> Unit, openFeatures: () -> Unit = {}) {
     val p = palette
     val agent = model.agents.firstOrNull { it.address == address }
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
+    GlassScaffold(insets = WindowInsets.navigationBars, top = {
         AppBar {
             IconButton(Glyphs.back, "Back", back)
             Text(agent?.label ?: address, style = Type.heading.copy(fontSize = 18.sp, lineHeight = 22.sp), color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
-        Hairline()
+    }) { room ->
         val key = AgentKey.of(address)
         // Closes once this phone forgot it: nothing of it is left to show.
         val forgotten = model.forgetting.forgotten[key] == true
@@ -287,7 +300,7 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
         if (agent == null) {
             // Whether it was removed, as the host says now.
             LaunchedEffect(key) { model.forgetting.refresh(key.host) }
-            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
                 Text(
                     if (model.forgetting.isRemoved(key)) "This agent was removed from its host: nothing of it is left there."
                     else "This agent is no longer listed by its host.",
@@ -298,16 +311,24 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                 }
                 ForgetAgentSection(model, key, address.substringAfterLast('/'))
             }
-            return@Column
+            return@GlassScaffold
         }
-        val activity = model.activityOf(agent.address)
-        val working = model.workingOn(agent).isNotEmpty() || activity != null
+        val live = model.connected(agent.host)
+        val sandboxPause = agentPagePause(
+            model.pause.states[agent.host],
+            model.sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state,
+            agent.sandbox,
+            live,
+        )
+        // A paused sandbox runs nothing: no activity held from before the pause shows as work.
+        val activity = model.activityOf(agent.address)?.takeIf { sandboxPause.showsWork }
+        val working = sandboxPause.showsWork && (model.workingOn(agent).isNotEmpty() || activity != null)
         val conversations = model.conversations.filter { it.host == agent.host && it.agent == agent.name }
         val home = conversations.firstOrNull { it.home }
         val others = conversations.count { !it.home && !it.archived && model.listed(it) }
         val commands = model.commands[agent.address].orEmpty()
         var allCommands by remember { mutableStateOf(false) }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
             Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 EditableAgentPhoto(model, agent, working)
                 Gap(14.dp)
@@ -323,8 +344,24 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                     }
                 }
             }
+            sandboxPause.notice?.let { notice ->
+                Text(
+                    notice,
+                    style = Type.small,
+                    color = p.textMuted,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                )
+            }
             AgentNameControls(model, agent)
             AgentPhotoControls(model, agent)
+            GoalControls(model, agent, home, openChat)
+            if (agent.offersRoutines && model.goals[address]?.complete != false &&
+                model.routines.lists[address]?.items.orEmpty().any { it.name == GOAL_REVIEW_NAME && it.enabled }
+            ) {
+                SettingRow(Modifier.clickable(onClickLabel = "Open routines", onClick = openRoutines)) {
+                    Text("Goal review is still enabled · open Routines", style = Type.small, color = p.accent)
+                }
+            }
             Section("Conversations") {
                 model.clashNote(agent)?.let { note ->
                     SettingRow { Text(note, style = Type.small, color = p.textMuted) }
@@ -334,7 +371,7 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(if (home.archived) "Home · Archived" else "Home", style = Type.name, color = p.text)
-                                Text("Cron jobs and the agent's notices come here.", style = Type.small, color = p.textMuted)
+                                Text("Routines and the agent's notices come here.", style = Type.small, color = p.textMuted)
                             }
                             Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
                         }
@@ -353,6 +390,20 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             AgentUsageSection(model, agent)
             ScopedUsageSection(model, agent.host, agent.sandbox, agent.agent, agent.label)
             if (model.offersTasks(agent.address)) AgentTasks(model, agent)
+            // Only from a host that answers `feature_progress.get` (its person); the runtime may still report none.
+            if (model.featureProgress.offered(agent.host)) {
+                Section("Feature progress") {
+                    SettingRow(Modifier.clickable(onClickLabel = "Open feature progress", onClick = openFeatures)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Feature progress", style = Type.name, color = p.text)
+                                Text("Stages and waits this agent's runtime reports.", style = Type.small, color = p.textMuted)
+                            }
+                            Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
+                        }
+                    }
+                }
+            }
             if (agent.offersRoutines) {
                 Section("Routines") {
                     SettingRow(Modifier.clickable(onClickLabel = "Manage routines", onClick = openRoutines)) {
@@ -383,7 +434,8 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             Section("Runs on") {
                 Info("Runtime", runtimeName(agent.runtime))
                 Info("Sandbox", agent.sandbox)
-                Info("Host", "${agent.host} · ${if (model.connected(agent.host)) "connected" else model.links[agent.host].shown()}")
+                Info("Host", "${agent.host} · ${if (live) "connected" else model.links[agent.host].shown()}")
+                sandboxPause.state?.let { Info("State", it) }
                 // Choosing the model is the host's person's alone.
                 val does = agent.capabilities.filter { it != "model" || agent.offersModel }.mapNotNull(::can)
                 Info("Can", if (does.isEmpty()) "known once its host reaches it" else does.joinToString(", "))
@@ -642,16 +694,16 @@ fun SandboxScreen(
     val listed = model.sandboxesOf(host).firstOrNull { it.name == sandbox }
     val operation = model.provisioning[address]
     val now = remember { System.currentTimeMillis() / 1000 }
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
+    GlassScaffold(insets = WindowInsets.navigationBars, top = {
         AppBar {
             IconButton(Glyphs.back, "Back", back)
             Text(sandbox, style = Type.heading.copy(fontSize = 18.sp, lineHeight = 22.sp), color = p.text, maxLines = 1)
         }
-        Hairline()
+    }) { room ->
         val artefactScope = SandboxArtefactScope(host, sandbox)
         if (listed == null && operation == null && !model.artefacts.offered(artefactScope)) {
-            Text("This sandbox is no longer listed by its host.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(16.dp))
-            return@Column
+            Text("This sandbox is no longer listed by its host.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(room).padding(16.dp))
+            return@GlassScaffold
         }
         val live = model.connected(host)
         val runtime = (listed?.runtime ?: agents.firstOrNull()?.runtime)?.let(::runtimeName)
@@ -660,13 +712,14 @@ fun SandboxScreen(
         val groups = model.conversations
             .filter { it.group && !it.archived && it.host == host && it.members.first().substringBefore('/') == sandbox }
             .sortedByDescending { model.lines[it.id]?.lastOrNull()?.time ?: 0L }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
             Column(Modifier.fillMaxWidth().padding(top = 28.dp, bottom = 4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 SandboxMark(live, side = 56.dp)
                 Gap(14.dp)
                 Text(sandbox, style = Type.heading, color = p.text)
                 Text("${runtimeShown ?: "No runtime installed"} · $host", style = Type.code, color = p.textFaint)
             }
+            SandboxPauseSection(model, host, sandbox, listed, agents.size)
             if (runtime == null) {
                 Gap(24.dp)
                 RuntimeInstallation(model, host, sandbox)
@@ -719,7 +772,8 @@ fun SandboxScreen(
                 )
             }
             Info("Host", "$host · ${if (live) "connected" else model.links[host].shown()}")
-            listed?.state?.let { Info("State", it) }
+            val runsOnState = sandboxStateWord(model.pause.states[host], listed?.state, sandbox, live)
+            runsOnState?.let { Info("State", it) }
             Text(
                 "Its sessions show on the host: enclos sandbox show $sandbox.",
                 style = Type.small,
@@ -733,7 +787,8 @@ fun SandboxScreen(
 
 /**
  * Choosing a group's members: a name, then every agent, ticked or not;
- * once one is ticked, only the agents of its sandbox can be.
+ * once one is ticked, only the agents of its sandbox can be. [room] is the
+ * bars' room, padded inside the scroll so the list passes under the glass.
  */
 @Composable
 private fun GroupPicker(
@@ -741,11 +796,12 @@ private fun GroupPicker(
     members: androidx.compose.runtime.snapshots.SnapshotStateList<Agent>,
     name: String,
     onName: (String) -> Unit,
+    room: PaddingValues,
     modifier: Modifier,
 ) {
     val p = palette
     val first = members.firstOrNull()
-    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    Column(modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(room)) {
         BasicTextField(
             value = name,
             onValueChange = onName,
@@ -817,10 +873,10 @@ private fun Info(label: String, value: String) {
 @Composable
 fun GroupRefused(why: String, back: () -> Unit) {
     val p = palette
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
+    GlassScaffold(insets = WindowInsets.navigationBars, top = {
         AppBar { IconButton(Glyphs.back, "Back", back) }
-        Hairline()
-        Text("The group was not started: $why", style = Type.small, color = p.textMuted, modifier = Modifier.padding(16.dp))
+    }) { room ->
+        Text("The group was not started: $why", style = Type.small, color = p.textMuted, modifier = Modifier.padding(room).padding(16.dp))
     }
 }
 
@@ -860,7 +916,9 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
     val draftNow by androidx.compose.runtime.rememberUpdatedState(madeDraft)
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { draftNow?.let { model.dropDraft(it.id) } } }
     val canGroup = agents.groupBy { it.host to it.sandbox }.values.any { it.size >= 2 }
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
+    GlassScaffold(
+        insets = WindowInsets.ime.union(WindowInsets.navigationBars),
+        top = {
         AppBar {
             IconButton(Glyphs.clear, "Close", back)
             Box {
@@ -924,24 +982,8 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
                 }
             }
         }
-        if (grouping) {
-            GroupPicker(agents, members, name, { name = it }, Modifier.weight(1f))
-        } else Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-            val agent = chosen?.let { selected -> model.agents.firstOrNull { it.address == selected.address } }
-            if (agent == null) {
-                Text("No agent yet: pair a host, or wait for it to list its agents.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(24.dp))
-            } else {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    AgentInitial(agent.label, model.workingOn(agent).isNotEmpty() || model.activityOf(agent.address) != null, side = 64.dp, photo = agent.photoKey)
-                    Gap(14.dp)
-                    Text(agent.label, style = Type.heading, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Gap(4.dp)
-                    Text("${agent.sandbox} · ${runtimeName(agent.runtime)} · ${agent.host}", style = Type.small, color = p.textMuted)
-                    val count = model.commands[agent.address]?.size ?: 0
-                    if (count > 0) Text("$count commands: type / to see them", style = Type.small, color = p.textFaint)
-                }
-            }
-        }
+        },
+        bottom = {
         val agent = if (grouping) members.firstOrNull() else chosen
         val live = agent != null && model.connected(agent.host)
         val enough = !grouping || members.size in 2..6
@@ -982,6 +1024,26 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
             val started = model.conversations.firstOrNull { it.id == id } ?: return@Composer
             notSent = model.send(started, text.trim())
             if (notSent == null) opened(id)
+        }
+        },
+    ) { room ->
+        if (grouping) {
+            GroupPicker(agents, members, name, { name = it }, room, Modifier.fillMaxSize())
+        } else Box(Modifier.fillMaxSize().padding(room), contentAlignment = Alignment.Center) {
+            val agent = chosen?.let { selected -> model.agents.firstOrNull { it.address == selected.address } }
+            if (agent == null) {
+                Text("No agent yet: pair a host, or wait for it to list its agents.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(24.dp))
+            } else {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    AgentInitial(agent.label, model.workingOn(agent).isNotEmpty() || model.activityOf(agent.address) != null, side = 64.dp, photo = agent.photoKey)
+                    Gap(14.dp)
+                    Text(agent.label, style = Type.heading, color = p.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Gap(4.dp)
+                    Text("${agent.sandbox} · ${runtimeName(agent.runtime)} · ${agent.host}", style = Type.small, color = p.textMuted)
+                    val count = model.commands[agent.address]?.size ?: 0
+                    if (count > 0) Text("$count commands: type / to see them", style = Type.small, color = p.textFaint)
+                }
+            }
         }
     }
 }
@@ -1028,7 +1090,7 @@ internal fun ForgetAgentAction(model: AppModel, key: AgentKey, label: String) {
     if (asking) {
         ConfirmDialog(
             title = "Forget $label?",
-            text = "This permanently deletes its Home and your conversations with it, their history and files, from the host and your paired phones. Group conversations it was in stay. An agent made again under this name starts with a new Home." +
+            text = "This permanently deletes its Home and your conversations with it, their history and files, from the host and your paired phones. A file you saved to Downloads stays on this phone until you delete it there. Group conversations it was in stay. An agent made again under this name starts with a new Home." +
                 (unavailable ?: model.forgetting.errors[key])?.let { "\n\n$it" }.orEmpty(),
             confirm = "Forget",
             enabled = unavailable == null,
