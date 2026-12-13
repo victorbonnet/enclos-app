@@ -515,6 +515,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         quiet = { card ->
             quietDecisions.gate(card, needsYou.items[heldItemKey(card)], needsYou.freshHosts[card.host] == true)
         },
+        // A complete snapshot's cards: one SQLite transaction, all or none.
+        committed = { cards -> save { heldTasks(cards) } },
     )
 
     /**
@@ -1448,7 +1450,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (m.optString("type") in setOf("held_tasks.status", "error") && quietDecisions.received(host.name, m)) return
         if (m.optString("type") in setOf("feature_progress", "error") && featureProgress.received(host.name, m)) return
         if (m.optString("type") in setOf("question", "question.result", "question.closed", "error") && questions.received(host.name, m)) return
-        if (m.optString("type") in setOf("held_task", "held_task.result", "error") && heldTasks.received(host.name, m)) return
+        if (m.optString("type") in setOf("held_task", "held_task.result", "error", "held_tasks.sync.begin", "held_tasks.sync.item", "held_tasks.sync.end") &&
+            heldTasks.received(host.name, m)) return
         if (m.optString("type") in setOf("agent.name", "error") && agentNames.received(host.name, m)) return
         if (m.optString("type") in setOf("routine.response", "error") && routines.received(host.name, m)) return
         if (m.optString("type") in setOf("task.detail", "error") && taskDetails.received(host.name, m)) return
@@ -1488,7 +1491,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             "authenticated" -> {
                 questions.authenticated(host.name)
                 // The client keeps this past the connection's end: the answer layout outlives a drop.
-                heldTasks.authenticated(host.name, answers = HELD_TASK_ANSWER in hostCapabilitiesIn(m))
+                heldTasks.authenticated(
+                    host.name,
+                    answers = HELD_TASK_ANSWER in hostCapabilitiesIn(m),
+                    snapshots = HELD_TASKS_SYNC_V1 in hostCapabilitiesIn(m),
+                )
                 approvalsFresh[host.name] = false
                 // A connection that replaced another without ending it: what the old one said is not fresh.
                 policyConnectionEnded(host.name)

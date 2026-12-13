@@ -212,6 +212,7 @@ class HeldTaskAnswerTest {
         assertEquals("Checking with mac…", f.client.answerUnavailable(card))
         assertNull(f.client.answer(card, HeldTaskAnswer.Choice(1)))
         // The sync sends every card held or answered: one still held waits for the person.
+        f.client.merge(card)
         f.client.synced("mac")
         assertEquals("Checked: mac still lists it as waiting for you.", f.client.notes[card.key])
         assertTrue(f.client.canAnswer(card))
@@ -318,7 +319,7 @@ class HeldTaskAnswerTest {
             assertEquals("The connection ended before mac confirmed. Your answer may have reached the agent; reconnect to check.", f.client.notes[card.key])
             assertEquals("Reconnect to mac to check whether your answer arrived.", f.client.answerUnavailable(card))
             f.connected = true
-            f.client.authenticated("mac", answers = true); f.client.synced("mac")
+            f.client.authenticated("mac", answers = true); f.client.merge(card); f.client.synced("mac")
             assertTrue(f.client.canAnswer(card))
             assertEquals(1, f.sent.size)
         }
@@ -338,6 +339,8 @@ class HeldTaskAnswerTest {
         assertFalse(f.client.answersOn("mac"))
         f.client.authenticated("mac", answers = true)
         assertEquals("Waiting for the host to sync…", f.client.answerUnavailable(card))
+        // Received before this connection: not current until the sync sends it again.
+        f.client.merge(card)
         f.client.synced("mac")
         assertNull(f.client.answerUnavailable(card))
         // A connection that ends keeps the answer layout, its controls disabled and saying why.
@@ -417,6 +420,7 @@ class HeldTaskAnswerTest {
         f.ready(card)
         val id = f.client.answer(card, HeldTaskAnswer.Choice(1))!!
         f.client.received("mac", f.error(id, "conflict"))
+        f.client.merge(card)
         f.client.synced("mac")
         assertEquals("Checked: mac still lists it as waiting for you.", f.client.notes[card.key])
         // The agent asks again: same state, newer revision.

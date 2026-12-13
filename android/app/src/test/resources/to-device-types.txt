@@ -3,6 +3,8 @@
 # type a bridge sends a device. The app's BRIDGE_TYPES must equal it
 # (ProtocolErrorsTest), and it must hold every type of the crate core-ffi pins
 # (core-ffi's tests). Update it from enclos when the pin moves.
+# held_tasks.sync.begin, .item and .end are ahead of the pin: enclos's
+# held_tasks.sync.v1 transaction, read by the app before core-ffi pins it.
 ack
 agent.activity
 agent.avatar
@@ -25,6 +27,9 @@ held_task
 held_task.board.link
 held_task.result
 held_tasks.status
+held_tasks.sync.begin
+held_tasks.sync.end
+held_tasks.sync.item
 message
 model.response
 open_item.dismissed

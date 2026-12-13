@@ -257,26 +257,36 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
     }
 
     /** A held task's card; a queued older one never replaces a newer revision. */
-    fun heldTask(card: HeldTask) {
-        if (wasDeleted(card.host, card.conversation)) return
+    fun heldTask(card: HeldTask) = heldTasks(listOf(card))
+
+    /**
+     * Held tasks' cards in one transaction: all kept, or none if a write fails (a complete
+     * snapshot's, applied together). Each as [heldTask] keeps it. Deletes none.
+     */
+    fun heldTasks(cards: List<HeldTask>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            val args = arrayOf(card.host, card.agent, card.task)
-            val current = db.rawQuery("SELECT info FROM held_tasks WHERE host = ? AND agent = ? AND task = ?", args).use { c ->
-                if (c.moveToFirst()) runCatching { HeldTask.from(card.host, JSONObject(c.getString(0))) }.getOrNull() else null
-            }
-            if (newestHeldTask(current, card) != card) return
-            val values = ContentValues().apply {
-                put("conversation", card.conversation)
-                put("revision", card.revision)
-                put("info", card.json().toString())
-            }
-            if (db.update("held_tasks", values, "host = ? AND agent = ? AND task = ?", args) == 0) {
-                db.insertOrThrow("held_tasks", null, values.apply { put("host", card.host); put("agent", card.agent); put("task", card.task) })
-            }
+            cards.forEach { keepHeldTask(db, it) }
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
+    }
+
+    private fun keepHeldTask(db: SQLiteDatabase, card: HeldTask) {
+        if (wasDeleted(card.host, card.conversation)) return
+        val args = arrayOf(card.host, card.agent, card.task)
+        val current = db.rawQuery("SELECT info FROM held_tasks WHERE host = ? AND agent = ? AND task = ?", args).use { c ->
+            if (c.moveToFirst()) runCatching { HeldTask.from(card.host, JSONObject(c.getString(0))) }.getOrNull() else null
+        }
+        if (newestHeldTask(current, card) != card) return
+        val values = ContentValues().apply {
+            put("conversation", card.conversation)
+            put("revision", card.revision)
+            put("info", card.json().toString())
+        }
+        if (db.update("held_tasks", values, "host = ? AND agent = ? AND task = ?", args) == 0) {
+            db.insertOrThrow("held_tasks", null, values.apply { put("host", card.host); put("agent", card.agent); put("task", card.task) })
+        }
     }
 
     /** [host]'s agents, as its bridge listed them last. */

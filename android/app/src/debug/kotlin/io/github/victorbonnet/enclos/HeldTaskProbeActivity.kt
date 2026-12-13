@@ -21,6 +21,8 @@ class HeldTaskProbeActivity : ComponentActivity() {
         )
         client.merge(card, cached = true)
         client.authenticated(card.host)
+        // The sync sends the card again: as before, it is drawn current.
+        client.merge(card)
         client.synced(card.host)
         setContent {
             EnclosTheme(dark = intent.getBooleanExtra("dark", false)) {
