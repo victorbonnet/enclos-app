@@ -362,14 +362,17 @@ internal const val FOLDED_ERROR_LINES = 4
 internal fun foldsError(text: String): Boolean = text.length > FOLDED_ERROR_CHARS || text.lines().size > FOLDED_ERROR_LINES
 
 /**
- * [items] without the rows of held tasks this phone knows are answered at the row's revision or
- * a newer one: an answered card waits on the agent, never under Needs you, even before the host
- * sends its next index.
+ * [items] without expired or team-waiting held tasks, or held tasks this phone knows are
+ * answered at the row's revision or a newer one.
  */
 fun withoutAnswered(items: List<OpenItem>, cards: Map<HeldTaskKey, HeldTask>): List<OpenItem> = items.filterNot { item ->
     if (item.kind != "held_task" || item.agent == null) return@filterNot false
+    if (item.waitsOnTeam || item.expired) return@filterNot true
     val card = cards[HeldTaskKey(item.host, item.agent, item.id)]
-    decisionLocation(card, item) != DecisionLocation.NeedsYou
+    if (card?.state != HeldTaskState.Answered) return@filterNot false
+    // A newer or unversioned index entry wins over a cached answer.
+    val revision = item.version.removePrefix("held:").toLongOrNull()
+    revision != null && revision <= card.revision
 }
 
 /**
