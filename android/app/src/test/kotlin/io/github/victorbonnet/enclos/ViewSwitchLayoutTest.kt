@@ -41,10 +41,13 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import io.github.victorbonnet.enclos.ui.LightPalette
+import io.github.victorbonnet.enclos.ui.Type
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,13 +61,16 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * The home screen's switch between the Inbox (conversations) and the agents keeps its size: the
  * whole switch and each of its two halves have the same bounds whichever view is selected and
- * whatever the Inbox's count says (none, one, several digits, "99+"), measured from the laid-out
- * switch at a roomy and a narrow width, at 100%, 130% and 200% text. The count stays the one the
- * switch shows today ("99+" past 99), whole and on one line; each half stays a 48 dp tab that
+ * whatever the Inbox's count says (none, one, several digits, 100, 1234, more), measured from the
+ * laid-out switch at a roomy and a narrow width, at 100%, 130% and 200% text. The switch keeps the
+ * room of the badge's widest count before ("99+"), so it stays compact; the count shown is the exact
+ * number, whole, on one line, clear of the glyph, at full `small` size when it fits that room and in
+ * smaller text when wider (1234, Int.MAX_VALUE), never cut; each half stays a 48 dp tab that
  * selects its view on a tap, and the selection does not move it either.
  *
- * Drawn in the top bar's own row (its padding, the room after the switch, a 48 dp button), as
- * `HomeShell` lays it out. JVM (Robolectric, native graphics for real text layout), not a phone.
+ * Drawn in the top bar's own row (its padding, the room after the switch, the filters' and Settings'
+ * 48 dp buttons), as `HomeShell` lays it out. JVM (Robolectric, native graphics for real text layout),
+ * not a phone.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w420dp-h800dp-xxhdpi")
@@ -78,14 +84,18 @@ class ViewSwitchLayoutTest {
     private var font by mutableFloatStateOf(1f)
     private val taps = mutableListOf<View>()
     private var root: android.view.View? = null
+    private var measurer: TextMeasurer? = null
 
     private val switch = "test.switch"
+    private val filters = "test.filters"
+    private val settings = "test.settings"
 
     private fun show() {
         compose.setContent {
             root = LocalView.current
             val d = LocalDensity.current
             CompositionLocalProvider(LocalDensity provides Density(d.density, font)) {
+                measurer = rememberTextMeasurer()
                 EnclosTheme(dark = false) {
                     Row(
                         Modifier.width(width.dp).padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp),
@@ -98,7 +108,8 @@ class ViewSwitchLayoutTest {
                             }
                         }
                         Spacer(Modifier.weight(1f))
-                        Box(Modifier.size(48.dp))
+                        Box(Modifier.size(48.dp).testTag(filters))
+                        Box(Modifier.size(48.dp).testTag(settings))
                     }
                 }
             }
@@ -150,12 +161,8 @@ class ViewSwitchLayoutTest {
     private fun SemanticsNode.layout(): TextLayoutResult? = config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
         ?.let { get -> mutableListOf<TextLayoutResult>().also { get(it) }.firstOrNull() }
 
-    /** The count as the switch has always written it. */
-    private fun shown(count: Int) = when {
-        count <= 0 -> null
-        count > 99 -> "99+"
-        else -> count.toString()
-    }
+    /** The count the switch shows: the exact number, or none. */
+    private fun shown(count: Int) = if (count <= 0) null else count.toString()
 
     /** Under a node that clears its subtree's semantics: nothing a person or accessibility service reads. */
     private fun SemanticsNode.cleared(): Boolean = generateSequence(parent) { it.parent }.any { it.config.isClearingSemantics }
@@ -201,8 +208,30 @@ class ViewSwitchLayoutTest {
             val r = n.boundsInRoot
             assertTrue("$where: the count ${r.show()} is not inside the Inbox half ${g.inbox.show()}",
                 r.left >= g.inbox.left - 0.5f && r.right <= g.inbox.right + 0.5f && r.top >= g.inbox.top - 0.5f && r.bottom <= g.inbox.bottom + 0.5f)
+            // Clear of the glyph: the half's 10 dp padding, the 22 dp glyph, the 3 dp gap and the pill's 6 dp
+            // come before the text; the pill's 6 dp and the padding after it.
+            assertTrue("$where: the count ${r.show()} runs into the glyph or the edge of ${g.inbox.show()}",
+                r.left >= g.inbox.left + px(10f + 22f + 3f + 6f) - 0.5f && r.right <= g.inbox.right - px(6f + 10f) + 0.5f)
+            // And as drawn: none of the count's ink from the half's start to its pill (the glyph and the gap).
+            val beforePill = Rect(g.inbox.left, g.inbox.top, r.left - px(6f), g.inbox.bottom)
+            assertEquals("$where: count-coloured pixels over the glyph ${beforePill.show()}", 0, accentPixels(beforePill))
             val l = checkNotNull(n.layout()) { "$where: the count has no text layout" }
+            assertEquals("$where: the text laid out", expected, l.layoutInput.text.text)
             assertEquals("$where: the count is not on one line", 1, l.lineCount)
+            // Its size as drawn, against the room the switch keeps ("99+" at `small`, at the person's text size):
+            // a count that fits it is drawn at `small`, one wider in smaller text, within the room.
+            val m = checkNotNull(measurer)
+            fun lineOf(text: String) = m.measure(text, Type.small, maxLines = 1, softWrap = false).let { it.getLineRight(0) - it.getLineLeft(0) }
+            val room = lineOf("99+")
+            val fullLine = lineOf(expected!!)
+            val drawnLine = l.getLineRight(0) - l.getLineLeft(0)
+            when {
+                fullLine <= room - 0.5f -> assertEquals("$where: the count's line at `small`", fullLine, drawnLine, 0.5f)
+                fullLine > room + 1f -> assertTrue("$where: the count's line $drawnLine px is not smaller than at `small` ($fullLine px)", drawnLine < fullLine - 0.5f)
+                else -> assertTrue("$where: the count's line $drawnLine px is wider than at `small` ($fullLine px)", drawnLine <= fullLine + 0.5f)
+            }
+            assertTrue("$where: the count's line $drawnLine px is wider than the room ($room px)", drawnLine <= room + 1f)
+            if (expected.length <= 2) assertEquals("$where: a one- or two-digit count at `small`", fullLine, drawnLine, 0.5f)
             // Its one line's own ink width, not the paragraph's (laid out at the constraint's width on one line).
             val line = l.getLineRight(0) - l.getLineLeft(0)
             assertFalse(
@@ -228,10 +257,18 @@ class ViewSwitchLayoutTest {
         }
         val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
         assertTrue("$where: the switch ${g.switch.show()} runs past the window ${root.show()}", g.switch.right <= root.right + 0.5f)
+        // The top line's buttons keep their 48 dp and their place after the switch.
+        val f = compose.onNodeWithTag(filters).fetchSemanticsNode().boundsInRoot
+        val s = compose.onNodeWithTag(settings).fetchSemanticsNode().boundsInRoot
+        assertTrue("$where: the switch ${g.switch.show()} runs into the filters ${f.show()}", g.switch.right <= f.left + 0.5f)
+        for ((name, r) in listOf("filters" to f, "Settings" to s)) {
+            assertTrue("$where: the $name button ${r.show()} is not 48 dp", kotlin.math.abs(r.width - px(48f)) < 0.5f)
+            assertTrue("$where: the $name button ${r.show()} runs past the window ${root.show()}", r.right <= root.right + 0.5f)
+        }
     }
 
-    /** Counts in the order a person sees them: none, the first, more, many digits, past 99, cleared. */
-    private val counts = listOf(0, 1, 7, 12, 99, 100, 1234, 3, 0)
+    /** Counts in the order a person sees them: none, the first, more, many digits, past 99 and 9999, cleared. */
+    private val counts = listOf(0, 1, 7, 12, 99, 100, 1234, 9999, 123456, Int.MAX_VALUE, 3, 0)
 
     /** A roomy phone at 100% and 130% text; a narrow one (320 dp) at 100%, 130% and 200%. */
     private val windows = listOf(420 to 1f, 420 to 1.3f, 320 to 1f, 320 to 1.3f, 320 to 2f)
@@ -243,6 +280,11 @@ class ViewSwitchLayoutTest {
             val first = geometry()
             val at = "${w} dp at ${(f * 100).toInt()}%"
             assertState("$at, Inbox, no count", first)
+            // Compact: the Inbox half is the room of a "99+" badge (padding, glyph, gap, pill, text) and no more.
+            val room = checkNotNull(measurer).measure("99+", Type.small, maxLines = 1, softWrap = false).let { it.getLineRight(0) - it.getLineLeft(0) }
+            val compact = px(10f + 22f + 3f + 6f + 6f + 10f) + room
+            assertTrue("$at: the Inbox half ${first.inbox.show()} is not the room of \"99+\" (${"%.1f".format(compact)} px)",
+                kotlin.math.abs(first.inbox.width - compact) <= 2f)
             for (count in counts) {
                 for (v in listOf(View.Conversations, View.Agents, View.Conversations)) {
                     set(v, count)
@@ -259,7 +301,7 @@ class ViewSwitchLayoutTest {
     @Test fun selecting_either_view_does_not_move_the_switch_whatever_the_count() {
         show()
         for ((w, f) in windows) {
-            for (count in listOf(0, 1, 12, 100)) {
+            for (count in listOf(0, 1, 12, 100, 1234)) {
                 set(View.Conversations, count, w, f)
                 val inbox = geometry()
                 set(View.Agents)
@@ -297,7 +339,7 @@ class ViewSwitchLayoutTest {
             assertState("$at, after a tap on the Inbox", geometry())
 
             // A tap on the count itself, the Agents view showing: it is the Inbox half's.
-            set(View.Agents, 100)
+            set(View.Agents, 1234)
             val badge = countNodes().single().boundsInRoot.center
             compose.onRoot().performTouchInput { click(badge) }
             compose.waitForIdle()
