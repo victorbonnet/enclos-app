@@ -46,6 +46,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
@@ -53,6 +54,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -181,10 +183,11 @@ fun HomeShell(
 /**
  * The switch between the two views: a pill with the conversations' bubble
  * and the agents' glyph, the one shown on `surface` in `text`, the other
- * in `text-muted`.
+ * in `text-muted`. Its size never changes: neither the selection nor the
+ * Inbox's count (none, a few digits, "99+") moves either half.
  */
 @Composable
-private fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
+internal fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
     val p = palette
     Row(
         Modifier.clip(Shapes.pill).border(1.dp, p.line, Shapes.pill).padding(4.dp),
@@ -192,21 +195,40 @@ private fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
     ) {
         listOf(View.Conversations to Glyphs.inbox, View.Agents to Glyphs.agents).forEach { (option, icon) ->
             val on = option == view
+            val tint = if (on) p.text else p.textMuted
             Box(
                 Modifier.widthIn(min = 52.dp).heightIn(min = 48.dp).clip(Shapes.pill)
                     .background(if (on) p.surface else Color.Transparent)
                     .selectable(selected = on, role = Role.Tab) { onView(option) }
                     .semantics { contentDescription = if (option == View.Conversations) "Conversations" + if (waiting > 0) ", $waiting needs you" else "" else "Agents" },
                 contentAlignment = Alignment.Center,
-            ) { Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Glyph(icon, if (on) p.text else p.textMuted, size = 22.dp)
-                if (option == View.Conversations && waiting > 0) Text(
-                    if (waiting > 99) "99+" else waiting.toString(), style = Type.small, color = p.accent,
-                    // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too.
-                    modifier = if (on) Modifier else Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp),
-                )
-            } }
+            ) {
+                if (option == View.Conversations) {
+                    // The room of the widest count, laid out whether a count shows or not and
+                    // never drawn or read: the half keeps one size as the count comes, changes and goes.
+                    ViewSwitchContent(icon, tint, "99+", Modifier.alpha(0f).clearAndSetSemantics {})
+                    ViewSwitchContent(icon, tint, if (waiting <= 0) null else if (waiting > 99) "99+" else waiting.toString())
+                } else {
+                    ViewSwitchContent(icon, tint, null)
+                }
+            }
         }
+    }
+}
+
+/** A half of [ViewSwitch]: its glyph, and the Inbox's [count] when there is one. */
+@Composable
+private fun ViewSwitchContent(icon: ImageVector, tint: Color, count: String?, modifier: Modifier = Modifier) {
+    val p = palette
+    Row(modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Glyph(icon, tint, size = 22.dp)
+        if (count != null) Text(
+            count, style = Type.small, color = p.accent, maxLines = 1,
+            // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too. On the
+            // selected half the pill meets the half's own `surface`, so it shows the same, and selecting
+            // either half leaves the count, and the switch, at one size.
+            modifier = Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp),
+        )
     }
 }
 
