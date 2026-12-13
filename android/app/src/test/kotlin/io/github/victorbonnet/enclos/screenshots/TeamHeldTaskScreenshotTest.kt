@@ -228,6 +228,21 @@ class TeamHeldTaskScreenshotTest {
         }
     }
 
+    @Test fun person_owned_held_card_replaces_nonmatching_introduction_text() {
+        val model = fixture()
+        try {
+            val oldText = "The review is waiting for a new time."
+            model.lines[card.conversation] = listOf(intro.copy(text = oldText))
+            model.index(row.copy(waitsOnTeam = false))
+            compose.setContent { EnclosTheme(dark = false) { ConversationScreen(model, card.conversation) {} } }
+
+            compose.onNodeWithText(card.reason).assertExists()
+            compose.onNodeWithText(oldText).assertDoesNotExist()
+        } finally {
+            model.endFixture()
+        }
+    }
+
     private fun draw(look: Look, compare: Boolean = false) {
         assumeTrue(screenshotFolder() != null)
         val model = fixture()

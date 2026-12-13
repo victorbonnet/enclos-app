@@ -2071,8 +2071,10 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
                             } } ?: held?.let { card -> {
-                                // Bubble content replaces the body. Keep any words beyond the generated introduction.
-                                if (line.text.isNotBlank() && !card.matchesIntroductionText(line.text)) {
+                                // Keep mixed text above a held card with freshly verified team ownership.
+                                if (card.ask == null && model.needsYou.currentTeamHold(card) != null &&
+                                    line.text.isNotBlank() && !card.matchesIntroductionText(line.text)
+                                ) {
                                     SelectionContainer { MarkdownText(line.text, p.text) }
                                     Gap(8.dp)
                                 }
