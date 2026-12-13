@@ -31,6 +31,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import io.github.victorbonnet.enclos.ui.SandboxMark
@@ -46,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
@@ -53,11 +56,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.victorbonnet.enclos.ui.AgentInitial
@@ -181,10 +188,12 @@ fun HomeShell(
 /**
  * The switch between the two views: a pill with the conversations' bubble
  * and the agents' glyph, the one shown on `surface` in `text`, the other
- * in `text-muted`.
+ * in `text-muted`. The Inbox's half shows how many things need the person,
+ * the exact number. Its size never changes: neither the selection nor that
+ * count (none, one digit or many) moves either half.
  */
 @Composable
-private fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
+internal fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
     val p = palette
     Row(
         Modifier.clip(Shapes.pill).border(1.dp, p.line, Shapes.pill).padding(4.dp),
@@ -192,21 +201,70 @@ private fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
     ) {
         listOf(View.Conversations to Glyphs.inbox, View.Agents to Glyphs.agents).forEach { (option, icon) ->
             val on = option == view
+            val tint = if (on) p.text else p.textMuted
             Box(
                 Modifier.widthIn(min = 52.dp).heightIn(min = 48.dp).clip(Shapes.pill)
                     .background(if (on) p.surface else Color.Transparent)
                     .selectable(selected = on, role = Role.Tab) { onView(option) }
                     .semantics { contentDescription = if (option == View.Conversations) "Conversations" + if (waiting > 0) ", $waiting needs you" else "" else "Agents" },
                 contentAlignment = Alignment.Center,
-            ) { Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Glyph(icon, if (on) p.text else p.textMuted, size = 22.dp)
-                if (option == View.Conversations && waiting > 0) Text(
-                    if (waiting > 99) "99+" else waiting.toString(), style = Type.small, color = p.accent,
-                    // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too.
-                    modifier = if (on) Modifier else Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp),
-                )
-            } }
+            ) {
+                if (option == View.Conversations) {
+                    // The room of the badge's widest count ("99+", as the switch drew it before), laid out
+                    // whether a count shows or not and never drawn or read: the half keeps one size as the
+                    // count comes, changes and goes. The count shown is the exact number within that room,
+                    // a longer one in smaller text, never cut.
+                    ViewSwitchContent(icon, tint, COUNT_ROOM, Modifier.alpha(0f).clearAndSetSemantics {})
+                    ViewSwitchContent(icon, tint, if (waiting <= 0) null else waiting.toString(), Modifier.matchParentSize())
+                } else {
+                    ViewSwitchContent(icon, tint, null)
+                }
+            }
         }
+    }
+}
+
+/** The room [ViewSwitch] keeps for its count: the badge's own widest, "99+", so the switch stays compact. */
+private const val COUNT_ROOM = "99+"
+
+/**
+ * The count's text size: `small` whenever it fits its room, else the largest that does, half a point at a
+ * time, down to 4 sp. Tried from the top, so a count that fits is never drawn smaller (a step grid between
+ * two sizes can miss its top at some text scales).
+ */
+private data object CountSize : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        var size = Type.small.fontSize
+        while (size.value > 4f) {
+            val l = performLayout(constraints, text, size)
+            if (!l.didOverflowWidth && !l.didOverflowHeight) break
+            size = (size.value - 0.5f).sp
+        }
+        return size
+    }
+}
+
+/**
+ * A half of [ViewSwitch]: its glyph, and the Inbox's [count] when there is one, at `small` while it fits
+ * the half's room ([COUNT_ROOM]) and smaller when not (a count wider than "99+"), so the whole number always shows.
+ */
+@Composable
+private fun ViewSwitchContent(icon: ImageVector, tint: Color, count: String?, modifier: Modifier = Modifier) {
+    val p = palette
+    Row(
+        modifier.padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+    ) {
+        Glyph(icon, tint, size = 22.dp)
+        if (count != null) Text(
+            count, style = Type.small, color = p.accent, maxLines = 1, softWrap = false,
+            autoSize = CountSize,
+            // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too. On the
+            // selected half the pill meets the half's own `surface`, so it shows the same, and selecting
+            // either half leaves the count, and the switch, at one size.
+            modifier = Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp),
+        )
     }
 }
 
