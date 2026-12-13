@@ -362,6 +362,9 @@ class HeldTaskAnswerTest {
         val cards = mapOf(card.key to card)
         val row = OpenItem("mac", card.task, "held_task", card.agent, card.conversation, "Allow?", 1, false, version = "held:2")
         assertTrue(withoutAnswered(listOf(row), cards).isEmpty())
+        for (excluded in listOf(row.copy(version = "held:3", expired = true), row.copy(version = "held:3", waitsOnTeam = true))) {
+            assertTrue(withoutAnswered(listOf(excluded), cards).isEmpty())
+        }
         for (kept in listOf(row.copy(version = "held:3"), row.copy(version = "v"), row.copy(host = "pi"), row.copy(kind = "question"))) {
             assertEquals(kept.toString(), listOf(kept), withoutAnswered(listOf(kept), cards))
         }
