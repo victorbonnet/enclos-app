@@ -1977,7 +1977,17 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             model.heldTasks.unlinked(conversation, introductions.keys).asReversed().forEach { card ->
                 item(key = "held-${card.agent}/${card.task}") {
                     Arriving {
-                        Bubble(text = "", time = Times.clock(card.since), outgoing = false, content = { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) })
+                        val teamOwned = card.ask == null && model.needsYou.currentTeamHold(card) != null &&
+                            card.key !in model.heldTasks.gone && card.key !in model.heldTasks.unreadable &&
+                            card.key !in model.heldTasks.pending && card.key !in model.heldTasks.uncertain && card.key !in model.heldTasks.notes
+                        if (teamOwned) {
+                            val waitingOn = card.assignee ?: agent
+                            TeamHeldTaskLine(card, waitingOn, now) {
+                                model.taskDetails.showHeld(card, cardInSheet = true)
+                            }
+                        } else {
+                            Bubble(text = "", time = Times.clock(card.since), outgoing = false, content = { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) })
+                        }
                     }
                 }
             }
@@ -2071,9 +2081,18 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
                             } } ?: held?.let { card -> {
-                                // Keep mixed text above a held card with freshly verified team ownership.
-                                if (card.ask == null && model.needsYou.currentTeamHold(card) != null &&
-                                    line.text.isNotBlank() && !card.matchesIntroductionText(line.text)
+                                // Preserve mixed message content unless fresh indexed ownership explicitly
+                                // says this is a person-owned hold; unknown/stale ownership fails visible.
+                                val ownership = model.needsYou.items[heldItemKey(card)]
+                                val freshOwnership = ownership?.takeIf { row ->
+                                    model.needsYou.freshHosts[card.host] == true && row.host == card.host &&
+                                        row.kind == "held_task" && row.agent == card.agent && row.id == card.task &&
+                                        row.conversation == card.conversation && !row.expired &&
+                                        row.version == "held:${card.revision}" && row.since == card.since &&
+                                        !row.ownershipUnknown && (row.availability == null || row.availability == "current")
+                                }
+                                if (card.ask == null && line.text.isNotBlank() && !card.matchesIntroductionText(line.text) &&
+                                    (model.needsYou.currentTeamHold(card) != null || freshOwnership == null)
                                 ) {
                                     SelectionContainer { MarkdownText(line.text, p.text) }
                                     Gap(8.dp)

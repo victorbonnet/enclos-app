@@ -228,6 +228,50 @@ class TeamHeldTaskScreenshotTest {
         }
     }
 
+    @Test fun unknown_ownership_keeps_nonmatching_introduction_text_visible() {
+        val model = fixture()
+        try {
+            val mixedText = "The review is waiting for a new time."
+            model.lines[card.conversation] = listOf(intro.copy(text = mixedText))
+            // No fresh indexed ownership: fail visible rather than replacing message content with the card.
+            compose.setContent { EnclosTheme(dark = false) { ConversationScreen(model, card.conversation) {} } }
+
+            compose.onNodeWithText(mixedText).assertExists()
+            compose.onNodeWithText(card.reason).assertExists()
+            compose.runOnIdle {
+                model.index(row)
+                model.needsYou.ended(card.host)
+            }
+            compose.waitForIdle()
+            compose.onNodeWithText(mixedText).assertExists()
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    @Test fun fresh_team_owned_unlinked_hold_uses_compact_line_and_opens_sheet() {
+        val model = fixture()
+        try {
+            model.lines[card.conversation] = listOf(Line(4, "agent", "Earlier", "reply", now - 60))
+            model.index(row)
+            compose.setContent {
+                EnclosTheme(dark = false) {
+                    ConversationScreen(model, card.conversation) {}
+                    TaskSheet(model) {}
+                }
+            }
+
+            compose.onNodeWithText(card.title).assertExists()
+            compose.onNodeWithText("Held · 2 hours ago · Waiting on Reviewer").assertExists()
+            compose.onNodeWithText(HELD_TASK_FRAME).assertDoesNotExist()
+            compose.onNodeWithText("Resume task").assertDoesNotExist()
+            compose.onNodeWithText("Open task").assertHasClickAction().performClick()
+            compose.runOnIdle { assertEquals(card, model.taskDetails.held) }
+        } finally {
+            model.endFixture()
+        }
+    }
+
     @Test fun person_owned_held_card_replaces_nonmatching_introduction_text() {
         val model = fixture()
         try {
