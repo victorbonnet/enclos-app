@@ -2,9 +2,12 @@ package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
@@ -54,9 +57,12 @@ class AnsweredJumpScreenshotTest {
             answer = if (answered) "Cap at five minutes" else null,
         )
         check(m.heldTasks.merge(c))
-        if (state == "existing-linked") {
-            m.lines[id] = m.lines[id].orEmpty() + Line(3, "agent", "This is the task I asked you to fix.", "reply", System.currentTimeMillis() / 1000 - 1800, heldTask = c.task)
-        }
+        val now = System.currentTimeMillis() / 1000
+        val shown = listOf(
+            Line(1, "person", "Can you fix the reconnect backoff?", "reply", now - 7200),
+            Line(2, "agent", "I have capped it at five minutes and added a test.", "reply", now - 3600),
+        ) + if (state == "existing-linked") listOf(Line(3, "agent", "This is the task I asked you to fix.", "reply", now - 1800, heldTask = c.task)) else emptyList()
+        m.lines[id] = shown
         if (state == "removed") {
             m.heldTasks.cards.remove(c.key)
             m.heldTasks.gone[c.key] = System.currentTimeMillis() / 1000
@@ -86,10 +92,11 @@ class AnsweredJumpScreenshotTest {
                         } else if (state == "removed") {
                             SystemLine("This task is no longer available.")
                         } else {
-                            SystemLine(if (state == "offline-cached") "Offline · last known. Only messages already on this phone are shown." else "The original message is not available here.")
+                            val notice = if (state == "offline-cached") "Offline · last known. Only messages already on this phone are shown." else "The original message is not available here."
+                            Bubble(notice, "", outgoing = false)
                             Text("This task is shown below the conversation.", color = p.textMuted, style = Type.small)
                             if (state == "offline-cached") Text("Conversation history may be incomplete.", color = p.textMuted, style = Type.small)
-                            if (state != "removed") Bubble("", "12:00", outgoing = false, content = { HeldTaskCard(m.heldTasks, m.heldTasks.cards.values.single()) })
+                            Bubble("", "12:00", outgoing = false, content = { HeldTaskCard(m.heldTasks, m.heldTasks.cards.values.single()) })
                         }
                     }
                     Hairline()
@@ -106,20 +113,23 @@ class AnsweredJumpScreenshotTest {
             card(m, state)
             val file = compose.drawn("inbox-$state", look) {
                 val p = palette
+                val selected = id
                 Column(Modifier.fillMaxSize().background(p.bg)) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("Conversations", color = p.text, style = Type.heading)
                         Spacer(Modifier.weight(1f))
-                        Text("Settings", color = p.textMuted, style = Type.small)
+                        Text("Unread  Archived  Settings", color = p.textMuted, style = Type.small)
                     }
-                    Text("All   Unread   Archived", color = p.textMuted, style = Type.small, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    Text("Search conversations     Compose", color = p.textMuted, style = Type.small, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp))
                     Hairline()
-                    LazyColumn(Modifier.weight(1f)) {
+                    LazyColumn(Modifier.weight(1f), state = rememberLazyListState()) {
+                        item { FoldHeading("Groups", true, 0, false) {} }
+                        item { Text("Release review · Engineer, Reviewer", color = p.textMuted, style = Type.small, modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) }
                         item { FoldHeading("Agents", true, 0, false) {} }
                         item { Text("Engineer · studio/lab/engineer", color = p.textMuted, style = Type.small, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
-                        item { SettingRow { Text("Engineer", style = Type.name, color = p.text) } }
+                        item { SettingRow { Text("Fix the reconnect backoff", style = Type.name, color = p.text) } }
                         item {
-                            SettingRow {
+                            SettingRow(Modifier.background(p.surface).clickable { selected.hashCode() }) {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("Fix the reconnect backoff", style = Type.name, color = p.text)
                                     Text("Engineer · studio · 2 hours ago", style = Type.small, color = p.textMuted)
