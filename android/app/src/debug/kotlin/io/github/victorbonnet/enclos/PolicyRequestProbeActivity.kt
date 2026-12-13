@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,6 +27,8 @@ import java.util.concurrent.CopyOnWriteArrayList
  * connected, with an error; `unavailable`: pending, cannot be approved; `applying`; `failed`, with an error;
  * `approved`), `height` (dp; the layout's height, at the bottom of the window, as a shorter window would give
  * it; 0, the default: the whole window).
+ * The optional boolean `shortPrivateConversation` selects the short private-address fixture with the
+ * production consent/supplemental split. Its value models whether the conversation is available locally.
  */
 class PolicyRequestProbeActivity : ComponentActivity() {
     /** The label of each control tapped, in order. */
@@ -40,8 +43,24 @@ class PolicyRequestProbeActivity : ComponentActivity() {
         val font = intent.getFloatExtra("font", 1f)
         val state = intent.getStringExtra("state") ?: "pending"
         val height = intent.getIntExtra("height", 0)
-        val request = probeRequest(long, state)
+        val shortPrivate = intent.hasExtra("shortPrivateConversation")
+        val request = if (shortPrivate) probeRequest(long = false, state = "pending").copy(
+            target = "10.0.0.1",
+            scope = "10.0.0.1",
+            action = "Connect to 10.0.0.1",
+            change = "Allow network access to 10.0.0.1",
+            reason = "Need this connection.",
+            privateAddress = true,
+            conversation = "fixture-conversation",
+        ) else probeRequest(long, state)
         val worker = Agent(request.host, "lab/worker", "hermes", emptyList(), displayName = "Worker")
+        val agentLabel: (String) -> String = { if (it == worker.address) "Worker" else it.substringAfterLast('/') }
+        val ask: (String) -> Unit = { tapped += "Ask Worker why" }
+        val hasConversation = if (shortPrivate) intent.getBooleanExtra("shortPrivateConversation", false) else long
+        val openConversation: (() -> Unit)? = if (hasConversation) ({ tapped += "Open conversation" }) else null
+        val supplemental: (@Composable ColumnScope.() -> Unit)? = if (shortPrivate) {
+            { PolicyRequestLinks(request, agentLabel, worker, askedWrote = true, ask, openConversation) }
+        } else null
         val error = if (state == "offline" || state == "failed") "Nothing was sent. The screen lock was cancelled." else null
         setContent {
             EnclosTheme(dark = dark) {
@@ -52,10 +71,9 @@ class PolicyRequestProbeActivity : ComponentActivity() {
                         PolicyRequestLayout(back = { tapped += "Back" }, answers = decisionControlsDrawn(request, null), decisions = {
                             PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
                                 decide = { approve -> tapped += if (approve) "Approve" else "Deny" }, close = { tapped += "Close request" })
-                        }) {
-                            PolicyRequestDetails(request, agentLabel = { if (it == worker.address) "Worker" else it.substringAfterLast('/') },
-                                asked = worker, askedWrote = true, ask = { tapped += "Ask Worker why" },
-                                openConversation = if (long) ({ tapped += "Open conversation" }) else null)
+                        }, supplemental = supplemental) {
+                            if (shortPrivate) PolicyConsentDetails(request, agentLabel)
+                            else PolicyRequestDetails(request, agentLabel, worker, askedWrote = true, ask, openConversation)
                         }
                     }
                 }

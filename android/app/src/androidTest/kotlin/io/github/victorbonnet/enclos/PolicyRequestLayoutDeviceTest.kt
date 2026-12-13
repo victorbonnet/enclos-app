@@ -121,6 +121,7 @@ class PolicyRequestLayoutDeviceTest {
         val answers: Boolean? = null,
         /** For an outcome: whether the page must be one scroll (true), pin it (false), or either (null). */
         val scrolls: Boolean? = null,
+        val shortPrivateConversation: Boolean? = null,
     )
 
     private class Screen(val case: Case, val activity: PolicyRequestProbeActivity, val root: View, val statusBottom: Float, val navTop: Float, val density: Float) {
@@ -190,7 +191,8 @@ class PolicyRequestLayoutDeviceTest {
     private fun open(case: Case): Screen {
         val activity = runner.startActivitySync(Intent().setClassName(runner.targetContext, "io.github.victorbonnet.enclos.PolicyRequestProbeActivity")
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("dark", case.dark).putExtra("font", case.font).putExtra("long", case.long)
-            .putExtra("state", case.state).putExtra("height", case.heightDp)) as PolicyRequestProbeActivity
+            .putExtra("state", case.state).putExtra("height", case.heightDp)
+            .apply { case.shortPrivateConversation?.let { putExtra("shortPrivateConversation", it) } }) as PolicyRequestProbeActivity
         settle()
         var screen: Screen? = null
         runner.runOnMainSync {
@@ -470,6 +472,159 @@ class PolicyRequestLayoutDeviceTest {
 
     private fun pending(long: Boolean) = mapOf((if (long) "Approve & restart" else "Approve") to true, "Deny" to true, "Close request" to true)
     private fun offline(long: Boolean) = mapOf((if (long) "Approve & restart" else "Approve") to false, "Deny" to false, "Close request" to false)
+
+    private fun textLayout(node: SemanticsNode): TextLayoutResult? =
+        node.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
+            ?.let { get -> mutableListOf<TextLayoutResult>().also { get(it) }.firstOrNull() }
+
+    private fun recordPhoneMetrics(screen: Screen) {
+        val metadata = read(screen) { all ->
+            val activity = screen.activity
+            val decor = activity.window.decorView
+            val insets = WindowInsetsCompat.toWindowInsetsCompat(checkNotNull(decor.rootWindowInsets), decor)
+            val textTag = if (all.hasTag(PolicyRequestTags.NOTICE)) PolicyRequestTags.NOTICE else PolicyRequestTags.TITLE
+            val layoutDensity = checkNotNull(textLayout(all.tagged(textTag))).layoutInput.density
+            buildString {
+                appendLine("sdk=${Build.VERSION.SDK_INT} frost=$CanFrost")
+                appendLine("viewportPx=${screen.root.width}x${screen.root.height} windowPx=${decor.width}x${decor.height}")
+                appendLine("viewportDp=${screen.root.width / layoutDensity.density}x${screen.root.height / layoutDensity.density}")
+                appendLine("density=${layoutDensity.density} fontScale=${layoutDensity.fontScale} systemFontScale=${activity.resources.configuration.fontScale}")
+                appendLine("statusBarsPx=${insets.getInsets(WindowInsetsCompat.Type.statusBars())}")
+                appendLine("navigationBarsPx=${insets.getInsets(WindowInsetsCompat.Type.navigationBars())}")
+                appendLine("displayCutoutPx=${insets.getInsets(WindowInsetsCompat.Type.displayCutout())}")
+                appendLine("statusBottomPx=${screen.statusBottom} navTopPx=${screen.navTop} fixtureHeightDp=${screen.case.heightDp}")
+            }.also {
+                assertEquals(screen.density, layoutDensity.density, 0.001f)
+                assertEquals(screen.case.font, layoutDensity.fontScale, 0.001f)
+            }
+        }
+        Log.i("PolicyRequestLayout", "${screen.name}:\n$metadata")
+        val dir = File(runner.targetContext.getExternalFilesDir(null), "policy-layout").apply { mkdirs() }
+        File(dir, "${screen.name}-metrics.txt").writeText(metadata)
+    }
+
+    private fun assertPhoneNodeWhole(screen: Screen, node: SemanticsNode, top: Float, bottom: Float) {
+        val bounds = node.whole()
+        val clipped = node.boundsInRoot
+        val label = "${screen.name}: '${own(node)}' ${bounds.show()}"
+        assertTrue("$label outside $top..$bottom", bounds.top >= top - 1f && bounds.bottom <= bottom + 1f)
+        assertEquals("$label clips vertically", bounds.height, clipped.height, 0.5f)
+        assertEquals("$label clips horizontally", bounds.width, clipped.width, 0.5f)
+        textLayout(node)?.let { layout ->
+            assertTrue("$label has text overflow", !layout.hasVisualOverflow)
+            assertTrue("$label has ellipsized text", (0 until layout.lineCount).none(layout::isLineEllipsized))
+        }
+    }
+
+    private fun assertShortPrivateAtTop(screen: Screen, glassEnd: Float) = read(screen) { all ->
+        assertTrue("${screen.name}: taller-window notice at phone size", !all.hasTag(PolicyRequestTags.NOTICE))
+        val details = all.tagged(PolicyRequestTags.DETAILS)
+        val supplemental = nodes(all.tagged(PolicyRequestTags.SUPPLEMENTAL)).map { it.id }.toSet()
+        val consent = nodes(details).drop(1).filter { it.id !in supplemental && own(it).isNotBlank() }
+        val required = listOf(
+            "test-host/lab", "Requested by Worker", "Attempted action", "Connect to 10.0.0.1",
+            "10.0.0.1", "What approval changes", "Allow network access to 10.0.0.1",
+            "Includes private network addresses for this destination.",
+            "Approval is saved for the whole sandbox. Every agent learns its active policy for later work. The attempted action is not replayed automatically.",
+            "Need this connection.",
+        )
+        val title = all.tagged(PolicyRequestTags.TITLE)
+        assertEquals("${screen.name}: details scroll offset", 0f, details.config[SemanticsProperties.VerticalScrollAxisRange].value(), 0.5f)
+        assertTrue("${screen.name}: incorrect consent title", consent.any { it.id == title.id } && own(title) == "Connect to 10.0.0.1")
+        assertEquals(required, consent.filter { it.tag() != PolicyRequestTags.TITLE }.map(::own))
+        for (line in listOf("Connect to 10.0.0.1", "Need this connection.")) {
+            val body = consent.single { it.tag() != PolicyRequestTags.TITLE && own(it) == line }
+            assertEquals("${screen.name}: '$line' line count", 1, checkNotNull(textLayout(body)).lineCount)
+        }
+
+        val decisions = all.tagged(PolicyRequestTags.DECISIONS)
+        Log.i("PolicyRequestLayout", "${screen.name}: clearTop=${glassEnd}px " +
+            "consent=${title.whole().top}..${consent.maxOf { it.whole().bottom }}px decisions=${decisions.whole().show()}")
+        assertPhoneNodeWhole(screen, decisions, glassEnd, screen.navTop)
+        consent.forEach { assertPhoneNodeWhole(screen, it, glassEnd, decisions.whole().top) }
+        val controls = nodes(decisions).filter { it.config.contains(SemanticsActions.OnClick) }
+        assertEquals(screen.case.controls.keys.sorted(), controls.map { texts(it).trim() }.sorted())
+        controls.forEach {
+            assertTrue("${screen.name}: ${texts(it)} disabled", !it.config.contains(SemanticsProperties.Disabled))
+            assertPhoneNodeWhole(screen, it, decisions.whole().top, screen.navTop)
+        }
+    }
+
+    private fun scrollPhoneDetails(screen: Screen, delta: Float) {
+        read(screen) { all ->
+            val config = all.tagged(PolicyRequestTags.DETAILS).config
+            if (config[SemanticsProperties.VerticalScrollAxisRange].maxValue() > 0f) {
+                assertTrue("${screen.name}: details scroll rejected", config[SemanticsActions.ScrollBy].action!!(0f, delta))
+            }
+        }
+        settle()
+    }
+
+    /** Real bars and text layout around the production split composables, with synthetic probe data. */
+    @Test fun short_private_request_fits_and_scrolls_at_phone_size() {
+        val scrollToEnd = 1_000_000f
+        var consentWasObscured = false
+        for (font in listOf(1f, 1.3f)) {
+            for (stored in listOf(false, true)) {
+                val screen = open(Case("short-private-font${(font * 100).toInt()}-stored-$stored",
+                    font = font, controls = pending(false), shortPrivateConversation = stored))
+                try {
+                    shot(screen, "rest")
+                    recordPhoneMetrics(screen)
+                    // Allow a pixel of rounding when converting the configured dp viewport to physical pixels.
+                    assertEquals("${screen.name}: Compose viewport width px", 412f * screen.density, screen.root.width.toFloat(), 1f)
+                    assertEquals("${screen.name}: Compose viewport height px", 915f * screen.density, screen.root.height.toFloat(), 1f)
+                    val topBar = read(screen) { it.tagged(PolicyRequestTags.TOP_BAR).whole() }
+                    assertTrue("${screen.name}: top bar overlaps status bar", topBar.top >= screen.statusBottom - 1f)
+                    val glassEnd = topBar.bottom + if (CanFrost) 0f else Glass.fade.value * screen.density
+                    assertShortPrivateAtTop(screen, glassEnd)
+
+                    scrollPhoneDetails(screen, scrollToEnd)
+                    shot(screen, "scrolled")
+                    val obscured = read(screen) { all ->
+                        val details = all.tagged(PolicyRequestTags.DETAILS)
+                        val range = details.config[SemanticsProperties.VerticalScrollAxisRange]
+                        assertEquals("${screen.name}: reached end of details", range.maxValue(), range.value(), 0.5f)
+                        val links = nodes(nodes(details).tagged(PolicyRequestTags.SUPPLEMENTAL))
+                            .filter { it.config.contains(SemanticsActions.OnClick) }
+                        val expected = listOf("Ask Worker why →") + if (stored) listOf("Open conversation →") else emptyList()
+                        assertEquals(expected, links.map { texts(it).trim() })
+                        links.forEach { assertPhoneNodeWhole(screen, it, glassEnd, minOf(details.whole().bottom, screen.navTop)) }
+                        val titleTop = all.tagged(PolicyRequestTags.TITLE).whole().top
+                        val titleBehindGlass = titleTop < glassEnd - 1f
+                        Log.i("PolicyRequestLayout", "${screen.name}: scroll=${range.value()}px titleTop=${titleTop}px clearTop=${glassEnd}px")
+                        if (titleBehindGlass) {
+                            assertTrue("${screen.name}: decisions persist beside obscured consent", !all.hasTag(PolicyRequestTags.DECISIONS))
+                            assertTrue("${screen.name}: a decision control is still clickable", all.none {
+                                it.config.contains(SemanticsActions.OnClick) && texts(it).trim() in screen.case.controls
+                            })
+                        }
+                        titleBehindGlass
+                    }
+                    consentWasObscured = consentWasObscured || obscured
+
+                    scrollPhoneDetails(screen, -scrollToEnd)
+                    shot(screen, "restored")
+                    assertShortPrivateAtTop(screen, glassEnd)
+                    assertTrue("${screen.name}: scrolling invoked a callback", screen.activity.tapped.isEmpty())
+                } finally {
+                    runner.runOnMainSync { screen.activity.finish() }
+                    runner.waitForIdleSync()
+                }
+            }
+        }
+        assertTrue("No phone case scrolled consent behind the glass bar", consentWasObscured)
+
+        val short = open(Case("short-private-font130-stored-true-h420", font = 1.3f, heightDp = 420,
+            controls = pending(false), answers = false, shortPrivateConversation = true))
+        try {
+            recordPhoneMetrics(short)
+            check(short)
+        } finally {
+            runner.runOnMainSync { short.activity.finish() }
+            runner.waitForIdleSync()
+        }
+    }
 
     private fun name(dark: Boolean, font: Float, long: Boolean, state: String, heightDp: Int = 0) =
         "${if (dark) "dark" else "light"}-font${(font * 100).toInt()}-${if (long) "long" else "short"}-$state" + (if (heightDp > 0) "-h$heightDp" else "")

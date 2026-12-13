@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import com.github.takahirom.roborazzi.captureRoboImage
+import io.github.victorbonnet.enclos.screenshots.screenshotFolder
 import io.github.victorbonnet.enclos.ui.CanFrost
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import io.github.victorbonnet.enclos.ui.Glass
@@ -55,6 +57,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
@@ -76,8 +79,9 @@ import kotlin.math.roundToInt
  *   screen Close sends `approval.close` at once, with no added confirmation, and Approve and Deny still go through
  *   the screen-lock confirmation (here, with no unlocker, nothing is sent).
  * - A page that draws no decision control (approved, denied, closed, diagnostic, no request) is never gated.
- * - At 130% font, none of the sampled requests answers on a whole 360 × 640 or 412 × 915 phone (the approved,
- *   recorded limitation); at 100% the plain network request answers on the 412 × 915 one.
+ * - The combined probe fixtures retain the original full-details thresholds. The production screen measures its
+ *   consent details separately from supplemental links. On 412 × 915 the short request answers at both scales,
+ *   and the controls disappear if scrolling to the links obscures consent text.
  *
  * Not device proof: fonts, bars and line breaks on a phone may differ by a few dp.
  */
@@ -294,6 +298,11 @@ class PolicyRequestLayoutTest {
 
     private fun nodesIn(tag: String) = compose.onAllNodes(within(tag), useUnmergedTree = true).fetchSemanticsNodes()
 
+    private fun consentNodes() = compose.onAllNodes(
+        within(PolicyRequestTags.DETAILS) and !hasTestTag(PolicyRequestTags.SUPPLEMENTAL) and !within(PolicyRequestTags.SUPPLEMENTAL),
+        useUnmergedTree = true,
+    ).fetchSemanticsNodes()
+
     private fun SemanticsNode.layout(): TextLayoutResult? = config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
         ?.let { get -> mutableListOf<TextLayoutResult>().also { get(it) }.firstOrNull() }
 
@@ -328,7 +337,7 @@ class PolicyRequestLayoutTest {
         at(2400)
         assertTrue("a 2400 dp layout does not answer", exists(PolicyRequestTags.DECISIONS))
         val top = glassEnd()
-        val last = nodesIn(PolicyRequestTags.DETAILS).maxOf { it.whole().bottom }
+        val last = consentNodes().maxOf { it.whole().bottom }
         val decisions = compose.onNodeWithTag(PolicyRequestTags.DECISIONS).fetchSemanticsNode().whole().height
         // Whole pixels: the room is laid out in them.
         val least = px(20f) + (lines?.invoke()?.let { ceil(it) } ?: (POLICY_DETAILS_LINES * bodyLine("Approval is saved for the whole sandbox.", PolicyRequestTags.DETAILS)))
@@ -358,7 +367,7 @@ class PolicyRequestLayoutTest {
 
         var lines = 0
         for ((tag, bottom) in listOf(PolicyRequestTags.DETAILS to decisions.top, PolicyRequestTags.DECISIONS to navTop)) {
-            for (n in nodesIn(tag)) {
+            for (n in if (tag == PolicyRequestTags.DETAILS) consentNodes() else nodesIn(tag)) {
                 val r = n.whole()
                 val shown = n.boundsInRoot
                 val label = "$where: '${n.text().take(48)}' ${r.show()}"
@@ -379,7 +388,7 @@ class PolicyRequestLayoutTest {
         assertTrue("$where: the details show $lines lines of text, under $POLICY_DETAILS_LINES", lines >= POLICY_DETAILS_LINES)
         assertBackBeside(where)
         assertEquals("$where: the controls offered, and whether each is enabled", v.controls, offered())
-        val details = nodesIn(PolicyRequestTags.DETAILS).joinToString("\n") { it.text() }
+        val details = consentNodes().joinToString("\n") { it.text() }
         for (f in v.fields) assertTrue("$where: '$f' not in the details", f in details)
         val texts = nodesIn(PolicyRequestTags.DECISIONS).joinToString("\n") { it.text() }
         for (note in v.notes) assertTrue("$where: '$note' not in the decisions", note in texts)
@@ -707,7 +716,7 @@ class PolicyRequestLayoutTest {
             model.field<MutableMap<String, Set<String>>>("hostCapabilities")[host] = setOf("approval.close")
             model.approvalsFresh[host] = true
             model.approvals[request.key] = request
-            show { PolicyRequestScreen(model, request.key, back = { calls += "Back" }, openChat = {}, ask = { calls += "Ask" }) }
+            show { PolicyRequestScreen(model, request.key, back = { calls += "Back" }, openChat = { calls += "Open $it" }, ask = { calls += "Ask" }) }
             block(model, bridge)
         } finally {
             model.endFixture()
@@ -723,7 +732,7 @@ class PolicyRequestLayoutTest {
         font = 1.3f
         screen(writeRestart) { _, bridge ->
             val v = Variant("screen", writeRestart, font = 1.3f, controls = pending(writeRestart), notes = listOf(closeNote),
-                fields = required(writeRestart) + "Ask Worker why →")
+                fields = required(writeRestart))
             val need = checkBoundary(v)
             at(need.heightDp)
             for (label in listOf("Deny", "Approve & restart")) {
@@ -799,6 +808,129 @@ class PolicyRequestLayoutTest {
             assertNotice("${r.id}, 412 × 915, 130%")
         }
         assertTrue("the network request does not answer on 412 × 915 at 100%", answers(network, 1f))
+    }
+
+    /** The actual screen and AppModel, with an in-memory bridge and simulated portrait window and bars. */
+    @Test fun the_screen_measures_a_short_private_network_request_on_a_412_by_915_phone() {
+        val request = probeRequest(long = false, state = "pending").copy(
+            target = "10.0.0.1", scope = "10.0.0.1", action = "Connect to 10.0.0.1",
+            change = "Allow network access to 10.0.0.1", reason = "Need this connection.",
+            privateAddress = true, conversation = "fixture-conversation",
+        )
+        val plain = Variant("short private network request", request, width = 412, controls = pending(request),
+            notes = listOf(closeNote), fields = required(request) + "Requested by Worker")
+        val chatLink = "Open conversation →"
+        width = 412
+        screen(request) { model, bridge ->
+            val conversation = Conversation(host, request.agent, "fixture-conversation")
+            for ((scale, navigation) in listOf(1f to 48, 1.3f to 48, 1.3f to 24)) {
+                nav = navigation
+                bars()
+                var withoutChat = 0
+                for (holdsChat in listOf(false, true)) {
+                    compose.runOnIdle {
+                        font = scale
+                        model.conversations.clear()
+                        if (holdsChat) model.conversations.add(conversation)
+                    }
+                    val name = "short-font-$scale-nav-$nav-conversation-$holdsChat"
+                    val variant = plain.copy(name = name, font = scale, nav = nav)
+                    val measured = checkBoundary(variant)
+                    at(2400)
+                    val details = consentNodes()
+                    val fullDetails = (nodesIn(PolicyRequestTags.DETAILS).maxOf { it.whole().bottom } - glassEnd()) / measured.density
+                    for (line in listOf(request.action, request.reason)) {
+                        val body = details.single { it.text() == line && it.config.getOrNull(SemanticsProperties.TestTag) != PolicyRequestTags.TITLE }
+                        assertEquals("$name: '$line' wraps", 1, body.layout()?.lineCount)
+                    }
+                    assertEquals(holdsChat, chatLink in clickables())
+                    if (!holdsChat) withoutChat = measured.heightDp
+                    else assertEquals("$name: the conversation affects the consent threshold", withoutChat, measured.heightDp)
+
+                    at(915)
+                    assertEquals(412f, bounds(window).width / measured.density, 0.01f)
+                    assertEquals(915f, bounds(window).height / measured.density, 0.01f)
+                    assertAnswersWhole("$name at 915 dp", variant)
+                    val links = listOf("Ask Worker why →") + if (holdsChat) listOf(chatLink) else emptyList()
+                    val lastLink = compose.onNode(hasClickAction() and hasText(links.last()))
+                    val scrollNeeded = scale == 1.3f && (holdsChat || navigation == 48)
+                    if (scrollNeeded) {
+                        val link = lastLink.fetchSemanticsNode()
+                        assertTrue("$name: the last link should require scrolling", link.boundsInRoot.height < link.whole().height)
+                    }
+                    val topBar = bounds(PolicyRequestTags.TOP_BAR)
+                    val origin = bounds(window).top
+                    val status = (topBar.top - origin) / measured.density
+                    assertEquals("$name: status inset", 24f, status, 0.01f)
+                    println("$name: viewport=412x915dp density=${measured.density} status=${status}dp nav=${nav}dp " +
+                        "topBar=${topBar.height / measured.density}dp clearTop=${(glassEnd() - origin) / measured.density}dp " +
+                        "consent=${measured.details / measured.density}dp fullDetails=${fullDetails}dp decisions=${measured.decisions / measured.density}dp " +
+                        "threshold=${measured.heightDp}dp scrollNeeded=$scrollNeeded")
+                    screenshotFolder()?.let { folder ->
+                        val file = File(folder, "policy-request-phone/$name.png")
+                        file.parentFile!!.mkdirs()
+                        compose.onNodeWithTag(window).captureRoboImage(file.path)
+                    }
+                    if (scrollNeeded) scrollDetailsBy(1_000_000f)
+                    for (label in links) {
+                        val link = compose.onNode(hasClickAction() and hasText(label)).fetchSemanticsNode()
+                        assertEquals("$name: $label is clipped", link.whole().height, link.boundsInRoot.height, 0.5f)
+                        assertTrue("$name: $label overlaps the bar", link.whole().top >= glassEnd())
+                    }
+                    if (scale == 1.3f && holdsChat) {
+                        assertFalse("$name: decisions still shown beside obscured consent", exists(PolicyRequestTags.DECISIONS))
+                        assertTrue("$name: consent did not scroll behind the bar",
+                            compose.onNodeWithTag(PolicyRequestTags.TITLE).fetchSemanticsNode().whole().top < glassEnd())
+                        screenshotFolder()?.let { folder ->
+                            compose.onNodeWithTag(window).captureRoboImage(File(folder, "policy-request-phone/$name-scrolled.png").path)
+                        }
+                    }
+                    scrollDetailsBy(-1_000_000f)
+                    assertAnswersWhole("$name after returning to the top", variant)
+                }
+            }
+
+            nav = 48
+            bars()
+            val lengthy = request.copy(reason = List(12) {
+                "This synthetic connection requires a separate explanation for each step of the build."
+            }.joinToString("\n\n"))
+            compose.runOnIdle {
+                font = 1.3f
+                model.conversations.clear()
+                model.approvals[request.key] = lengthy
+            }
+            assertNotice("long details on the same screen")
+            assertFalse(exists(PolicyRequestTags.DETAILS))
+            at(120)
+            assertNotice("short window with long details", whole = false)
+            assertFalse(exists(PolicyRequestTags.DETAILS))
+            assertEquals(emptyList<String>(), bridge.types())
+
+            compose.runOnIdle {
+                model.approvals[request.key] = request
+                model.conversations.add(conversation)
+            }
+            at(915)
+            assertAnswersWhole("short request restored", plain)
+            scrollDetailsBy(1_000_000f)
+            for (label in listOf("Ask Worker why →", chatLink)) {
+                compose.onNode(hasClickAction() and hasText(label)).performClick()
+                compose.waitForIdle()
+            }
+            scrollDetailsBy(-1_000_000f)
+            assertAnswersWhole("short request restored after opening links", plain)
+            for (label in listOf("Approve", "Deny")) {
+                compose.onNode(hasClickAction() and hasText(label)).performClick()
+                compose.waitForIdle()
+            }
+            assertEquals(listOf("Ask", "Open fixture-conversation"), calls)
+            assertEquals("Approve and Deny require screen-lock confirmation", emptyList<String>(), bridge.types())
+            compose.onNode(hasClickAction() and hasText("Close request")).performClick()
+            compose.waitForIdle()
+            assertEquals(listOf("approval.close"), bridge.types())
+            assertEquals(request.id, bridge.ofType("approval.close").single().getString("request"))
+        }
     }
 
     /**
@@ -897,6 +1029,11 @@ class PolicyRequestLayoutTest {
         at(need().heightDp)
         assertAnswersWhole("${v.name} back at its threshold", v)
         assertEquals(listOf("Back"), calls)
+    }
+
+    private fun scrollDetailsBy(pixels: Float) {
+        compose.onNodeWithTag(PolicyRequestTags.DETAILS).performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, pixels) }
+        compose.waitForIdle()
     }
 
     /** At the threshold, scrolls the details by all they can move (their bottom padding, when they are whole). */
