@@ -515,6 +515,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         quiet = { card ->
             quietDecisions.gate(card, needsYou.items[heldItemKey(card)], needsYou.freshHosts[card.host] == true)
         },
+        // A complete snapshot's cards: one SQLite transaction, all or none.
+        committed = { cards -> save { heldTasks(cards) } },
     )
 
     /**
@@ -1274,7 +1276,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * Opens the connection to [host]: `auth`, then its agents and every
      * message after the newest kept. [foreground] opens it, and [ended] again.
      */
-    fun connect(host: Host) {
+    fun connect(host: Host) = connect(host, BridgeConnection::open)
+
+    internal fun connect(host: Host, open: (BridgeConnection) -> Unit) {
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
         connectionGone(host.name)
         // A connection replaced says nothing more ([ended] is not called): what went over it may be lost.
@@ -1306,16 +1310,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (connections[host.name] !== connection) return@ui
                     readOrSkip(m) { received(host, it) }?.let { skip ->
                         skip.answer?.let(connection::send)
-                        skip.unreadable?.let { unreadable[host.name] = it }
+                        skip.unreadable?.let { skippedUnreadable(host.name, it) }
                     }
                 }
             },
-            onUnreadable = { skipped -> ui { if (connections[host.name] === connection) unreadable[host.name] = skipped } },
+            onUnreadable = { skipped ->
+                ui { if (connections[host.name] === connection) skippedUnreadable(host.name, skipped) }
+            },
             // A connection [connect] replaced says nothing of the new one.
             onClosed = { why -> ui { if (connections[host.name] === connection) ended(host, why) } },
         )
         connections[host.name] = connection
-        connection.open()
+        open(connection)
+    }
+
+    private fun skippedUnreadable(host: String, skipped: Unreadable) {
+        heldTasks.skippedUnreadable(host)
+        unreadable[host] = skipped
     }
 
     /**
@@ -1448,7 +1459,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (m.optString("type") in setOf("held_tasks.status", "error") && quietDecisions.received(host.name, m)) return
         if (m.optString("type") in setOf("feature_progress", "error") && featureProgress.received(host.name, m)) return
         if (m.optString("type") in setOf("question", "question.result", "question.closed", "error") && questions.received(host.name, m)) return
-        if (m.optString("type") in setOf("held_task", "held_task.result", "error") && heldTasks.received(host.name, m)) return
+        if (m.optString("type") in setOf("held_task", "held_task.result", "error", "held_tasks.sync.begin", "held_tasks.sync.item", "held_tasks.sync.end") &&
+            heldTasks.received(host.name, m)) return
         if (m.optString("type") in setOf("agent.name", "error") && agentNames.received(host.name, m)) return
         if (m.optString("type") in setOf("routine.response", "error") && routines.received(host.name, m)) return
         if (m.optString("type") in setOf("task.detail", "error") && taskDetails.received(host.name, m)) return
@@ -1488,7 +1500,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             "authenticated" -> {
                 questions.authenticated(host.name)
                 // The client keeps this past the connection's end: the answer layout outlives a drop.
-                heldTasks.authenticated(host.name, answers = HELD_TASK_ANSWER in hostCapabilitiesIn(m))
+                heldTasks.authenticated(
+                    host.name,
+                    answers = HELD_TASK_ANSWER in hostCapabilitiesIn(m),
+                    snapshots = HELD_TASKS_SYNC_V1 in hostCapabilitiesIn(m),
+                )
                 approvalsFresh[host.name] = false
                 // A connection that replaced another without ending it: what the old one said is not fresh.
                 policyConnectionEnded(host.name)

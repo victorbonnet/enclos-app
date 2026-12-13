@@ -294,6 +294,8 @@ class QuietDecisionsTest {
         assertNull(client.answer(card, HeldTaskAnswer.Text("Cap at 5 minutes")))
         assertTrue(sent.isEmpty())
         client.authenticated(host, answers = true)
+        // The new connection's sync sends the card again.
+        client.merge(card)
         client.synced(host)
         assertNotNull(client.answer(card, HeldTaskAnswer.Agent))
         assertEquals("agent", sent.single().command().getJSONObject("answer").getString("kind"))

@@ -31,6 +31,23 @@ internal const val MAX_HELD_ANSWER_TEXT_CHARS = 2_000
 /** The bridge's capability for a person's answer to a held card (enclos ADR 0073). */
 internal const val HELD_TASK_ANSWER = "held_task.answer"
 
+/**
+ * The bridge's complete held-card snapshot transaction (`held_tasks.sync.begin`, `.item`, `.end`)
+ * for the authenticated host person, in `authenticated` only when this device named it in `auth`.
+ * Not in [DEVICE_CAPABILITIES] yet: the enclos-protocol commit core-ffi pins does not know the name.
+ */
+internal const val HELD_TASKS_SYNC_V1 = "held_tasks.sync.v1"
+
+/** `held_tasks.sync.v1`'s one scope version: `held` and `answered` cards, exactly. */
+internal const val HELD_TASKS_SYNC_SCOPE_VERSION = 1L
+internal val HELD_TASKS_SYNC_STATES = setOf("held", "answered")
+
+/** enclos-protocol's most cards in one complete transaction; more ends it here, unapplied. */
+internal const val MAX_HELD_TASKS_SYNC_ITEMS = 1_024
+
+/** The most bytes of item frames one transaction stages, the bridge's own bound; more ends it unapplied. */
+internal const val MAX_HELD_TASKS_SYNC_BYTES = 4L * 1024 * 1024
+
 /** What a card says when the runtime gave no reason (enclos-protocol's `NO_REASON`). */
 internal const val HELD_NO_REASON = "Waiting for a person."
 
