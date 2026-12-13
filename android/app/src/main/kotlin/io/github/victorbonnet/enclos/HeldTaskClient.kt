@@ -338,10 +338,11 @@ class HeldTaskClient(
         else -> null
     }
 
-    /** Whether this very card (its revision) was received on [HeldTask.host]'s current connection. */
+    /** Whether this very card was received on [HeldTask.host]'s current connection. */
     private fun verified(card: HeldTask): Boolean {
         val generation = generations[card.host] ?: return false
-        return seen[card.key]?.let { it.generation == generation && it.revision == card.revision } == true
+        return cards[card.key] == card &&
+            seen[card.key]?.let { it.generation == generation && it.revision == card.revision } == true
     }
 
     /** Whether [card] was received on the current connection after the [tick]th receipt. */
@@ -381,7 +382,6 @@ class HeldTaskClient(
     private fun keep(incoming: HeldTask): HeldTask? {
         val current = cards[incoming.key]
         val selected = newestHeldTask(current, incoming)
-        unreadable[selected.key]?.let { if (selected.revision >= it) unreadable.remove(selected.key) }
         if (selected == current) return null
         if (unsupported.remove(incoming.key) != null) notes.remove(incoming.key)
         cards[incoming.key] = selected
@@ -394,7 +394,6 @@ class HeldTaskClient(
         // its note until the sync ends and says what it found.
         if (current != null && selected.key !in pending && selected.key !in uncertain) notes.remove(selected.key)
         if (current != null && selected.state != current.state && selected.key !in pending) {
-            notes.remove(selected.key)
             receipts.remove(selected.key)
             answered.remove(selected.key)
         }
@@ -403,11 +402,18 @@ class HeldTaskClient(
 
     /**
      * [incoming] came from the bridge on [HeldTask.host]'s current connection: the kept card is
-     * current when it is that revision. An older one (a delayed broadcast) says nothing of it.
+     * current when the content matches. A conflicting payload at the same revision makes the
+     * retained card unverified. An older payload says nothing about it.
      */
     private fun noteReceipt(incoming: HeldTask) {
-        if (cards[incoming.key]?.revision != incoming.revision) return
-        seen[incoming.key] = Receipt(generationOf(incoming.host), incoming.revision, ++lastTick)
+        val key = incoming.key
+        val kept = cards[key]
+        if (kept != incoming) {
+            if (kept?.revision == incoming.revision) seen.remove(key)
+            return
+        }
+        unreadable[key]?.let { if (incoming.revision >= it) unreadable.remove(key) }
+        seen[key] = Receipt(generationOf(incoming.host), incoming.revision, ++lastTick)
     }
 
     /**
@@ -584,10 +590,10 @@ class HeldTaskClient(
      * whose `authenticated` listed it, the bridge sends `begin`, one `item` per `held` or
      * `answered` card of the host's person, then `end`. The frames are staged per host and
      * connection and applied only when the whole transaction is valid: a frame out of place, a
-     * card that cannot be read, a count that does not match, a bound passed, an `end` not
-     * `complete: true`, or a connection or sync that ends first leaves every kept card as it was.
-     * A valid one keeps each card it lists as a live card would be kept (the newest revision
-     * wins) and makes it current. A card it does not list is left as it was: absence retires
+     * card that cannot be read, a skipped unreadable message, a count that does not match, a
+     * bound passed, an `end` not `complete: true`, or a connection or sync that ends first
+     * leaves every kept card as it was. A valid one keeps and verifies each listed card as it
+     * would a live card. A card it does not list is left as it was: absence retires
      * nothing, as the bridge's ordering of every card change against the snapshot is not proven
      * yet. Its scope is the connection's authenticated host and person; no frame names either.
      */
@@ -663,6 +669,9 @@ class HeldTaskClient(
         if (staged.remove(host) != null) notApplied(host, why)
     }
 
+    /** A skipped unreadable message could have been part of the open transaction. */
+    internal fun skippedUnreadable(host: String) = abandon(host, "a message could not be read")
+
     private fun notApplied(host: String, why: String) = dropped("held-task snapshot from $host not applied: $why")
 
     /** `scope_version` 1 and `states` exactly `held` and `answered`, each once. */
@@ -733,8 +742,9 @@ class HeldTaskClient(
         }
         uncertain.keys.filter { it.host == host }.forEach { key ->
             val card = cards[key]
-            // A newer card it sent that this app cannot read keeps the actions off, saying so.
-            if (card != null && key !in unreadable && !listedSince(card, doubtedAt[key] ?: 0L)) {
+            // A newer unreadable card leaves the earlier doubt and its notice in place.
+            if (key in unreadable) return@forEach
+            if (card != null && !listedSince(card, doubtedAt[key] ?: 0L)) {
                 unlisted[key] = true
                 notes[key] = if (lastAnswer[key] == true) "$host did not send this task when it synced, so whether your answer reached the agent is unknown."
                 else "$host did not send this task when it synced. The task may have resumed."
@@ -744,8 +754,7 @@ class HeldTaskClient(
             card ?: return@forEach
             val note = when {
                 // A card that left `held` says so in its state line.
-                // The host has a newer card than this app could read: the actions say so.
-                card.state != HeldTaskState.Held || key in gone || key in unreadable -> null
+                card.state != HeldTaskState.Held || key in gone -> null
                 lastAnswer[key] == true && quiet(card) != null ->
                     "Checked: $host still lists this task as held. The earlier answer outcome is unknown."
                 lastAnswer[key] == true -> "Checked: $host still lists it as waiting for you."
@@ -759,6 +768,8 @@ class HeldTaskClient(
     /** [host]'s connection ended: a request still unanswered may have happened, and is not sent again. */
     fun ended(host: String) {
         abandon(host, "the connection ended before it did")
+        snapshotHosts.remove(host)
+        syncIds.remove(host)
         fresh[host] = false
         // Asked again of the next connection: its sync may send the card.
         unlisted.keys.filter { it.host == host }.forEach { unlisted.remove(it) }

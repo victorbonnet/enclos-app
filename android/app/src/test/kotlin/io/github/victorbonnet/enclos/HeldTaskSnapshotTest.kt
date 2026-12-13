@@ -104,6 +104,63 @@ class HeldTaskSnapshotTest {
         assertFalse(f.client.canResume(newer))
     }
 
+    @Test fun a_reused_revision_only_verifies_the_kept_card_if_its_content_matches() {
+        for (inSnapshot in listOf(false, true)) {
+            val f = Fixture()
+            f.cachedAndConnected(held)
+            val restored = held.copy(stateWire = "answered")
+            fun receive(card: HeldTask, id: String) {
+                if (inSnapshot) f.snapshot("mac", card, id = id)
+                else f.client.received("mac", live(card))
+                f.client.synced("mac")
+            }
+
+            receive(restored, "conflict")
+            assertEquals(held, f.client.cards[held.key])
+            assertFalse(f.client.canResume(held))
+            assertFalse(f.client.canAnswer(held))
+            assertNull(f.client.resume(held))
+            receive(held, "identical")
+            assertTrue(f.client.canResume(held))
+            assertTrue(f.client.canAnswer(held))
+            receive(restored, "conflict-after-receipt")
+            assertFalse(f.client.canResume(held))
+            assertTrue(f.sent.isEmpty())
+        }
+    }
+
+    @Test fun an_unreadable_update_keeps_the_doubt_and_notice_until_a_readable_resolution() {
+        val f = Fixture()
+        f.client.authenticated("mac", answers = true)
+        f.client.received("mac", live(held))
+        f.client.synced("mac")
+        val id = f.client.resume(held)!!
+        f.client.received("mac", JSONObject().put("type", "error").put("of", id).put("code", "unconfirmed"))
+        val notice = f.client.notes[held.key]
+        assertTrue(notice!!.contains("may have resumed"))
+        val newer = held.copy(revision = held.revision + 1)
+        val malformed = live(newer).apply { getJSONObject("held_task").remove("title") }
+        f.client.received("mac", malformed)
+        f.client.synced("mac")
+        assertEquals(newer.revision, f.client.unreadable[held.key])
+        assertEquals(true, f.client.uncertain[held.key])
+        assertEquals(notice, f.client.notes[held.key])
+        assertFalse(f.client.canResume(held))
+        assertTrue(f.client.unavailable(held)!!.contains("cannot read"))
+
+        f.client.received("mac", live(held))
+        f.client.synced("mac")
+        assertEquals(true, f.client.uncertain[held.key])
+        assertEquals(notice, f.client.notes[held.key])
+
+        f.client.received("mac", live(newer))
+        f.client.synced("mac")
+        assertNull(f.client.unreadable[held.key])
+        assertNull(f.client.uncertain[held.key])
+        assertEquals("Checked: mac still lists it as held.", f.client.notes[held.key])
+        assertTrue(f.client.canResume(newer))
+    }
+
     @Test fun a_doubt_is_not_settled_by_a_sync_that_did_not_send_the_card_again() {
         val f = Fixture()
         f.client.authenticated("mac")

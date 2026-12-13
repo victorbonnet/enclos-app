@@ -1276,7 +1276,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * Opens the connection to [host]: `auth`, then its agents and every
      * message after the newest kept. [foreground] opens it, and [ended] again.
      */
-    fun connect(host: Host) {
+    fun connect(host: Host) = connect(host, BridgeConnection::open)
+
+    internal fun connect(host: Host, open: (BridgeConnection) -> Unit) {
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
         connectionGone(host.name)
         // A connection replaced says nothing more ([ended] is not called): what went over it may be lost.
@@ -1308,16 +1310,23 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     if (connections[host.name] !== connection) return@ui
                     readOrSkip(m) { received(host, it) }?.let { skip ->
                         skip.answer?.let(connection::send)
-                        skip.unreadable?.let { unreadable[host.name] = it }
+                        skip.unreadable?.let { skippedUnreadable(host.name, it) }
                     }
                 }
             },
-            onUnreadable = { skipped -> ui { if (connections[host.name] === connection) unreadable[host.name] = skipped } },
+            onUnreadable = { skipped ->
+                ui { if (connections[host.name] === connection) skippedUnreadable(host.name, skipped) }
+            },
             // A connection [connect] replaced says nothing of the new one.
             onClosed = { why -> ui { if (connections[host.name] === connection) ended(host, why) } },
         )
         connections[host.name] = connection
-        connection.open()
+        open(connection)
+    }
+
+    private fun skippedUnreadable(host: String, skipped: Unreadable) {
+        heldTasks.skippedUnreadable(host)
+        unreadable[host] = skipped
     }
 
     /**

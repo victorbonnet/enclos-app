@@ -22,10 +22,14 @@ import java.util.concurrent.atomic.AtomicInteger
  * in clear (an identity cipher), with no network or pairing. [beforeSend]
  * runs on the sending thread before each frame is recorded, and may block.
  */
-internal class FakeBridge(private val beforeSend: (JSONObject) -> Unit = {}) {
+internal class FakeBridge(
+    val connection: BridgeConnection = BridgeConnection(
+        "https://example.invalid", ByteArray(32), { ByteArray(32) }, { error("unused") }, {}, {}, {},
+    ),
+    private val beforeSend: (JSONObject) -> Unit = {},
+) {
     val frames: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
     val closes = AtomicInteger()
-    val connection = BridgeConnection("https://example.invalid", ByteArray(32), { ByteArray(32) }, { error("unused") }, {}, {}, {})
 
     init {
         val socket = object : WebSocket {

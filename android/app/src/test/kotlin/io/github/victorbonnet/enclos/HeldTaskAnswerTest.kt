@@ -400,7 +400,7 @@ class HeldTaskAnswerTest {
         assertTrue(f.client.canAnswer(card.copy(revision = 2)))
     }
 
-    @Test fun a_doubt_the_sync_cannot_settle_says_to_update_not_that_the_task_waits() {
+    @Test fun an_unreadable_answer_outcome_keeps_its_notice_and_says_to_update() {
         val f = Fixture(home)
         val card = heldFromFixture()
         f.ready(card)
@@ -410,7 +410,8 @@ class HeldTaskAnswerTest {
         f.client.received("mac", frame("held_task.result", answered.put("of", id)).put("of", id))
         f.client.received("mac", frame("held_task", answered))
         f.client.synced("mac")
-        assertNull(f.client.notes[card.key])
+        assertEquals(true, f.client.uncertain[card.key])
+        assertTrue(f.client.notes[card.key]!!.contains("Your answer may have reached the agent."))
         assertEquals("mac sent a newer version of this task that this app cannot read. Update the app to answer.", f.client.answerUnavailable(card))
     }
 

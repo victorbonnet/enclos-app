@@ -80,6 +80,22 @@ class BridgeConnection(
         if (ended.compareAndSet(false, true)) onClosed(why)
     }
 
+    /** Dispatch a decrypted frame, returning the reason to close on a version mismatch. */
+    internal fun receivePlain(plain: String): String? {
+        when (val next = inbound(plain)) {
+            is Inbound.Use -> onMessage(next.message)
+            is Inbound.Skip -> {
+                next.answer?.let(::send)
+                next.unreadable?.let(onUnreadable)
+            }
+            is Inbound.End -> {
+                next.answer?.let(::send)
+                return next.why
+            }
+        }
+        return null
+    }
+
     fun open() {
         // An address OkHttp cannot build a request from ends the connection,
         // as any failure does, rather than the app.
@@ -123,17 +139,7 @@ class BridgeConnection(
                         // A bad or unknown message is answered, and the
                         // connection goes on; another `v` ends it
                         // (docs/protocol.md, Messages).
-                        when (val next = inbound(String(s.decrypt(bytes.toByteArray()), Charsets.UTF_8))) {
-                            is Inbound.Use -> onMessage(next.message)
-                            is Inbound.Skip -> {
-                                next.answer?.let { this@BridgeConnection.send(it) }
-                                next.unreadable?.let(onUnreadable)
-                            }
-                            is Inbound.End -> {
-                                next.answer?.let { this@BridgeConnection.send(it) }
-                                fail(webSocket, next.why)
-                            }
-                        }
+                        receivePlain(String(s.decrypt(bytes.toByteArray()), Charsets.UTF_8))?.let { fail(webSocket, it) }
                     }
                 } catch (e: Exception) {
                     // A handshake or a frame that does not decrypt ends the connection.
