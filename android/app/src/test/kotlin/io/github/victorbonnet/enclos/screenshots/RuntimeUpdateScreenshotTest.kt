@@ -47,7 +47,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 class RuntimeUpdateScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
-    private enum class State { Available, ConfirmKnown, ConfirmZero, ConfirmUnknown, Progress, Submitting, Success, Failure, Partial, UnknownOutcome, Unsupported, Current, NoLatest, Unauthorized, PreviewChanged }
+    private enum class State { Available, ConfirmKnown, ConfirmZero, ConfirmUnknown, Progress, Submitting, Success, Failure, UnknownOutcome, Unsupported, Current, NoLatest, Unauthorized, PreviewChanged }
 
     @Composable private fun Screen(state: State) {
         val p = palette
@@ -55,7 +55,7 @@ class RuntimeUpdateScreenshotTest {
             Text("‹  workshop", style = Type.label, color = p.accent)
             Gap(20.dp)
             Text("workshop", style = Type.titleLarge, color = p.text)
-            Text(if (state == State.Success || state == State.Partial) "Hermes 0.23.2 · studio" else "Hermes 0.23.1 · studio", style = Type.code, color = p.textFaint)
+            Text(if (state == State.Success) "Hermes 0.23.2 · studio" else "Hermes 0.23.1 · studio", style = Type.code, color = p.textFaint)
             Gap(22.dp)
             if (state != State.ConfirmUnknown && state != State.ConfirmKnown && state != State.ConfirmZero) {
                 SectionLabel("Agents · 2")
@@ -63,7 +63,7 @@ class RuntimeUpdateScreenshotTest {
                 Gap(22.dp)
             }
             SectionLabel("Runs on")
-            InfoLine("Runtime", if (state == State.Success || state == State.Partial) "Hermes 0.23.2" else "Hermes 0.23.1")
+            InfoLine("Runtime", if (state == State.Success) "Hermes 0.23.2" else "Hermes 0.23.1")
             InfoLine("Latest", when (state) {
                 State.Unsupported -> "Not available from this host"
                 State.NoLatest -> "Latest version not available"
@@ -87,10 +87,6 @@ class RuntimeUpdateScreenshotTest {
                 Gap(16.dp)
                 StatusCard("Update failed", "The updater failed. Runtime service state is unknown. Check the sandbox on the host.", bad = true)
                 ActionButton("Check on host: enclos logs workshop", Modifier.fillMaxWidth(), wrap = true, onClick = {})
-            }
-            if (state == State.Partial) {
-                Gap(16.dp)
-                StatusCard("Update finished · services not restored", "Installed version: 0.23.2\nThe runtime service was not restored. Check the sandbox on the host.", bad = true)
             }
             if (state == State.UnknownOutcome) {
                 Gap(16.dp)
@@ -179,7 +175,6 @@ class RuntimeUpdateScreenshotTest {
     @Test fun noLatestSmall() = draw(State.NoLatest, Look(Phone.Small, true))
     @Test fun unauthorizedSmall() = draw(State.Unauthorized, Look(Phone.Small, false))
     @Test fun previewChangedSmall() = draw(State.PreviewChanged, Look(Phone.Small, true))
-    @Test fun partialLarge() = draw(State.Partial, Look(Phone.Large, false))
     @Test fun failureDarkLarge() = draw(State.Failure, Look(Phone.Large, true))
     @Test fun outcomeUnknownLightSmall() = draw(State.UnknownOutcome, Look(Phone.Small, false))
     @Test fun outcomeUnknownDarkSmall() = draw(State.UnknownOutcome, Look(Phone.Small, true))
