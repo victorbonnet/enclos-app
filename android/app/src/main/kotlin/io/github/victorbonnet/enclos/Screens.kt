@@ -53,6 +53,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -79,7 +80,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.MutableState
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.produceState
@@ -112,6 +112,7 @@ import io.github.victorbonnet.enclos.ui.AgentAvatar
 import io.github.victorbonnet.enclos.ui.AgentInitial
 import io.github.victorbonnet.enclos.ui.SandboxMark
 import io.github.victorbonnet.enclos.ui.AppBar
+import io.github.victorbonnet.enclos.ui.GlassScaffold
 import io.github.victorbonnet.enclos.ui.ActionButton
 import io.github.victorbonnet.enclos.ui.AppSwitch
 import io.github.victorbonnet.enclos.ui.Bubble
@@ -147,7 +148,7 @@ import io.github.victorbonnet.enclos.ui.WorkingWave
 import io.github.victorbonnet.enclos.ui.palette
 import kotlinx.coroutines.delay
 
-/** The header of a message an agent sent on its own, such as a cron job's: the protocol does not say which job. */
+/** The header of a message an agent sent on its own, such as a routine's: the protocol does not say which routine. */
 private const val ON_ITS_OWN = "on its own"
 
 
@@ -340,6 +341,8 @@ fun InboxScreen(
     pair: () -> Unit,
     openApproval: (String) -> Unit,
     state: LazyListState = rememberLazyListState(),
+    /** What the bars over the list take (`GlassScaffold`): the list scrolls under them. */
+    room: PaddingValues = PaddingValues(),
     matches: MutableState<Matched?> = remember { mutableStateOf(null) },
 ) {
     // "5 min ago" stays true while the screen shows.
@@ -406,6 +409,12 @@ fun InboxScreen(
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
+    var followUpLimit by remember(narrowed) { mutableStateOf(FOLLOW_UP_PAGE) }
+    val waiting = if (narrowed) null else FollowUpPage(
+        waitingOnAgents(model.heldTasks.cards.values, model.needsYou.items), sorted, followUpLimit,
+    )
+    val limited = if (narrowed) emptyList() else model.quietDecisions.statuses
+        .filterValues { it.truncated }.keys.sortedBy { it.address }
     // Groups have their own section; the agents' trees hold one-to-one conversations.
     val groupsFound = found.filter { it.conversation.group }
     val direct = sorted.filter { !it.group }
@@ -430,13 +439,15 @@ fun InboxScreen(
                     "On a host, run enclos app serve, then enclos app pair, and scan its code.",
                     "Pair a host →",
                     pair,
+                    room = room,
                 )
-                sorted.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> Empty(
+                sorted.isEmpty() && limited.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> Empty(
                     if (archivedOnly) "No archived conversation." else "No active conversation yet.",
                     if (archivedOnly) "Archived conversations stay here until you unarchive them." else "Start one below, or find archived conversations with the archive filter above.",
+                    room = room,
                 )
                 else -> {
-                    LazyColumn(Modifier.weight(1f), state = state) {
+                    LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) {
                         if (searching) return@LazyColumn
                         if (archivedOnly) item(key = "archive-view") {
                             Text("Archived conversations", style = Type.meta, color = palette.accent, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
@@ -457,6 +468,25 @@ fun InboxScreen(
                             }
                             item(key = "needs-you-gap") { Gap(8.dp) }
                         }
+                        items(limited, key = { "limited/${it.address}" }) { key ->
+                            val last = model.quietDecisions.statuses[key]?.observedAt?.let { " · ${Times.ago(it, now)}" }.orEmpty()
+                            SettingRow {
+                                Text("${model.agentLabel(key.address)} · Some held tasks were omitted at last check$last. Check the runtime’s task board.", style = Type.small, color = palette.textMuted)
+                            }
+                        }
+                        if (waiting != null && waiting.total > 0) {
+                            item(key = "waiting-on-agents") { ListHeading("Answered · waiting on the agent", note = waiting.total.toString()) }
+                            items(waiting.visible, key = { "follow-up/" + heldItemKey(it) }) { card ->
+                                SettingRow(Modifier.clickable { open(card.conversation) }) {
+                                    Text(card.ask?.decision ?: card.title, style = Type.name, color = palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    val offline = if (model.connected(card.host)) "" else "Offline · last known · "
+                                    Text("$offline${card.host}/${card.agent} · held since ${Times.ago(card.since, now)}", style = Type.small, color = palette.textMuted)
+                                }
+                            }
+                            if (waiting.more) item(key = "more-follow-up") {
+                                SettingRow { TextLink("Show more answers") { followUpLimit += FOLLOW_UP_PAGE } }
+                            }
+                        }
                         val groupsShown = shown(InboxSection.Groups)
                         val agentsShown = shown(InboxSection.Agents)
                         if (groupsFound.isNotEmpty()) {
@@ -467,7 +497,7 @@ fun InboxScreen(
                                 items(groupsFound, key = { "group:${it.conversation.id}" }) { f ->
                                     Arriving { GroupRow(model, f.conversation, f.match, query, now) { open(f.conversation.id) } }
                                 }
-                                item(key = "groups-gap") { Gap(6.dp) }
+                                item(key = "groups-gap") { Gap(if (agents.isEmpty()) 14.dp else 6.dp) }
                             }
                         }
                         if (agents.isNotEmpty()) {
@@ -539,8 +569,6 @@ fun InboxScreen(
                             }
                             item(key = "gap:${entry.address}") { Gap(14.dp) }
                         }
-                        // Room for the search and compose bar over the list's end.
-                        item { Spacer(Modifier.height(96.dp)) }
                     }
                 }
             }
@@ -683,7 +711,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                 val text = when {
                     at != null && entry.homeMatch == null -> model.doing(at.id) ?: "working"
                     activity != null && entry.homeMatch == null && !taskShown -> activity.label ?: "working"
-                    shown == null -> if (home != null) "Cron jobs and the agent's notices come here." else ""
+                    shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
                     else -> "You: ${shown.shownText}"
                 }
@@ -948,9 +976,8 @@ private fun MoreBranch(text: String, expanded: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ColumnScope.Empty(title: String, text: String, action: String? = null, onAction: () -> Unit = {}) {
-    Column(Modifier.weight(1f).padding(horizontal = 16.dp)) {
-        Hairline()
+private fun ColumnScope.Empty(title: String, text: String, action: String? = null, onAction: () -> Unit = {}, room: PaddingValues = PaddingValues()) {
+    Column(Modifier.weight(1f).padding(room).padding(horizontal = 16.dp)) {
         Gap(24.dp)
         Text(title, style = Type.name, color = palette.text)
         Gap(4.dp)
@@ -991,16 +1018,23 @@ internal fun SearchField(query: String, onQuery: (String) -> Unit, label: String
 }
 
 
-/** A choice among a few, outlined in `accent` when chosen (filters, the theme). */
+/**
+ * A choice among a few, outlined in `accent` when chosen (filters, the theme).
+ * On a glass bar ([onGlass]), chosen or disabled states sit on their own
+ * `surface` fill so accent and faint type keep contrast (`docs/spec.md`, "The bars").
+ */
 @Composable
-internal fun Choice(label: String, on: Boolean, enabled: Boolean = true, multiple: Boolean = false, wrap: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
+internal fun Choice(label: String, on: Boolean, enabled: Boolean = true, multiple: Boolean = false, wrap: Boolean = false, onGlass: Boolean = false, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val p = palette
     val edge by animateColorAsState(if (!enabled) p.line else if (on) p.accent else p.lineStrong, Motion.change(), label = "edge")
     val text by animateColorAsState(if (!enabled) p.textFaint else if (on) p.accent else p.textMuted, Motion.change(), label = "text")
+    val fill by animateColorAsState(if (onGlass && (on || !enabled)) p.surface else Color.Transparent, Motion.change(), label = "fill")
     val select = if (multiple) Modifier.toggleable(value = on, enabled = enabled, role = Role.Checkbox, onValueChange = { onClick() })
         else Modifier.selectable(selected = on, enabled = enabled, role = Role.RadioButton, onClick = onClick)
     Box(
-        modifier.then(if (wrap) Modifier.defaultMinSize(minHeight = 44.dp) else Modifier.height(44.dp)).clip(Shapes.control).border(1.dp, edge, Shapes.control)
+        modifier.then(if (wrap) Modifier.defaultMinSize(minHeight = 44.dp) else Modifier.height(44.dp)).clip(Shapes.control)
+            .then(if (onGlass) Modifier.background(fill) else Modifier)
+            .border(1.dp, edge, Shapes.control)
             .then(select)
             .padding(horizontal = 14.dp, vertical = if (wrap) 10.dp else 0.dp),
         contentAlignment = Alignment.Center,
@@ -1147,7 +1181,7 @@ private fun AgentRow(model: AppModel, entry: AgentEntry, query: String, onOpen: 
                             entry.homeMatch != null,
                             query,
                             unread > 0,
-                            if (home != null) "Cron jobs and the agent's notices come here." else "${entry.others} conversations",
+                            if (home != null) "Routines and the agent's notices come here." else "${entry.others} conversations",
                             home?.let(model::statusSource).orEmpty(),
                             Modifier.weight(1f),
                         )
@@ -1211,7 +1245,7 @@ private fun MoreRow(name: String, hidden: Int, shown: Int, unfolded: Boolean, on
  * whose address or runtime has every word of it.
  */
 @Composable
-fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, openSandbox: (String) -> Unit, pair: () -> Unit, createSandbox: (String) -> Unit, openHost: (String) -> Unit, state: LazyListState = rememberLazyListState()) {
+fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, openSandbox: (String) -> Unit, pair: () -> Unit, createSandbox: (String) -> Unit, openHost: (String) -> Unit, state: LazyListState = rememberLazyListState(), room: PaddingValues = PaddingValues()) {
     // "5 min ago" stays true while the screen shows.
     val now by produceState(System.currentTimeMillis() / 1000) {
         while (true) {
@@ -1221,7 +1255,8 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
     }
     val workingOnly by model.agentsWorkingOnly
     if (model.paired.isEmpty()) {
-        Column(Modifier.fillMaxSize()) {
+        // Clear of the glass bars: the header below the top one, the action above the bottom one.
+        Column(Modifier.fillMaxSize().padding(room)) {
             // Nothing listed yet: the total says so, with no Working only to choose.
             AgentsHeader(0, workingOnly = null, onWorkingOnly = {})
             Empty("No host yet.", "On a host, run enclos app serve, then enclos app pair, and scan its code.", "Pair a host →", pair)
@@ -1248,10 +1283,24 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
             refocus = false
         }
     }
-    LazyColumn(Modifier.fillMaxSize(), state = state) {
+    LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) {
         // The total and the switch scroll with the list, so large text reaches every row.
         item(key = "agents-header") {
             AgentsHeader(view.total, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
+        }
+        val reviews = reviewRoster(model.paired.map { it.name }, model.agents, query) { model.goalSignals(it, now) }
+            .sortedBy { model.goals[it.address]?.due }
+        if (reviews.isNotEmpty()) {
+            item(key = "goal-reviews") { ListHeading("Goals to review", note = reviews.size.toString()) }
+            items(reviews.size, key = { "goal/" + reviews[it].address }) { index ->
+                val agent = reviews[index]
+                SettingRow(Modifier.clickable { openAgent(agent.address) }) {
+                    Text(agent.label, style = Type.name, color = palette.text)
+                    Text(agent.address, style = Type.small, color = palette.textMuted)
+                    Text(model.goals[agent.address]?.objective.orEmpty(), style = Type.body, color = palette.text)
+                    Text(model.goalSignals(agent, now).filter(GoalSignal::review).joinToString(" · ") { it.label(0) }, style = Type.small, color = palette.accent)
+                }
+            }
         }
         view.hosts.forEach { group ->
             val host = group.host
@@ -1290,10 +1339,8 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
             group.sandboxes.forEach { (sandbox, agents) ->
                 item(key = "sandbox-${sandbox.address}") {
                     Arriving {
-                        val runtime = runtimeLine(sandbox)
-                            ?.let { if (sandbox.update != null) "$it · update available" else it }
-                            ?: "No runtime installed"
-                        ListHeading(sandbox.name, runtime, open = { openSandbox(sandbox.address) }, top = 12.dp) { SandboxMark(live, side = 16.dp) }
+                        val note = sandboxHeadingNote(sandbox, model.pause.isPaused(host, sandbox.name))
+                        ListHeading(sandbox.name, note, open = { openSandbox(sandbox.address) }, top = 12.dp) { SandboxMark(live, side = 16.dp) }
                     }
                 }
                 items(agents, key = { "agent-${it.address}" }) { agent ->
@@ -1314,8 +1361,6 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
             }
             null -> Unit
         }
-        // Room for the search and compose bar over the list's end.
-        item { Spacer(Modifier.height(96.dp)) }
     }
 }
 
@@ -1434,6 +1479,19 @@ internal fun RecentUsageRefresh(model: AppModel, hosts: List<String>) {
 /** The Agents list and sandbox pages share current activity, attention and usage. */
 @Composable
 internal fun AgentListRow(model: AppModel, agent: Agent, now: Long, onClick: () -> Unit) {
+    val listedState = model.sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
+    val sandboxOverride = sandboxAgentRowStatus(model.pause.states[agent.host], listedState, agent.sandbox, model.connected(agent.host))
+    if (sandboxOverride != null) {
+        AgentListRow(
+            agent = agent,
+            busy = false,
+            status = sandboxOverride,
+            usage = null,
+            needsYou = model.attentionCount(agent.address),
+            onClick = onClick,
+        )
+        return
+    }
     val working = model.workingOn(agent)
     val activity = model.activityOf(agent.address)
     // The same decision as Working only's ([showsWorking]).
@@ -1499,10 +1557,11 @@ internal fun ListHeading(
  * The app's settings, in sections: the paired hosts (each connection,
  * Reconnect, Forget, and pairing another), security (the app lock),
  * appearance (the theme), what is kept on this phone (Clear cache), and
- * the versions. Nothing here acts on a sandbox.
+ * the versions. Nothing here acts on a sandbox. [core] gives the core's
+ * version (a JVM test, where the native core does not load, passes its own).
  */
 @Composable
-fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (String) -> Unit) {
+fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask, openHost: (String) -> Unit, core: () -> String = { coreVersion() }) {
     val p = palette
     var forgetting by remember { mutableStateOf<String?>(null) }
     // A host forgotten without being told: the dialog said it would be.
@@ -1553,9 +1612,14 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
             clearing = false
         }
     }
-    Column(Modifier.fillMaxSize()) {
-        LargeTitle("Settings")
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+    GlassScaffold(insets = WindowInsets.navigationBars, top = {
+        // Back, then the title under it: one bar of two rows.
+        Column {
+            AppBar { IconButton(Glyphs.back, "Back", back) }
+            LargeTitle("Settings")
+        }
+    }) { room ->
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
             Section("Hosts") {
                 model.paired.forEach { host ->
                     val live = model.connected(host.name)
@@ -1612,7 +1676,7 @@ fun SettingsScreen(model: AppModel, pair: () -> Unit, ask: Ask, openHost: (Strin
                     val app = remember { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() }
                     Text("Enclos ${app.orEmpty()}".trim(), style = Type.name, color = p.text)
                     Gap(2.dp)
-                    Text("core ${coreVersion()}", style = Type.code, color = p.textFaint)
+                    Text("core ${core()}", style = Type.code, color = p.textFaint)
                 }
             }
             Gap(24.dp)
@@ -1718,9 +1782,6 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     }
     // Where the list and what folding keeps of each run's item are drawn, for the reading position saved.
     val runPlaces = remember(id) { RunPlaces() }
-    val density = LocalDensity.current
-    val listTop = 8.dp
-    val listBottom = 12.dp
     // What the person writes, kept when they leave and come back.
     val draft = model.unsent[id].orEmpty()
     // Why the last message could not go (too long, say): the draft stays.
@@ -1735,9 +1796,10 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 val index = state.firstVisibleItemIndex
                 val offset = state.firstVisibleItemScrollOffset
                 val (restored, from) = if (openRuns.isEmpty()) index to offset else {
-                    val key = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }?.key
+                    val layout = state.layoutInfo
+                    val key = layout.visibleItemsInfo.firstOrNull { it.index == index }?.key
                     val folded = historyItems(lines, historyPlan(lines, emptySet(), cardAfter), cardsAfter)
-                    val (marks, height) = with(density) { runPlaces.marks(key, listTop.toPx(), listBottom.toPx()) }
+                    val (marks, height) = runPlaces.marks(key, layout)
                     restoredPlace(index, offset, key, history, folded, lines, marks, height)
                 }
                 listOf(restored, from)
@@ -1791,72 +1853,140 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         }
     }
     ProvideDownloadVisit(id) {
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
-        AppBar {
-            IconButton(Glyphs.back, "Back", back)
-            if (conversation.group) MemberStack(handles, side = 30.dp, label = { model.agentLabel("$scope/$it") }) { PhotoKey(conversation.host, "${conversation.agent}/$it") } else AgentAvatar(agent, live, small = true, working = activity != null, photo = PhotoKey(conversation.host, conversation.agent))
-            // Its name, and the agent under it; tap to rename.
-            Column(Modifier.weight(1f).clickable(onClickLabel = "Rename the conversation") { renaming = true }) {
-                Text(
-                    conversation.title ?: agent,
-                    style = Type.heading.copy(fontSize = 18.sp, lineHeight = 22.sp),
-                    color = p.text,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val doing = activity?.label
-                if (doing != null) {
-                    // The agent at work, wherever: the wave and what it does, in place of its address;
-                    // working on a task the phone keeps, tapping it opens the task's sheet.
-                    val task = model.activeTask(scope)
-                    val open = if (task != null) Modifier.clickable(onClickLabel = "Open the task") { model.taskDetails.show(task.key) } else Modifier
-                    Row(open, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WorkingWave(square = 4.dp, lift = 3.dp)
+    GlassScaffold(
+        insets = WindowInsets.ime.union(WindowInsets.navigationBars),
+        scrolling = { list.isScrollInProgress },
+        top = {
+            Column {
+            AppBar {
+                IconButton(Glyphs.back, "Back", back)
+                if (conversation.group) MemberStack(handles, side = 30.dp, label = { model.agentLabel("$scope/$it") }) { PhotoKey(conversation.host, "${conversation.agent}/$it") } else AgentAvatar(agent, live, small = true, working = activity != null, photo = PhotoKey(conversation.host, conversation.agent))
+                // Its name, and the agent under it; tap to rename.
+                Column(Modifier.weight(1f).clickable(onClickLabel = "Rename the conversation") { renaming = true }) {
+                    Text(
+                        conversation.title ?: agent,
+                        style = Type.heading.copy(fontSize = 18.sp, lineHeight = 22.sp),
+                        color = p.text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val doing = activity?.label
+                    if (doing != null) {
+                        // The agent at work, wherever: the wave and what it does, in place of its address;
+                        // working on a task the phone keeps, tapping it opens the task's sheet.
+                        val task = model.activeTask(scope)
+                        val open = if (task != null) Modifier.clickable(onClickLabel = "Open the task") { model.taskDetails.show(task.key) } else Modifier
+                        // Frame 2: a `surface` chip, the live wave and the words in `accent`.
+                        Row(
+                            Modifier.clip(Shapes.pill).background(p.surface).then(open).padding(horizontal = 10.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            WorkingWave(square = 4.dp, lift = 3.dp)
+                            Text(
+                                if (conversation.title != null) "$agent · $doing" else doing,
+                                style = Type.small,
+                                color = p.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    } else {
                         Text(
-                            if (conversation.title != null) "$agent · $doing" else doing,
-                            style = Type.small,
-                            color = p.accent,
+                            when {
+                                conversation.group -> handles.joinToString(" ") { "@$it" } + " · ${conversation.host}/${conversation.agent}"
+                                conversation.title != null -> "$agent · ${conversation.host}/${conversation.agent}"
+                                else -> "${conversation.host}/${conversation.agent}"
+                            },
+                            style = Type.code,
+                            color = p.textMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    Text(
-                        when {
-                            conversation.group -> handles.joinToString(" ") { "@$it" } + " · ${conversation.host}/${conversation.agent}"
-                            conversation.title != null -> "$agent · ${conversation.host}/${conversation.agent}"
-                            else -> "${conversation.host}/${conversation.agent}"
-                        },
-                        style = Type.code,
-                        color = p.textFaint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                }
+                Box {
+                    IconButton(Glyphs.more, "Conversation actions", { options = true })
+                    DropdownMenu(options, { options = false }, modifier = Modifier.background(p.bg)) {
+                        MenuRow(Glyphs.compose, "Rename") { options = false; renaming = true }
+                        MenuRow(Glyphs.usage, "Usage") { options = false; showingUsage = true }
+                        ArchiveMenuItem(model, conversation) { options = false }
+                        DeleteMenuItem(model, conversation) { options = false; deleting = true }
+                    }
                 }
             }
-            Box {
-                IconButton(Glyphs.more, "Conversation actions", { options = true })
-                DropdownMenu(options, { options = false }, modifier = Modifier.background(p.bg)) {
-                    MenuRow(Glyphs.compose, "Rename") { options = false; renaming = true }
-                    MenuRow(Glyphs.usage, "Usage") { options = false; showingUsage = true }
-                    ArchiveMenuItem(model, conversation) { options = false }
-                    DeleteMenuItem(model, conversation) { options = false; deleting = true }
-                }
+            if (conversation.archived) SystemLine("Archived · kept out of Active conversations.")
+            if (model.archiving(conversation)) SystemLine("Saving archive state…")
+            model.archiveError(conversation)?.let { SystemLine(it) }
+            DeleteFeedback(model, conversation, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
             }
-        }
-        Hairline()
-        if (conversation.archived) SystemLine("Archived · kept out of Active conversations.")
-        if (model.archiving(conversation)) SystemLine("Saving archive state…")
-        model.archiveError(conversation)?.let { SystemLine(it) }
-        DeleteFeedback(model, conversation, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+        },
+        bottom = {
+            Column {
+            if (conversation.group) {
+                // Members to address, as the person types `@`.
+                val labels = handles.associateWith { model.agentLabel("$scope/$it") }
+                val members = remember(handles, draft, labels) { mentionsFor(handles, draft) { labels[it] ?: it } }
+                MentionSuggestions(members, { PhotoKey(conversation.host, "${conversation.agent}/$it") }, label = { labels[it] ?: it }) { model.unsent[id] = mentioned(draft, it) }
+                if (status != null) GroupStrip(status, turnOf) { model.stopGroup(conversation) }
+            } else {
+                // The agent's commands that match what is typed after `/`; picking one puts it in the field.
+                val known = model.commands["${conversation.host}/${conversation.agent}"].orEmpty()
+                val offered = remember(known, draft) { suggest(known, draft) }
+                CommandSuggestions(offered, draft.drop(1)) { model.unsent[id] = picked(it) }
+            }
+            // Not connected: write, but nothing goes until the host is back. A
+            // message the bridge did not get is back in the field, saying so; one
+            // that could not go (too long) stays, saying why.
+            val notSent = model.outgoing.notSent[id]?.let { "Not sent: $it." }
+            val away = if (live) null else "Not connected to ${conversation.host}: send once it's back."
+            // Voice mode, where the agent takes spoken turns and a message can go: one tap asks for the
+            // microphone if the person has not given it, then opens it at once; the voice view follows
+            // the mode being on (Screens).
+            var voiceRefused by remember { mutableStateOf<String?>(null) }
+            val startVoice = { voiceRefused = model.voice.start(conversation) }
+            val askMicrophone = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+                if (granted) startVoice() else voiceRefused = VoiceSession.MICROPHONE_REFUSED
+            }
+            // Voice mode ended by itself here (its microphone failed, its agent takes no spoken turn any more): why.
+            val voiceEnded = model.voice.ended?.takeIf { it.key == ConversationKey(conversation.host, id) }?.why
+            val voiceContext = androidx.compose.ui.platform.LocalContext.current
+            val offersVoice = live && model.offersVoice(conversation) &&
+                ConversationKey(conversation.host, id).let { it !in model.deletion.pending && it !in model.deletion.deleted }
+            FileComposer(model, conversation) { attach, filesReady ->
+            Composer(
+                draft,
+                {
+                    unsent = null
+                    model.outgoing.write(id, it)
+                },
+                if (conversation.group) "Message the group, @ to address" else "Message $agent",
+                canSend = live && filesReady,
+                hasFiles = model.outgoing.files.draft(FileKey(conversation.host, id)).isNotEmpty(),
+                attachment = attach,
+                onVoice = if (!offersVoice) null else ({
+                    if (voiceContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startVoice()
+                    else askMicrophone.launch(android.Manifest.permission.RECORD_AUDIO)
+                }),
+                notice = listOfNotNull(unsent, notSent, voiceRefused, voiceEnded, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
+            ) {
+                // Cleared once handed to the connection; else it stays, to send again.
+                unsent = model.send(conversation, draft.trim())
+                // What the person just sent shows, wherever they had scrolled.
+                if (unsent == null) atNewest = true
+            }
+            }
+            }
+        },
+    ) { room ->
         // Newest first, drawn from the bottom up: the conversation stays
         // anchored at its last message when the keyboard opens or a message
         // arrives. What arrives fades in while the rest slides up.
         LazyColumn(
-            Modifier.weight(1f).onPlaced { runPlaces.list = it },
+            Modifier.fillMaxSize().onPlaced { runPlaces.list = it },
             state = list,
             reverseLayout = true,
-            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = listTop, bottom = listBottom),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp + room.calculateTopPadding(), bottom = 12.dp + room.calculateBottomPadding()),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.Bottom),
         ) {
             model.said[conversation.host]?.let { item(key = "said") { Arriving { SystemLine("The bridge said: $it") } } }
@@ -1941,7 +2071,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                     if (drawn == Drawn.TaskLine && event != null) {
                         Arriving {
                             TaskLineItem(conversation.host, line, event, { model.agentLabel(it) }, { model.tasks[it] }, { model.taskDetails.show(it) }) {
-                                Files(line.attachments, model.files) { model.fetch(conversation.host, it) }
+                                Files(conversation.host, line.attachments, model.files) { model.fetch(conversation.host, it) }
                             }
                         }
                         return@item
@@ -1963,7 +2093,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             speakerPhoto = line.agent?.let { PhotoKey(conversation.host, it.removePrefix("${conversation.host}/")) },
                             // A spoken message's file is its audio: not shown as a file.
                             files = line.shownAttachments.takeIf { it.isNotEmpty() }?.let { attached ->
-                                { Files(attached, model.files) { model.fetch(conversation.host, it) } }
+                                { Files(conversation.host, attached, model.files) { model.fetch(conversation.host, it) } }
                             },
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
@@ -2001,59 +2131,6 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 }
             }
         }
-        if (conversation.group) {
-            // Members to address, as the person types `@`.
-            val labels = handles.associateWith { model.agentLabel("$scope/$it") }
-            val members = remember(handles, draft, labels) { mentionsFor(handles, draft) { labels[it] ?: it } }
-            MentionSuggestions(members, { PhotoKey(conversation.host, "${conversation.agent}/$it") }, label = { labels[it] ?: it }) { model.unsent[id] = mentioned(draft, it) }
-            if (status != null) GroupStrip(status, turnOf) { model.stopGroup(conversation) }
-        } else {
-            // The agent's commands that match what is typed after `/`; picking one puts it in the field.
-            val known = model.commands["${conversation.host}/${conversation.agent}"].orEmpty()
-            val offered = remember(known, draft) { suggest(known, draft) }
-            CommandSuggestions(offered, draft.drop(1)) { model.unsent[id] = picked(it) }
-        }
-        // Not connected: write, but nothing goes until the host is back. A
-        // message the bridge did not get is back in the field, saying so; one
-        // that could not go (too long) stays, saying why.
-        val notSent = model.outgoing.notSent[id]?.let { "Not sent: $it." }
-        val away = if (live) null else "Not connected to ${conversation.host}: send once it's back."
-        // Voice mode, where the agent takes spoken turns and a message can go: one tap asks for the
-        // microphone if the person has not given it, then opens it at once; the voice view follows
-        // the mode being on (Screens).
-        var voiceRefused by remember { mutableStateOf<String?>(null) }
-        val startVoice = { voiceRefused = model.voice.start(conversation) }
-        val askMicrophone = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) startVoice() else voiceRefused = VoiceSession.MICROPHONE_REFUSED
-        }
-        // Voice mode ended by itself here (its microphone failed, its agent takes no spoken turn any more): why.
-        val voiceEnded = model.voice.ended?.takeIf { it.key == ConversationKey(conversation.host, id) }?.why
-        val voiceContext = androidx.compose.ui.platform.LocalContext.current
-        val offersVoice = live && model.offersVoice(conversation) &&
-            ConversationKey(conversation.host, id).let { it !in model.deletion.pending && it !in model.deletion.deleted }
-        FileComposer(model, conversation) { attach, filesReady ->
-        Composer(
-            draft,
-            {
-                unsent = null
-                model.outgoing.write(id, it)
-            },
-            if (conversation.group) "Message the group, @ to address" else "Message $agent",
-            canSend = live && filesReady,
-            hasFiles = model.outgoing.files.draft(FileKey(conversation.host, id)).isNotEmpty(),
-            attachment = attach,
-            onVoice = if (!offersVoice) null else ({
-                if (voiceContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startVoice()
-                else askMicrophone.launch(android.Manifest.permission.RECORD_AUDIO)
-            }),
-            notice = listOfNotNull(unsent, notSent, voiceRefused, voiceEnded, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
-        ) {
-            // Cleared once handed to the connection; else it stays, to send again.
-            unsent = model.send(conversation, draft.trim())
-            // What the person just sent shows, wherever they had scrolled.
-            if (unsent == null) atNewest = true
-        }
-        }
     }
     }
 }
@@ -2087,7 +2164,6 @@ private fun MentionSuggestions(offered: List<String>, photoOf: (String) -> Photo
         exit = fadeOut(Motion.exit()) + shrinkVertically(Motion.exit(), shrinkTowards = Alignment.Bottom),
     ) {
         Column(Modifier.fillMaxWidth().background(p.surface)) {
-            Hairline()
             offered.forEach { h ->
                 Row(
                     Modifier.fillMaxWidth().clickable(onClickLabel = "Address @$h") { onPick(h) }.padding(horizontal = 16.dp, vertical = 9.dp),
@@ -2118,7 +2194,6 @@ private fun GroupStrip(status: GroupStatus, turnOf: String?, onStop: () -> Unit)
     val p = palette
     val text = status.label(turnOf) ?: return
     Column(Modifier.fillMaxWidth()) {
-        Hairline()
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -2128,12 +2203,12 @@ private fun GroupStrip(status: GroupStatus, turnOf: String?, onStop: () -> Unit)
             Text(
                 text,
                 style = Type.small,
-                color = if (status.state == "working") p.accent else p.textMuted,
+                color = if (status.state == "working") p.text else p.textMuted,
                 maxLines = if (status.state == "stopped") Int.MAX_VALUE else 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            if (status.state == "working") TextLink("Stop", onStop) else Spacer(Modifier.height(44.dp))
+            if (status.state == "working") ActionButton("Stop", onGlass = true, onClick = onStop) else Spacer(Modifier.height(48.dp))
         }
     }
 }
@@ -2157,7 +2232,6 @@ private fun CommandSuggestions(offered: List<AgentCommand>, typed: String, onPic
         exit = fadeOut(Motion.exit()) + shrinkVertically(Motion.exit(), shrinkTowards = Alignment.Bottom),
     ) {
         Column(Modifier.fillMaxWidth().background(p.surface)) {
-            Hairline()
             LazyColumn(Modifier.fillMaxWidth().heightIn(max = 240.dp)) {
                 items(shown, key = { it.name }) { c ->
                     Column(
@@ -2344,7 +2418,8 @@ fun PairScreen(model: AppModel, back: () -> Unit, done: () -> Unit) {
             delay(1000)
         }
     }
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))) {
+    // Opaque, as before: a live viewfinder is no backdrop for glass. With the status bar's room taken here, as the root no longer does.
+    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.ime).union(WindowInsets.navigationBars))) {
         AppBar {
             IconButton(Glyphs.back, "Back", back)
             Text("Pair a host", style = Type.heading, color = p.text, modifier = Modifier.weight(1f))

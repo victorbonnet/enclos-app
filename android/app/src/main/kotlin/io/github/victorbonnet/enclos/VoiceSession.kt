@@ -30,7 +30,7 @@ internal interface VoiceHost {
     fun clip(c: Conversation): FilePhase
     fun dismissClip(c: Conversation, id: String)
     fun fetch(host: String, audio: Attachment)
-    fun file(id: String): FileState?
+    fun file(host: String, id: String): FileState?
     /** Whether the conversation's agent shows at work. */
     fun working(conversation: String): Boolean
     /** How many questions and runtime approvals of the conversation wait for the person. */
@@ -308,7 +308,7 @@ internal class VoiceSession(
         // Started once it is held: with its file already here it runs at once, to the next reply's own job.
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val fetched = withTimeoutOrNull(FETCH_MS) {
-                snapshotFlow { host.file(reply.id) }.first { it is FileState.Ready || it is FileState.Failed }
+                snapshotFlow { host.file(c.host, reply.id) }.first { it is FileState.Ready || it is FileState.Failed }
             }
             if (mine != plays) return@launch
             val file = (fetched as? FileState.Ready)?.file

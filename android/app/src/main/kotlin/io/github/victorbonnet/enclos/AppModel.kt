@@ -124,6 +124,9 @@ fun cachedFileName(name: String): String {
     return (safe.dropLast(extension.length).take(80 - extension.length) + extension).ifBlank { "file" }
 }
 
+/** A file a host keeps: its id is that host's alone, so two hosts' files with one id are two files. */
+data class AttachmentKey(val host: String, val id: String)
+
 /** Where a file stands on this phone. */
 sealed interface FileState {
     /** Being fetched: [done] of its bytes. */
@@ -146,7 +149,7 @@ data class Conversation(
     val titledBy: String? = null,
     /**
      * The agent's Home, which its bridge keeps: where what has no
-     * conversation of its own goes (cron jobs, the runtime's notices). Shown
+     * conversation of its own goes (routines, the runtime's notices). Shown
      * first, never hidden as empty.
      */
     val home: Boolean = false,
@@ -380,6 +383,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val said = mutableStateMapOf<String, String>()
     private val policyCache = application.getSharedPreferences("sandbox-policies", Context.MODE_PRIVATE)
     private val approvalCache = application.getSharedPreferences("policy-requests", Context.MODE_PRIVATE)
+    private val goalPrefs = application.getSharedPreferences("agent-goals", Context.MODE_PRIVATE)
+    internal val goals = Goals { address, value ->
+        saving.execute { goalPrefs.edit { putString(address, value) } }
+    }
     private val taskBoardPrefs = application.getSharedPreferences("task-board-links", Context.MODE_PRIVATE)
     internal val taskBoardLinks = TaskBoardLinks { changes ->
         saving.execute {
@@ -403,6 +410,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connected = ::connected,
         send = { host, command -> connections[host]?.send(command) == true },
         agents = { host -> agents.filter { it.host == host } },
+    )
+    internal val pause = PauseClient(
+        connected = ::connected,
+        send = { host, command -> connections[host]?.send(command) == true },
+        refreshSandboxes = { host -> provisioningClient.refreshProvisioning(host) },
+        later = { wait, action -> main.postDelayed({ action() }, wait) },
+        // The bridge sends `pause.state` at a sync: the way to read it again.
+        resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) },
     )
     private val sandboxes get() = provisioningClient.sandboxes
     val runtimes get() = provisioningClient.runtimes
@@ -528,13 +543,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         removed = ::removeConversation,
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         isDraft = { it.id in drafts },
+        cannotDelete = { c -> deletionUnsupported(c) },
     )
     val forgetting = AgentForgetting(
         connected = ::connected,
         supported = { host -> hostSupports(host, AGENT_FORGET) },
         send = { host, command -> connections[host]?.send(command) == true },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
-        removedAgent = taskBoardLinks::forget,
+        removedAgent = { taskBoardLinks.forget(it); goals.set(it.address, null) },
     )
     /** Whether hosts push to this phone: they do only to a person with no device connected. A test says so itself. */
     internal var pushOn: () -> Boolean = { PushTokens.current(getApplication()) != null }
@@ -555,7 +571,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun clip(c: Conversation) = outgoing.files.phase(FileKey(c.host, c.id))
         override fun dismissClip(c: Conversation, id: String) = outgoing.files.dismissSpoken(FileKey(c.host, c.id), id)
         override fun fetch(host: String, audio: Attachment) = this@AppModel.fetch(host, audio)
-        override fun file(id: String) = files[id]
+        override fun file(host: String, id: String) = files[AttachmentKey(host, id)]
         override fun working(conversation: String) = this@AppModel.working(conversation)
         override fun waiting(c: Conversation) = questions.questions.values.count { it.belongsTo(c) && it.state == QuestionState.Pending }
         override fun agentLabel(c: Conversation) = this@AppModel.agentLabel("${c.host}/${c.agent}")
@@ -600,10 +616,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             val cachedTasks = taskCache.all.values.mapNotNull { (it as? String)?.let { json -> AgentTask.kept(json) } }
                 .filter { t -> paired.any { it.name == t.host } }
             val recent = read { recent() }
+            val savedGoals = goalPrefs.all
             val savedBoardLinks = taskBoardPrefs.all
             // The connections open next: their HTTP client is built here, not on the main thread.
             BridgeConnection.prepare()
             ui {
+                goals.restore(savedGoals.filterKeys { key -> paired.any { it.name == AgentKey.of(key).host } })
                 taskBoardLinks.restore(savedBoardLinks)
                 cachedRequests.forEach { approvals[it.key] = it }
                 cachedPolicies.forEach { sandboxPolicies[it.address] = it }
@@ -797,6 +815,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     fun hostSupports(host: String, capability: String) = capability in hostCapabilities[host].orEmpty()
 
+    /**
+     * Whether an agent of [c] is known not to delete conversations: the host lists it with what its
+     * channel can do, and `conversation_delete` is not there. An agent the host has not reached yet
+     * lists nothing, and one it no longer lists is not known: the host answers for those.
+     */
+    fun deletionUnsupported(c: Conversation): Boolean =
+        (if (c.group) c.members else listOf(c.agent)).any { name ->
+            agents.any { it.host == c.host && it.name == name && it.capabilities.isNotEmpty() && "conversation_delete" !in it.capabilities }
+        }
+
     fun canReadAudit(host: String) = connected(host) && hostSupports(host, "audit")
 
     /** Refresh newest entries, or append the next page. No unknown requests to older bridges. */
@@ -890,7 +918,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis() / 1000
         val current = recentUsage[host] ?: RecentUsage()
         if (!current.due(now)) return
-        val request = message("usage.get", "since" to (now - UsageWindow.Day.seconds).coerceAtLeast(0))
+        val request = message("usage.get", "since" to (now - goalUsageWindow.seconds).coerceAtLeast(0))
         if (hostSupports(host, "usage.cost")) request.put("cost", true)
         val id = request.getString("id")
         recentUsage[host] = current.loading(id, now)
@@ -955,6 +983,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** What the agent at [address] (`host/sandbox/agent`) is doing, as its runtime reports it; none while it is idle. */
     fun activityOf(address: String): AgentActivity? = activities.of(address)
+
+    /**
+     * The labels of [sandbox]'s agents on [host] answering now: working on a
+     * conversation (the person's message not answered yet, or the runtime
+     * writing), or answering by their runtime's own activity. A routine or a
+     * task is not an answer.
+     */
+    fun answeringNow(host: String, sandbox: String): List<String> =
+        agents.filter { it.host == host && it.sandbox == sandbox }
+            .filter { a -> workingOn(a).isNotEmpty() || activityOf(a.address)?.doing?.any { it is Doing.Answering } == true }
+            .map { it.label }
 
     /** Whether [agent] shows at work, in its row and for Working only alike ([showsWorking]). */
     fun showsWorking(agent: Agent): Boolean = io.github.victorbonnet.enclos.showsWorking(workingOn(agent), activityOf(agent.address))
@@ -1265,23 +1304,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * message after the newest kept. [foreground] opens it, and [ended] again.
      */
     fun connect(host: Host) {
-        provisioningEnded(host.name)
-        auditEnded(host.name)
-        usageEnded(host.name)
-        agentNames.ended(host.name)
-        routines.ended(host.name)
-        models.ended(host.name)
-        questions.ended(host.name)
-        needsYou.ended(host.name)
-        reminderDismissals.ended(host.name)
-        heldTasks.ended(host.name)
-        quietDecisions.ended(host.name)
-        featureProgress.ended(host.name)
-        taskBoard.ended(host.name)
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
-        activities.ended(host.name)
-        tasks.ended(host.name)
-        taskDetails.ended(host.name)
+        connectionGone(host.name)
         // A connection replaced says nothing more ([ended] is not called): what went over it may be lost.
         connections.remove(host.name)?.let {
             it.close()
@@ -1324,48 +1348,61 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Everything that lived on [host]'s connection and is unknown without it:
+     * requests in flight end, and what only the bridge can say is asked again
+     * by the next connection. The one list: [connect] runs it for the
+     * connection it replaces, and [ended] for the one that ended, so a client
+     * added here is reset on both paths.
+     */
+    private fun connectionGone(host: String) {
+        auditEnded(host)
+        usageEnded(host)
+        provisioningEnded(host)
+        pause.ended(host)
+        deletion.ended(host)
+        forgetting.ended(host)
+        clearArchiveRequests(host, "The connection ended before the archive state was confirmed. Reconnect to check it.")
+        routines.ended(host)
+        models.ended(host)
+        questions.ended(host)
+        needsYou.ended(host)
+        reminderDismissals.ended(host)
+        heldTasks.ended(host)
+        quietDecisions.ended(host)
+        featureProgress.ended(host)
+        taskBoard.ended(host)
+        agentNames.ended(host)
+        agentImages.ended(host)
+        approvalsFresh[host] = false
+        policyConnectionEnded(host)
+        pendingApprovalActions.keys.filter { it.startsWith("$host/") }.forEach { pendingApprovalActions.remove(it) }
+        // Its agents' commands come again with the next connection.
+        commands.keys.filter { it.startsWith("$host/") }.forEach { commands.remove(it) }
+        // What its agents were doing is live state: unknown until the next connection says it.
+        activities.ended(host)
+        tasks.ended(host)
+        taskDetails.ended(host)
+        // Files being fetched from it stop; asked again, they go on from where they were.
+        fetching.keys.filter { it.host == host }.forEach {
+            fetching.remove(it)
+            asked.values.removeAll { key -> key == it }
+            files[it] = FileState.Failed("the connection ended")
+        }
+    }
+
+    /**
      * [host]'s connection ended: says why, and tries again while the app is
      * in the foreground, waiting longer after each failure (2 s, 4 s, … 60 s).
      * The phone ends connections on its own, such as when it locks.
      */
     private fun ended(host: Host, why: String) {
-        auditEnded(host.name)
-        usageEnded(host.name)
         connections.remove(host.name)
-        provisioningEnded(host.name)
-        deletion.ended(host.name)
-        forgetting.ended(host.name)
-        clearArchiveRequests(host.name, "The connection ended before the archive state was confirmed. Reconnect to check it.")
-        routines.ended(host.name)
-        models.ended(host.name)
-        questions.ended(host.name)
-        needsYou.ended(host.name)
-        reminderDismissals.ended(host.name)
-        heldTasks.ended(host.name)
-        quietDecisions.ended(host.name)
-        featureProgress.ended(host.name)
-        taskBoard.ended(host.name)
-        agentNames.ended(host.name)
-        agentImages.ended(host.name)
-        approvalsFresh[host.name] = false
-        policyConnectionEnded(host.name)
-        pendingApprovalActions.keys.filter { it.startsWith("${host.name}/") }.forEach { pendingApprovalActions.remove(it) }
+        connectionGone(host.name)
         links[host.name] = HostLink.Ended(why)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
         voice.disconnected(host.name)
         conversationWorkEnded(host.name)
-        // Its agents' commands come again with the next connection.
-        commands.keys.filter { it.startsWith("${host.name}/") }.forEach { commands.remove(it) }
-        // What its agents were doing is live state: unknown until the next connection says it.
-        activities.ended(host.name)
-        tasks.ended(host.name)
-        taskDetails.ended(host.name)
-        // Files being fetched from it stop; asked again, they go on from where they were.
-        fetching.filterValues { it.host == host.name }.keys.forEach {
-            fetching.remove(it)
-            files[it] = FileState.Failed("the connection ended")
-        }
         // Voice mode goes on with the screen off: its host is connected to again as in the foreground.
         if (!foreground && voice.active?.host != host.name) return
         val n = failures.getOrDefault(host.name, 0)
@@ -1434,6 +1471,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun received(host: Host, m: JSONObject) {
         if (taskBoard.received(host.name, m)) return
         if (provisioningClient.received(host.name, m)) return
+        if (pause.received(host.name, m)) return
         if (deletion.received(host.name, m)) return
         if (forgetting.received(host.name, m)) return
         val conversationId = m.optString("conversation")
@@ -1516,6 +1554,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 failures.remove(host.name)
                 links[host.name] = HostLink.Connected(m.optString("person"))
                 provisioningClient.authenticated(host.name, hostCapabilitiesIn(m))
+                pause.authenticated(host.name, hostCapabilitiesIn(m))
                 connections[host.name]?.send(message("agents"))
                 // The sync sends every task the bridge keeps for this person: those it does not are dropped at `synced`.
                 tasks.syncing(host.name)
@@ -1628,6 +1667,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 dropTasks(tasks.synced(host.name))
                 questions.synced(host.name)
                 heldTasks.synced(host.name)
+                pause.synced(host.name)
                 // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.
                 if (quietDecisions.quiet(host.name)) {
                     (heldTasks.cards.values.filter { it.host == host.name && it.state == HeldTaskState.Held }.map { it.agent } +
@@ -1672,7 +1712,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         steps.remove(id)?.let { line = line.copy(steps = it) }
                         turnUsage.remove(id)?.let { line = line.copy(usage = it) }
                     } else if (agents.none { it.host == host.name && it.name == agent && "typing" in it.capabilities }) {
-                        // A message on its own (a cron job's) while the agent
+                        // A message on its own (a routine's) while the agent
                         // works keeps the turn's steps and its working state;
                         // only a runtime that says nothing of its typing has
                         // no other sign that a turn ended.
@@ -1816,7 +1856,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 // An error about a file asked for fails that file; else it is the bridge's word.
-                val file = asked.remove(m.optString("of"))
+                // Only the host a file was asked of answers for it.
+                val file = asked[m.optString("of")]?.takeIf { it.host == host.name }?.also { asked.remove(m.optString("of")) }
                 if (file != null) {
                     fetching.remove(file)
                     files[file] = FileState.Failed(m.optString("message"))
@@ -2040,16 +2081,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     // part at a time, into the app's cache (never backed up), one folder per
     // attachment under the file's own name, which sharing shows.
 
-    /** By attachment id: on the phone, being fetched, or failed; none until it is asked for. */
-    val files = mutableStateMapOf<String, FileState>()
+    /** By host and attachment id: on the phone, being fetched, or failed; none until it is asked for. */
+    val files = mutableStateMapOf<AttachmentKey, FileState>()
     /** A file being fetched: from [host], [at] bytes of it written so far. */
     private class Fetch(val host: String, val a: Attachment, val at: Long)
 
-    /** By attachment id: the file being fetched. */
-    private val fetching = mutableMapOf<String, Fetch>()
+    /** By host and attachment id: the file being fetched. */
+    private val fetching = mutableMapOf<AttachmentKey, Fetch>()
     private val retiredFiles = mutableSetOf<Pair<String, String>>()
     /** By the id of the `attachment.get` sent for a file, the one part asked for at a time: its attachment. */
-    private val asked = mutableMapOf<String, String>()
+    private val asked = mutableMapOf<String, AttachmentKey>()
     /** Files are written here, one part after another, never on the main thread. */
     private val disk = Executors.newSingleThreadExecutor()
 
@@ -2066,8 +2107,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Fetches [a] from [host]'s bridge, or finds it on the phone; again after a failure. */
     fun fetch(host: String, a: Attachment) {
         if ((host to a.id) in retiredFiles) return
-        if (a.id in fetching) return
-        files[a.id] = FileState.Loading(0, a.size)
+        val key = AttachmentKey(host, a.id)
+        if (key in fetching) return
+        // No host sends a larger file: one that says so is not fetched, whatever it would send.
+        if (!Attachments.fetchable(a.size)) {
+            files[key] = FileState.Failed("it is larger than a host sends")
+            return
+        }
+        files[key] = FileState.Loading(0, a.size)
         // What a broken fetch left is kept: it goes on from there.
         disk.execute {
             val done = fileOf(host, a)
@@ -2080,42 +2127,54 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             ui {
                 if ((host to a.id) in retiredFiles) return@ui
                 when {
-                    found != null -> files[a.id] = FileState.Ready(found)
-                    a.id in fetching -> {}
+                    found != null -> files[key] = FileState.Ready(found)
+                    key in fetching -> {}
+                    // What was kept is more than the file: not a part of it. A tap starts again.
+                    have > a.size -> {
+                        disk.execute { partOf(host, a).delete() }
+                        files[key] = FileState.Failed("what was kept of it was not this file")
+                    }
                     else -> {
-                        files[a.id] = FileState.Loading(have, a.size)
-                        fetching[a.id] = Fetch(host, a, have)
-                        ask(host, a.id, have)
+                        files[key] = FileState.Loading(have, a.size)
+                        fetching[key] = Fetch(host, a, have)
+                        ask(key, have)
                     }
                 }
             }
         }
     }
 
-    private fun ask(host: String, id: String, offset: Long) {
-        val get = message("attachment.get", "attachment" to id, "offset" to offset)
-        asked.values.removeAll { it == id }
-        asked[get.getString("id")] = id
-        if (connections[host]?.send(get) != true) failed(id, "not connected")
+    private fun ask(key: AttachmentKey, offset: Long) {
+        val get = message("attachment.get", "attachment" to key.id, "offset" to offset)
+        asked.values.removeAll { it == key }
+        asked[get.getString("id")] = key
+        if (connections[key.host]?.send(get) != true) failed(key, "not connected")
     }
 
     /** The fetch of [id] stopped: a tap asks again, from what was written. */
-    private fun failed(id: String, why: String) {
+    private fun failed(id: AttachmentKey, why: String) {
         fetching.remove(id)
         asked.values.removeAll { it == id }
         files[id] = FileState.Failed(why)
     }
 
-    private fun received(host: Host, id: String, offset: Long, size: Long, data: String) {
+    private fun received(host: Host, attachment: String, offset: Long, size: Long, data: String) {
+        // Only the host the file was asked of sends its parts.
+        val id = AttachmentKey(host.name, attachment)
         val f = fetching[id] ?: return
         val bytes = try {
             decodeBytes(data)
         } catch (e: Exception) {
             return failed(id, "a part of it could not be read")
         }
-        when (val next = part(f.at, offset, bytes.size, size)) {
+        // The file is as large as its message said: no part makes it another size, or goes past it.
+        when (val next = part(f.at, offset, bytes.size, size, f.a.size)) {
             Part.Stale -> return
             Part.Wrong -> return failed(id, "a part of it came out of order")
+            Part.Oversize -> {
+                disk.execute { partOf(f.host, f.a).delete() }
+                return failed(id, "the host sent a part that does not fit the file's size")
+            }
             is Part.Write -> {
                 // Taken as written: a part repeated meanwhile is stale, not written twice.
                 fetching[id] = Fetch(f.host, f.a, next.at)
@@ -2139,7 +2198,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         when (outcome) {
                             null -> {
                                 files[id] = FileState.Loading(next.at, size)
-                                ask(host.name, id, next.at)
+                                ask(id, next.at)
                             }
                             is FileState.Failed -> failed(id, outcome.why)
                             else -> {
@@ -2227,23 +2286,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         awaitAnswer(out.getString("id"), c.id)
         return out.getString("id")
-    }
-
-    /**
-     * Sends [wav] in [c] as a spoken turn's voice clip: a message with one file, on the path of
-     * any message with files ([sendFiles]), with its receipt, refusals and unknown delivery. Why
-     * it did not start, or `null`.
-     */
-    internal fun sendSpokenClip(c: Conversation, wav: ByteArray): String? {
-        val state = outgoing.files
-        if (state.busy(c.host)) return "Wait for the current message."
-        if (!state.budget.reserve(wav.size)) return "The phone holds too many files to send."
-        val clip = SendFile(VOICE_NAME, VOICE_MIME, wav)
-        if (state.beginSpoken(FileKey(c.host, c.id), clip) == null) {
-            clip.releaseFrom(state.budget)
-            return "Retry or discard the original file message first."
-        }
-        return sendFiles(c, "", begun = true)
     }
 
     /** A message was handed to the connection in [conversation]: its agent shows at work until it answers. */
@@ -2491,7 +2533,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun retireFiles(host: String, ids: Collection<String>) {
         ids.forEach { id ->
             retiredFiles += host to id
-            fetching.remove(id); files.remove(id); asked.values.removeAll { it == id }
+            val key = AttachmentKey(host, id)
+            fetching.remove(key); files.remove(key); asked.values.removeAll { it == key }
         }
     }
 
@@ -2692,10 +2735,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             lastRead.remove(it)
         }
         reads.edit { ids.forEach { remove(it) } }
-        attached.forEach {
-            fetching.remove(it.id)
-            files.remove(it.id)
-        }
+        // Every file of the host, those of lines not read into memory included.
+        fetching.keys.removeAll { it.host == name }
+        asked.values.removeAll { it.host == name }
+        files.keys.filter { it.host == name }.forEach { files.remove(it) }
         // The files, off the main thread, after what is queued: those of the
         // messages shown, and those of messages kept but not read yet (the
         // second pass of the read may not have ended, or failed), before the
@@ -2743,6 +2786,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         approvalErrors.clear()
         saving.execute { approvalCache.edit { clear() } }
         activities.clear()
+        goals.clear()
+        saving.execute { goalPrefs.edit { clear() } }
         tasks.clear()
         taskDetails.close()
         saving.execute { taskCache.edit { clear() } }
@@ -2787,7 +2832,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Forgets what [host] sent, on screen and on the phone. */
     private fun forget(host: String) {
         provisioningEnded(host)
+        pause.forget(host)
         taskBoard.ended(host)
+        goals.forget(host)
         taskBoardLinks.forget(host)
         unreadable.remove(host)
         sandboxes.remove(host)

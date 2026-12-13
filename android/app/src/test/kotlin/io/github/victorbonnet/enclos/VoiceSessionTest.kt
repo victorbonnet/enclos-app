@@ -109,7 +109,7 @@ class VoiceSessionTest {
             if (phase.operation() == id) phase = FilePhase.Draft
         }
         override fun fetch(host: String, audio: Attachment) {}
-        override fun file(id: String) = files[id]
+        override fun file(host: String, id: String) = files[id]
         override fun working(conversation: String) = false
         override fun waiting(c: Conversation) = 0
         override fun agentLabel(c: Conversation) = "Ada"

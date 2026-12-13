@@ -71,4 +71,6 @@ object Glyphs {
     val stop = glyph("stop", fills = listOf(rect(6f, 6f, 12f, 12f)))
     /** Clear a field: an addition to the design's set. */
     val clear = glyph("clear", strokes = listOf("M6 6l12 12M18 6L6 18"))
+    /** Pause: two vertical bars, decorative. */
+    val pause = glyph("pause", strokes = listOf("M8 5v14M16 5v14"))
 }

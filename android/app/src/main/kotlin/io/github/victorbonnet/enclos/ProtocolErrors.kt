@@ -12,12 +12,14 @@ internal const val PROTOCOL_VERSION = 1L
  * `TO_DEVICE_TYPES`: a JVM test checks it against a copy of that list
  * (`to-device-types.txt`), and core-ffi's tests check the copy against the
  * pinned crate. Any other type is answered `unknown_type` ([inbound]).
+ * `artefacts.list` and `artefact.data` answer requests the app does not send
+ * yet: it knows the types and does nothing with them.
  */
 internal val BRIDGE_TYPES: Set<String> = setOf(
-    "ack", "agent.activity", "agent.avatar", "agent.name", "agents.list", "agents.removed.list", "approval", "attachment.data", "audit.list",
+    "ack", "agent.activity", "artefact.data", "artefacts.list", "agent.avatar", "agent.name", "agents.list", "agents.removed.list", "approval", "attachment.data", "audit.list",
     "authenticated", "commands", "conversation", "conversation.deleted", "error", "feature_progress", "group.state", "held_task", HELD_TASK_BOARD_LINK, "held_task.result",
     "held_tasks.status", "message", "message.heard", "model.response",
-    "open_items", "operation.progress", "pair.accepted", "pair.refused", "question", "question.result", "question.closed", "open_item.dismissed", "routine.response",
+    "open_items", "operation.progress", "pair.accepted", "pair.refused", "pause.result", "pause.state", "question", "question.result", "question.closed", "open_item.dismissed", "routine.response",
     "runtime.installed", "runtimes.list", "sandbox.created", "sandbox.policy", "sandbox.policy.preview",
     "sandboxes.list", "synced", "task", "task.detail", "task.removed", "tool", "typing", "usage", "usage.report",
 )

@@ -368,9 +368,8 @@ internal fun foldsError(text: String): Boolean = text.length > FOLDED_ERROR_CHAR
  */
 fun withoutAnswered(items: List<OpenItem>, cards: Map<HeldTaskKey, HeldTask>): List<OpenItem> = items.filterNot { item ->
     if (item.kind != "held_task" || item.agent == null) return@filterNot false
-    val card = cards[HeldTaskKey(item.host, item.agent, item.id)] ?: return@filterNot false
-    val indexed = item.version.removePrefix("held:").toLongOrNull() ?: return@filterNot false
-    card.state == HeldTaskState.Answered && card.revision >= indexed
+    val card = cards[HeldTaskKey(item.host, item.agent, item.id)]
+    decisionLocation(card, item) != DecisionLocation.NeedsYou
 }
 
 /**

@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
@@ -211,19 +210,24 @@ fun FeatureProgressScreen(model: AppModel, address: String, back: () -> Unit, no
     LaunchedEffect(address, online) { if (online) model.featureProgress.refresh(key.host, key.name) }
     val report = model.featureProgress.reports[key]
     val live = online && report?.availability == "current"
-    Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars)) {
-        AppBar {
-            IconButton(Glyphs.back, "Back", back)
-            Column(Modifier.weight(1f)) {
-                Text("Feature progress", style = Type.heading, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${key.host} · ${if (live) "live" else if (online) "connected" else "offline"}", style = Type.meta, color = p.textFaint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    GlassScaffold(
+        insets = WindowInsets.navigationBars,
+        top = {
+            AppBar {
+                IconButton(Glyphs.back, "Back", back)
+                Column(Modifier.weight(1f)) {
+                    Text("Feature progress", style = Type.heading, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("${key.host} · ${if (live) "live" else if (online) "connected" else "offline"}", style = Type.meta, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Box(Modifier.clip(Shapes.pill).background(p.surface).padding(6.dp)) {
+                    ConnectionDot(online)
+                }
+                Spacer(Modifier.width(8.dp))
             }
-            ConnectionDot(online)
-            Spacer(Modifier.width(8.dp))
-        }
-        Hairline()
+        },
+    ) { room ->
         Column(
-            Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room).padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             val snapshot = report?.snapshot

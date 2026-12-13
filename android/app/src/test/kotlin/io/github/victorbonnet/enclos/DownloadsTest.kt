@@ -987,14 +987,14 @@ class DownloadsTest {
         val garbage = File.createTempFile("enclos-undecodable", ".png").apply { writeBytes("not an image".toByteArray()) }
         val fresh = File.createTempFile("enclos-undecodable-fresh", ".png").apply { writeBytes("still not an image".toByteArray()) }
         val store = FakeDownloadStore()
-        val states = androidx.compose.runtime.mutableStateMapOf<String, FileState>()
+        val states = androidx.compose.runtime.mutableStateMapOf<AttachmentKey, FileState>()
         var fetches = 0
         try {
             val attachment = Attachment("att-undecodable", "image/png", "photo.png", garbage.length())
-            states[attachment.id] = FileState.Ready(garbage)
+            states[AttachmentKey("mac", attachment.id)] = FileState.Ready(garbage)
             compose.setContent {
                 CompositionLocalProvider(LocalDownloadStore provides store) {
-                    io.github.victorbonnet.enclos.ui.Files(listOf(attachment), states) { fetches++ }
+                    io.github.victorbonnet.enclos.ui.Files("mac", listOf(attachment), states) { fetches++ }
                 }
             }
             // The image does not decode: its line, with a Download control, stands in for it.
@@ -1007,9 +1007,9 @@ class DownloadsTest {
             compose.waitForIdle()
             assertEquals(1, fetches)
             assertEquals(0, store.beginCalls)
-            states[attachment.id] = FileState.Loading(0, fresh.length())
+            states[AttachmentKey("mac", attachment.id)] = FileState.Loading(0, fresh.length())
             compose.waitForIdle()
-            states[attachment.id] = FileState.Ready(fresh)
+            states[AttachmentKey("mac", attachment.id)] = FileState.Ready(fresh)
             untilMain { store.completed.isNotEmpty() && ShadowToast.getTextOfLatestToast() != null }
             compose.waitForIdle()
             assertEquals(1, store.beginCalls)
