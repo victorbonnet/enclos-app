@@ -55,7 +55,7 @@ class RuntimeUpdateScreenshotTest {
             Text("‹  workshop", style = Type.label, color = p.accent)
             Gap(20.dp)
             Text("workshop", style = Type.titleLarge, color = p.text)
-            Text(if (state == State.Success) "Hermes 0.23.2 · studio" else "Hermes 0.23.1 · studio", style = Type.code, color = p.textFaint)
+            Text(if (state == State.Success || state == State.Partial) "Hermes 0.23.2 · studio" else "Hermes 0.23.1 · studio", style = Type.code, color = p.textFaint)
             Gap(22.dp)
             if (state != State.ConfirmUnknown && state != State.ConfirmKnown && state != State.ConfirmZero) {
                 SectionLabel("Agents · 2")
@@ -63,7 +63,7 @@ class RuntimeUpdateScreenshotTest {
                 Gap(22.dp)
             }
             SectionLabel("Runs on")
-            InfoLine("Runtime", if (state == State.Success) "Hermes 0.23.2" else "Hermes 0.23.1")
+            InfoLine("Runtime", if (state == State.Success || state == State.Partial) "Hermes 0.23.2" else "Hermes 0.23.1")
             InfoLine("Latest", when (state) {
                 State.Unsupported -> "Not available from this host"
                 State.NoLatest -> "Latest version not available"
@@ -77,7 +77,7 @@ class RuntimeUpdateScreenshotTest {
             }
             if (state == State.Progress || state == State.Submitting) {
                 Gap(16.dp)
-                StatusCard(if (state == State.Submitting) "Waiting for host…" else "Updating runtime…", if (state == State.Submitting) "The host has not confirmed that the update started." else "The host accepted the update. Runtime services are stopped.", busy = true)
+                StatusCard(if (state == State.Submitting) "Waiting for host…" else "Updating runtime…", if (state == State.Submitting) "The host has not confirmed that the update started." else "The host accepted the update. The runtime update is in progress.", busy = true)
             }
             if (state == State.Success) {
                 Gap(16.dp)
@@ -125,6 +125,7 @@ class RuntimeUpdateScreenshotTest {
                         if (state == State.ConfirmUnknown) Text("The number of running tasks could not be determined.", style = Type.small)
                         else if (state == State.ConfirmZero) Text("No active tasks were reported.", style = Type.small)
                         else Text("This count is a snapshot of activity entries, not all sessions.", style = Type.small)
+                        Text("Running turns and tasks will be interrupted; they are not drained or awaited.", style = Type.small)
                         Text("Runtime services stop and all open sessions end, even if no tasks are reported.", style = Type.small)
                         Text("Installed: 0.23.1 → Available: 0.23.2", style = Type.code)
                     }
