@@ -8,8 +8,11 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +21,9 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -31,6 +37,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import io.github.victorbonnet.enclos.ui.LocalAgentPictures
+import io.github.victorbonnet.enclos.ui.ThemeChoice
 import okhttp3.internal.platform.Platform
 import org.json.JSONArray
 import org.json.JSONObject
@@ -38,6 +45,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -62,25 +71,24 @@ import java.util.concurrent.TimeUnit
  * `agent.activity` JSON. The authenticated path stays
  * [ConnectedNeedsYouCaptureTest]'s, untouched here.
  *
- * Everything the test runs on is its own, made after read-only checks and
- * given back whatever stopped it ([Owned]):
- * - The Activity: the empty `androidx.activity.ComponentActivity` the debug
- *   manifest already keeps, non-exported, for Compose tests in the app's own
- *   process (`src/debug/AndroidManifest.xml`); never [MainActivity], so no
- *   `foreground()`, reconnect, lock, intent handling or push permission runs.
- *   The test sets its content.
- * - The model: one [AppModel] made by the test in a [ViewModelStore] it owns
- *   (not the Activity's), on an [IsolatedData] application whose preferences
- *   carry a per-run prefix and whose files, cache and database live under a
- *   per-run folder; any other storage call is refused and fails the test.
- *   The folder is made by the run itself, with one `mkdir`, before the model:
- *   one found there is refused and kept as it is, and only a folder the run
- *   made is removed, never following a link ([OwnedRoot]).
- *   [Store]'s database is checked open on this run's file, by name and path,
- *   after the model's start and after the scenario, and deleted with the folder.
- *   The Keystore is per app, not per context: a model's start deletes the
- *   device keys no host of its own data names, so the test refuses, before
- *   making anything, a target holding any device key.
+ * The original [working_count_native_ui_over_simulated_connected_model] case
+ * remains a synthetic `ComponentActivity` fixture with a test-owned
+ * [ViewModelStore] and content. It does not cover MainActivity's system window.
+ * The opt-in [captureMainActivityWorkingCountEdges] case instead starts the
+ * real [MainActivity] and supplies its model in MainActivity's own
+ * [ViewModelStore] before creation; it does not replace production content.
+ * Both paths use [Owned] and a per-run [IsolatedData] application with
+ * read-only storage/key preflights, a uniquely owned folder, connection
+ * guards and cleanup. The MainActivity case additionally starts foreground
+ * with no paired hosts, then seeds only in-memory presentation state through
+ * the model's existing owners. No credentials or usable host URL are used.
+ * The model's storage access is limited to the unique per-run folder and
+ * prefixed preferences; unexpected storage access fails the test. The folder
+ * is created with one `mkdir`; an existing folder is refused and retained,
+ * and only a folder the run created is removed, without following a link
+ * ([OwnedRoot]). [Store]'s database is checked open on the run's file by name
+ * and path, and the Keystore is checked so test setup cannot delete a
+ * pre-existing device key.
  *
  * What a failure means, by its first word:
  * - `REFUSED`: the target is not one this test may run on; nothing was made.
@@ -97,10 +105,14 @@ import java.util.concurrent.TimeUnit
  * `foreground` and `failures` to show no connection was opened, and its
  * executors and [Store] to end them.
  *
- * Not covered: the authenticated transport, sync and ordering, event
- * delivery, the no-host and large-text screens, edge-to-edge insets (the test
- * Activity is not MainActivity's window), rotation, process death, TalkBack
- * speech, a physical phone and iOS.
+ * Not covered: authenticated transport, sync and ordering, or event delivery.
+ * The MainActivity capture covers only its fixed test startup/teardown and the
+ * selected count state in four VM navigation/theme configurations. It records
+ * window and bar settings and takes a full-display screenshot; it does not
+ * assert that content stays clear of each inset. No-host and large-text states
+ * are not covered. Neither scenario covers rotation, process death, TalkBack
+ * speech, a physical phone or iOS. The ComponentActivity scenario does not
+ * establish MainActivity's edge-to-edge behavior.
  */
 @RunWith(AndroidJUnit4::class)
 class AgentsWorkingCountSimulatedModelTest {
@@ -160,13 +172,189 @@ class AgentsWorkingCountSimulatedModelTest {
         throwAll(failed, notGivenBack + listOfNotNull(notAsBefore))
     }
 
+    @Test
+    fun mainActivityStartsWithTheIsolatedModelBeforeAnyHostIsSeeded() {
+        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        assumeFalse(PushSetup.configured)
+        withOwnedMain { owned, activity ->
+            onMain {
+                assertSame(owned.model, ViewModelProvider(activity)[AppModel::class.java])
+                assertSame(owned.data, owned.model!!.getApplication<Application>())
+                assertTrue(owned.model!!.paired.isEmpty())
+                assertTrue(owned.model!!.privateField<Boolean>("foreground"))
+                assertEquals(Stage.RESUMED, ActivityLifecycleMonitorRegistry.getInstance().getLifecycleStageOf(activity))
+            }
+            owned.assertClientIdle("MainActivity startup without hosts")
+        }
+    }
+
+    /** Opt-in capture on the disposable VM. The system navigation and theme are set before launch. */
+    @Test
+    fun captureMainActivityWorkingCountEdges() {
+        val args = InstrumentationRegistry.getArguments()
+        val revision = args.getString("edgeRevision")
+        assumeTrue("Requires the disposable VM capture arguments", revision != null)
+        require(revision!!.matches(Regex("[0-9a-f]{40}"))) { "Expected a full source revision" }
+        val run = requireNotNull(args.getString("edgeRun"))
+        require(run.matches(Regex("[a-zA-Z0-9_-]{1,80}"))) { "Invalid evidence directory name" }
+        val navigation = args.getString("edgeNavigation")
+        require(navigation in listOf("gesture", "three-button"))
+        val theme = args.getString("edgeTheme")
+        require(theme in listOf("light", "dark"))
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+        check(!PushSetup.configured) { "REFUSED: push configured" }
+
+        withOwnedMain { owned, activity ->
+            val model = owned.model!!
+            val synthetic = Synthetic(owned.nonce)
+            // Startup and foreground have both completed with no paired hosts. Even if a
+            // future code path tries to connect, this URL cannot build an HTTP request.
+            seed(model, synthetic, url = "")
+            assertPreconditions(owned, synthetic, foreground = true)
+            owned.ui.clickUnique("Agents tab") { it.clickable && it.desc == "Agents" }
+            owned.ui.waitNode("three fixture agents") { it.visible && it.desc == "3 agents total" }
+            assertCount(owned.ui, 2, "edge capture", enabled = true, label = EXPAND, state = "Collapsed")
+            settle()
+
+            val evidence = File(requireNotNull(target.getExternalFilesDir(null)), "working-count-edges-$run")
+            check(evidence.mkdir()) { "Evidence directory already exists or could not be created: $evidence" }
+            val window = onMain {
+                assertSame(model, ViewModelProvider(activity)[AppModel::class.java])
+                assertEquals(ThemeChoice.System, model.theme.value)
+                describeEdgeWindow(activity, dark = theme == "dark", gesture = navigation == "gesture")
+            }
+            val details = "revision=$revision activity=${activity.javaClass.name} package=${target.packageName} " +
+                "testPackage=${instrumentation.context.packageName} api=${Build.VERSION.SDK_INT} " +
+                "navigation=$navigation theme=$theme count=2 total=3 state=Collapsed $window"
+            note(details)
+            File(evidence, "window.txt").writeText("$details\n")
+            File(evidence, "hierarchy.txt").printWriter().use { out ->
+                owned.ui.nodes().forEach { node ->
+                    out.println("  ".repeat(node.depth) + "${node.className} ${node.bounds} visible=${node.visible} " +
+                        "enabled=${node.enabled} text=${node.text} description=${node.desc} state=${node.state}")
+                }
+            }
+            val image = checkNotNull(instrumentation.uiAutomation.takeScreenshot()) { "No full-display screenshot" }
+            try {
+                assertEquals(window.width, image.width)
+                assertEquals(window.height, image.height)
+                File(evidence, "display.png").outputStream().use {
+                    check(image.compress(Bitmap.CompressFormat.PNG, 100, it)) { "PNG encoding failed" }
+                }
+            } finally {
+                image.recycle()
+            }
+            assertNoConnection(owned, synthetic, "after screenshot", foreground = true)
+            val offline = "No model connections or failures, no running/queued bridge calls or pooled connections, push disabled"
+            note(offline)
+            File(evidence, "window.txt").appendText("$offline\n")
+            owned.assertIsolatedDatabase("after screenshot")
+        }
+    }
+
+    private data class EdgeWindow(val width: Int, val height: Int, val settings: String) {
+        override fun toString() = settings
+    }
+
+    @Suppress("DEPRECATION")
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    private fun describeEdgeWindow(activity: MainActivity, dark: Boolean, gesture: Boolean): EdgeWindow {
+        val window = activity.window
+        val decor = window.decorView
+        check(decor.hasWindowFocus()) { "MainActivity does not own the focused window" }
+        val bounds = activity.windowManager.currentWindowMetrics.bounds
+        assertEquals(activity.windowManager.maximumWindowMetrics.bounds, bounds)
+        val position = IntArray(2).also(decor::getLocationOnScreen)
+        assertEquals(bounds, Rect(position[0], position[1], position[0] + decor.width, position[1] + decor.height))
+        val insets = checkNotNull(decor.rootWindowInsets)
+        val status = WindowInsets.Type.statusBars()
+        val nav = WindowInsets.Type.navigationBars()
+        check(insets.isVisible(status) && insets.isVisible(nav)) { "Both system bars must be visible" }
+        check(insets.getInsets(status).top > 0 && insets.getInsets(nav).bottom > 0) { "Expected portrait bar insets" }
+        val navMode = activity.resources.getIdentifier("config_navBarInteractionMode", "integer", "android")
+        val actualMode = activity.resources.getInteger(navMode)
+        assertEquals("Android navigation interaction mode", if (gesture) 2 else 0, actualMode)
+        val config = activity.resources.configuration
+        assertEquals("Activity night configuration", if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO,
+            config.uiMode and Configuration.UI_MODE_NIGHT_MASK)
+        val appearance = checkNotNull(window.insetsController).systemBarsAppearance
+        val lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        assertEquals("System bar icon appearance", if (dark) 0 else lightBars, appearance and lightBars)
+        assertEquals(Color.TRANSPARENT, window.statusBarColor)
+        assertEquals(Color.TRANSPARENT, window.navigationBarColor)
+        assertFalse(window.isNavigationBarContrastEnforced)
+        assertEquals(0, window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE)
+        return EdgeWindow(bounds.width(), bounds.height(),
+            "bounds=$bounds navMode=$actualMode uiMode=${config.uiMode} fontScale=${config.fontScale} " +
+                "densityDpi=${config.densityDpi} statusInsets=${insets.getInsets(status)} navInsets=${insets.getInsets(nav)} " +
+                "systemGestures=${insets.getInsets(WindowInsets.Type.systemGestures())} appearance=$appearance " +
+                "statusColor=${window.statusBarColor} navColor=${window.navigationBarColor} " +
+                "statusContrast=${window.isStatusBarContrastEnforced} navContrast=${window.isNavigationBarContrastEnforced} " +
+                "flags=${window.attributes.flags}")
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
+    private fun withOwnedMain(block: (Owned, MainActivity) -> Unit) {
+        val owned = Owned(UUID.randomUUID().toString().take(8))
+        val app = target.applicationContext as Application
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+                if (activity !is MainActivity) return
+                check(owned.activity == null) { "Capture requires a single MainActivity instance" }
+                owned.activity = activity
+                // MainActivity's normal by viewModels() lookup will find this instance.
+                owned.makeModelIn(activity.viewModelStore)
+            }
+
+            override fun onActivityPreStarted(activity: Activity) {
+                if (activity === owned.activity) check(owned.model!!.paired.isEmpty()) {
+                    "Synthetic hosts must never enter MainActivity.onStart"
+                }
+            }
+
+            override fun onActivityPreStopped(activity: Activity) {
+                if (activity === owned.activity) owned.model?.paired?.clear()
+            }
+
+            override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+            override fun onActivityStarted(activity: Activity) = Unit
+            override fun onActivityResumed(activity: Activity) = Unit
+            override fun onActivityPaused(activity: Activity) = Unit
+            override fun onActivityStopped(activity: Activity) = Unit
+            override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+            override fun onActivityDestroyed(activity: Activity) = Unit
+        }
+        var failed: Throwable? = null
+        try {
+            owned.refuseOrRecord()
+            owned.data.makeRoot()
+            onMain { app.registerActivityLifecycleCallbacks(callbacks) }
+            val intent = Intent().setClassName(target, MainActivity::class.java.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val activity = instrumentation.startActivitySync(intent) as MainActivity
+            assertSame(activity, owned.activity)
+            owned.awaitModel()
+            poll("MainActivity resumed", 20) { onMain { owned.resumed()?.takeIf { it === activity } } }
+            block(owned, activity)
+        } catch (t: Throwable) {
+            failed = t
+        }
+        val cleanup = try {
+            val errors = owned.release()
+            val drift = if (owned.recorded) runCatching { owned.assertAsBefore() }.exceptionOrNull() else null
+            errors + listOfNotNull(drift)
+        } finally {
+            onMain { app.unregisterActivityLifecycleCallbacks(callbacks) }
+        }
+        throwAll(failed, cleanup)
+    }
+
     // ---- the simulated precondition
 
     /** On the main thread, as the bridge's messages are: a paired host marked connected, its three agents, and their activity. */
-    private fun seed(model: AppModel, s: Synthetic) = onMain {
+    private fun seed(model: AppModel, s: Synthetic, url: String = "https://${s.host}.invalid") = onMain {
         val now = System.currentTimeMillis() / 1000
         // In memory only: Hosts is not written, and no connection exists for it.
-        model.paired.add(Host(s.host, "https://${s.host}.invalid", ByteArray(32), "d-${s.host}", ByteArray(0), "simulated-${s.nonce}", ByteArray(0)))
+        model.paired.add(Host(s.host, url, ByteArray(32), "d-${s.host}", ByteArray(0), "simulated-${s.nonce}", ByteArray(0)))
         model.links[s.host] = HostLink.Connected("simulated-person")
         listOf(s.alpha to s.alphaLabel, s.beta to s.betaLabel, s.gamma to s.gammaLabel).forEach { (name, label) ->
             model.agents.add(Agent(s.host, name, "hermes", listOf("typing", "activity"), displayName = label))
@@ -184,7 +372,7 @@ class AgentsWorkingCountSimulatedModelTest {
         "since" to since,
     )
 
-    private fun assertPreconditions(owned: Owned, s: Synthetic) {
+    private fun assertPreconditions(owned: Owned, s: Synthetic, foreground: Boolean = false) {
         val model = owned.model!!
         onMain {
             setup(model.getApplication<Application>() === owned.data) { "the model's application is not the test's isolated data" }
@@ -199,16 +387,16 @@ class AgentsWorkingCountSimulatedModelTest {
             setup(model.activityOf("${s.host}/${s.gamma}") == null) { "gamma expected idle: ${model.activityOf("${s.host}/${s.gamma}")}" }
             setup(!model.agentsWorkingOnly.value) { "Working only expected off at start" }
         }
-        assertNoConnection(owned, s, "after seeding")
+        assertNoConnection(owned, s, "after seeding", foreground)
         note("preconditions: 1 host (simulated Connected), 3 agents, 2 working (task, routine), 1 idle")
     }
 
-    /** No connection was opened or asked for: the model holds none, is not in the foreground, and the production HTTP client made no call. */
-    private fun assertNoConnection(owned: Owned, s: Synthetic, stage: String) {
+    /** No connection was opened or asked for: model state and the bridge HTTP client remain idle. */
+    private fun assertNoConnection(owned: Owned, s: Synthetic, stage: String, foreground: Boolean = false) {
         val model = owned.model!!
         onMain {
             setup(model.privateField<Map<*, *>>("connections").isEmpty()) { "$stage: the model holds a connection: ${model.privateField<Map<*, *>>("connections").keys}" }
-            setup(!model.privateField<Boolean>("foreground")) { "$stage: the model is in the foreground" }
+            setup(model.privateField<Boolean>("foreground") == foreground) { "$stage: expected foreground=$foreground" }
             setup(model.privateField<Map<*, *>>("failures").isEmpty()) { "$stage: the model counted connection failures" }
             setup(model.links.toMap() == mapOf(s.host to HostLink.Connected("simulated-person"))) { "$stage: links ${model.links.toMap()}" }
         }
@@ -422,18 +610,24 @@ class AgentsWorkingCountSimulatedModelTest {
         fun makeModel() {
             // The run's folder first, made by this run or refused (kept): every storage getter of [data] needs it.
             data.makeRoot()
-            onMain {
-                val owner = ViewModelStore().also { store = it }
-                val made = ViewModelProvider(owner, object : ViewModelProvider.Factory {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun <T : ViewModel> create(modelClass: Class<T>): T = AppModel(data) as T
-                })[AppModel::class.java]
-                model = made
-                // Recorded at once, to be ended whatever fails next.
-                listOf("saving", "work", "disk").forEach { executors += it to made.privateField<ExecutorService>(it) }
-                executors += "agentImages.io" to made.agentImages.privateField<ExecutorService>("io")
-                modelStore = made.privateField<Store>("store")
-            }
+            onMain { makeModelIn(ViewModelStore()) }
+            awaitModel()
+        }
+
+        /** Called on the main thread, before the owning Activity asks for its model. */
+        fun makeModelIn(owner: ViewModelStore) {
+            store = owner
+            val made = ViewModelProvider(owner, object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = AppModel(data) as T
+            })[AppModel::class.java]
+            model = made
+            listOf("saving", "work", "disk").forEach { executors += it to made.privateField<ExecutorService>(it) }
+            executors += "agentImages.io" to made.agentImages.privateField<ExecutorService>("io")
+            modelStore = made.privateField<Store>("store")
+        }
+
+        fun awaitModel() {
             val model = model!!
             poll("the model's start (its isolated cache read)", 20) { if (onMain { model.ready }) Unit else null }
             onMain {
@@ -600,7 +794,10 @@ class AgentsWorkingCountSimulatedModelTest {
     )
 
     /**
-     * The test Activity's window, through [android.app.UiAutomation]'s active window, the app's package only; no service flag is changed.
+     * The active window of the Activity under test ([MainActivity] for the
+     * native edge capture, otherwise the synthetic [ComponentActivity]),
+     * through [android.app.UiAutomation]; restricted to the app's package.
+     * No service flag is changed.
      *
      * Node ownership: every [AccessibilityNodeInfo] a walk obtains (the root
      * and each `getChild`) is the walk's own copy (the interaction client
