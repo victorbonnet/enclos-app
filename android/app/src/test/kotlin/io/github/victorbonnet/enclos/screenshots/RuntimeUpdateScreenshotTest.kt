@@ -55,7 +55,7 @@ class RuntimeUpdateScreenshotTest {
             Text("‹  workshop", style = Type.label, color = p.accent)
             Gap(20.dp)
             Text("workshop", style = Type.titleLarge, color = p.text)
-            Text("Hermes 0.23.1 · studio", style = Type.code, color = p.textFaint)
+            Text(if (state == State.Success) "Hermes 0.23.2 · studio" else "Hermes 0.23.1 · studio", style = Type.code, color = p.textFaint)
             Gap(22.dp)
             if (state != State.ConfirmUnknown && state != State.ConfirmKnown && state != State.ConfirmZero) {
                 SectionLabel("Agents · 2")
@@ -67,7 +67,7 @@ class RuntimeUpdateScreenshotTest {
             InfoLine("Latest", when (state) {
                 State.Unsupported -> "Not available from this host"
                 State.NoLatest -> "Latest version not available"
-                State.Current -> "Latest version not available"
+                State.Current -> "0.23.1 · current"
                 else -> "0.23.2 available · not checked with this host's enclos yet"
             })
             if (state == State.Available || state == State.ConfirmUnknown || state == State.ConfirmKnown || state == State.ConfirmZero) {
@@ -76,7 +76,7 @@ class RuntimeUpdateScreenshotTest {
             }
             if (state == State.Progress || state == State.Submitting) {
                 Gap(16.dp)
-                StatusCard(if (state == State.Submitting) "Waiting for host…" else "Updating runtime…", "Runtime services are stopped. The host may still be updating.", busy = true)
+                StatusCard(if (state == State.Submitting) "Waiting for host…" else "Updating runtime…", if (state == State.Submitting) "The host has not confirmed that the update started." else "The host accepted the update. Runtime services are stopped.", busy = true)
             }
             if (state == State.Success) {
                 Gap(16.dp)
