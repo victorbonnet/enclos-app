@@ -27,6 +27,25 @@ import io.github.victorbonnet.enclos.ui.*
 /** What every held task's card says first, in the app's words. */
 const val HELD_TASK_FRAME = "Held task · the runtime keeps it; resuming changes no access"
 
+@Composable
+internal fun TeamHeldTaskLine(card: HeldTask, waitingOn: String, now: Long, open: () -> Unit) {
+    val p = palette
+    Row(
+        Modifier.fillMaxWidth()
+            .defaultMinSize(minHeight = 48.dp)
+            .clickable(role = Role.Button, onClickLabel = "Open task", onClick = open)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(card.title, style = Type.label, color = p.text)
+            Text("Held · ${Times.ago(card.since, now)} · Waiting on $waitingOn", style = Type.small, color = p.textMuted)
+        }
+        Text("Open task", style = Type.label, color = p.accent)
+    }
+}
+
 /**
  * A held task's card, in its agent's Home at the message that introduced it (or, with no such
  * message, below the history: [HeldTaskClient.unlinked]): the runtime's title, reason and last

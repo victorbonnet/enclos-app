@@ -339,6 +339,55 @@ fun heldTaskIntroductions(lines: List<Line>): Map<String, Long> = buildMap {
     }
 }
 
+private const val SNAPSHOT_HELD_INTRODUCTION = "A task is held. Open its card for details."
+
+internal fun Line.isSoleHeldTaskIntroduction(card: HeldTask, snapshot: Boolean): Boolean =
+    from == "agent" && kind == "notify" && heldTask == card.task &&
+        agent == null && question == null && attachments.isEmpty() && suggestedReplies.isEmpty() &&
+        taskEvent == null && steps.isEmpty() && usage == null && card.ask == null && card.answer == null &&
+        time >= card.since && (if (snapshot) text == SNAPSHOT_HELD_INTRODUCTION
+        else text != SNAPSHOT_HELD_INTRODUCTION && card.matchesIntroductionText(text))
+
+/**
+ * The bridge's generated fallback text (`held_task_store::held_text`).
+ * An older introduction whose card details have since changed stays readable.
+ */
+internal fun HeldTask.matchesIntroductionText(text: String): Boolean {
+    if (text == SNAPSHOT_HELD_INTRODUCTION) return true
+    val question = ask
+    if (question != null) return text == buildString {
+        append(question.decision)
+        if (question.blocked.isNotEmpty()) append("\n${question.blocked}")
+        question.choices.forEachIndexed { index, choice ->
+            append("\n${index + 1}. $choice")
+            if (index == question.recommended) append(" (recommended)")
+        }
+        append("\nHeld task: $title")
+    }
+    val introduction = buildString {
+        append("Held task: ${title}\n${reason}")
+        assignee?.let { append("\nAssigned to $it.") }
+        lastError?.let { append("\nLast error: $it") }
+        if (!resumable) {
+            append("\n").append(resume.ifEmpty { "This task cannot be resumed from the app." })
+        } else if (resume.isNotEmpty()) {
+            append("\nResume: ${resume}")
+        }
+    }
+    return text == introduction
+}
+
+/** Legacy index rows can explicitly report team ownership without snapshot availability. */
+internal fun NeedsYou.currentTeamHold(card: HeldTask): OpenItem? {
+    if (freshHosts[card.host] != true || card.state != HeldTaskState.Held) return null
+    return items[heldItemKey(card)]?.takeIf { row ->
+        row.host == card.host && row.kind == "held_task" && row.agent == card.agent &&
+            row.id == card.task && row.conversation == card.conversation && !row.expired &&
+            row.waitsOn == WaitsOn.Team && !row.ownershipUnknown && row.version == "held:${card.revision}" &&
+            row.since == card.since && (row.availability == null || row.availability == "current")
+    }
+}
+
 /**
  * What a card says of its state. [here] when this phone holds the runtime's confirmation of its
  * own resume (kept in memory only: after a restart, or a lost answer, the card cannot tell which

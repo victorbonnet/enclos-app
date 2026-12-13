@@ -22,11 +22,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import io.github.victorbonnet.enclos.ui.ProvideDownloadVisit
 import io.github.victorbonnet.enclos.ui.ThemeChoice
+import io.github.victorbonnet.enclos.ui.MarkdownText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -641,8 +643,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
     val activity = model.activityOf(entry.address)
     val busy = working.isNotEmpty() || activity != null
     val home = entry.home
-    val homeLines = home?.let { model.lines[it.id] }.orEmpty()
-    val last = previewOf(homeLines)
+    val last = home?.let(model::conversationPreview)
     val unread = home?.let { model.unread(it.id) } ?: 0
     val newest = model.lastAt(entry.address, archived)
     val line = p.lineStrong
@@ -2040,6 +2041,16 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                         return@item
                     }
+                    val compact = model.compactHeldTask(conversation, line, introductions)
+                    if (compact != null) {
+                        Arriving {
+                            val waitingOn = compact.assignee ?: agent
+                            TeamHeldTaskLine(compact, waitingOn, now) {
+                                model.taskDetails.showHeld(compact, cardInSheet = true)
+                            }
+                        }
+                        return@item
+                    }
                     Arriving {
                         val question = if (line.from == "agent") model.questions.current(conversation, line.question)?.takeIf { it.matchesMessageKind(line.kind) } else null
                         // A held task's card, at the newest message that introduced it, in its current state.
@@ -2059,7 +2070,14 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             },
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
-                            } } ?: held?.let { card -> { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) } },
+                            } } ?: held?.let { card -> {
+                                // Bubble content replaces the body. Keep any words beyond the generated introduction.
+                                if (line.text.isNotBlank() && !card.matchesIntroductionText(line.text)) {
+                                    SelectionContainer { MarkdownText(line.text, p.text) }
+                                    Gap(8.dp)
+                                }
+                                HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) })
+                            } },
                         )
                         SuggestedReplyButtons(model, conversation, line, lines)
                         }
