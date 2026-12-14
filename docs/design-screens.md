@@ -31,3 +31,22 @@ The screens are drawn by [Roborazzi](https://github.com/takahirom/roborazzi) on 
 5. Run `just screenshots` twice and compare the files' hashes (`sha256sum`).
 
 A screen that needs a bridge's answer, a phone service or a system sheet can only be drawn as far as the test can fake it; say in the pull request what the image leaves out.
+
+## Verify policy request boundaries
+
+The PolicyRequest screenshot tests compare each covered details crop against its
+full-details raster and check the first footer row immediately below the crop.
+To replay the independent long-restart end checks after `just screenshots`,
+create a manifest and run the controls from the repository root with Python 3.11 or later
+and `ffmpeg` on PATH.
+
+```sh
+pack=android/app/build/screenshots
+(cd "$pack" && find . -name '*.png' -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+python3 scripts/test-policy-request-boundary.py "$pack"
+```
+
+The harness checks the manifest and both named captures with the read-only
+verifier, tests a one-pixel footer mutation per theme with stale and updated
+checksums, and checks that a different filename cannot substitute for the
+prescribed capture. All mutations are made in temporary copies.

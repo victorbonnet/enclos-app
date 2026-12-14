@@ -1,26 +1,48 @@
 package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import androidx.compose.foundation.background
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.input.InputModeManager
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextStyle
 import org.robolectric.RuntimeEnvironment
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.test.*
@@ -31,7 +53,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.victorbonnet.enclos.ui.ActionButton
+import io.github.victorbonnet.enclos.ui.DarkPalette
 import io.github.victorbonnet.enclos.ui.EnclosTheme
+import io.github.victorbonnet.enclos.ui.LightPalette
 import io.github.victorbonnet.enclos.ui.PrimaryButton
 import io.github.victorbonnet.enclos.ui.Type
 import io.github.victorbonnet.enclos.ui.palette
@@ -45,6 +69,10 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
+private const val requestHeading = "request-heading"
+private const val unavailableDecision = "Decision actions are unavailable. "
+private const val availableDecision = "Decision actions are available."
+private const val headingFallback = " The layout changed. Reading moved to the request heading."
 private const val compactNotice = "Make the window taller to answer this request."
 private const val noReplay = "Approval does not replay the blocked action."
 private const val askWhy = "Ask why"
@@ -178,6 +206,76 @@ class PolicyRequestScreenshotTest {
     @Test fun exactFitLight() = verifyFitBoundary(dark = false)
     @Test fun exactFitDark() = verifyFitBoundary(dark = true)
 
+    @Test fun rasterCropRejectsImmediateOutsideBottomMutation() {
+        val folder = kotlin.io.path.createTempDirectory("policy-crop").toFile()
+        try {
+            val oracle = File(folder, "oracle.png")
+            val mutant = File(folder, "mutant.png")
+            val bitmap = Bitmap.createBitmap(24, 2, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(Color.WHITE)
+            oracle.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.setPixel(23, 1, Color.MAGENTA)
+            mutant.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            val failure = assertThrows(AssertionError::class.java) {
+                verifyRasterCrops(oracle, 2, listOf(DetailCrop(mutant, 0, 1, 0)), Color.WHITE)
+            }
+            assertTrue(failure.message.orEmpty().contains("immediate outside-bottom"))
+        } finally {
+            folder.deleteRecursively()
+        }
+    }
+
+    @Test fun resizePreservesReadingAnchorAndExplainsFallback() {
+        RuntimeEnvironment.setQualifiers("+w412dp-h1400dp-xxhdpi")
+        val height = mutableStateOf(1300.dp)
+        val request = longRestart
+        lateinit var inputMode: InputModeManager
+        compose.setContent {
+            inputMode = LocalInputModeManager.current
+            EnclosTheme(dark = false) { PolicyScreen(request, Modifier.size(360.dp, height.value)) }
+        }
+        compose.runOnIdle { assertTrue(inputMode.requestInputMode(InputMode.Keyboard)) }
+
+        val frame = compose.onNodeWithTag("frame")
+        val heading = compose.onNodeWithText("Write review snapshots")
+        val anchor = compose.onNodeWithText(request.persistentEffect)
+        fun checkAnnouncement(message: String) {
+            frame.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, message))
+        }
+        fun checkAnchor() {
+            anchor.assertIsFocused()
+            val details = compose.onNodeWithTag("details").fetchSemanticsNode().boundsInRoot
+            assertTrue(isFullyInDetails(request.persistentEffect, details.top, details.bottom))
+        }
+
+        frame.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.StateDescription))
+        assertDecision(request.approval, visible = true)
+        anchor.performSemanticsAction(SemanticsActions.RequestFocus)
+        anchor.assertIsFocused()
+        compose.runOnIdle { height.value = 460.dp }
+        assertDecision(request.approval, visible = false)
+        checkAnnouncement("Decision actions are unavailable. Make the window taller to answer this request.")
+        checkAnchor()
+
+        compose.runOnIdle { height.value = 1300.dp }
+        assertDecision(request.approval, visible = true)
+        checkAnnouncement("Decision actions are available.")
+        checkAnchor()
+
+        compose.onNodeWithText(request.approval).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onNodeWithText(request.approval).assertIsFocused()
+        compose.runOnIdle { height.value = 460.dp }
+        assertDecision(request.approval, visible = false)
+        checkAnnouncement("Decision actions are unavailable. Make the window taller to answer this request. The layout changed. Reading moved to the request heading.")
+        heading.assertIsFocused().assertIsDisplayed()
+
+        compose.runOnIdle { height.value = 1300.dp }
+        checkAnnouncement("Decision actions are available.")
+        heading.assertIsFocused().assertIsDisplayed()
+    }
+
     @Test fun askWhyRoutesWithoutSending() {
         RuntimeEnvironment.setQualifiers("+${Phone.Large.qualifiers}")
         val request = mutableStateOf(Request())
@@ -243,11 +341,13 @@ class PolicyRequestScreenshotTest {
         request: Request = Request(),
         height: Dp? = null,
         scale: Float = 1f,
-        verifyCrops: Boolean = name == "compact",
+        verifyCrops: Boolean = name == "compact" || name == "large-text",
     ) {
         val folder = screenshotFolder()
         assumeTrue("run through `just screenshots`", folder != null)
-        val look = Look(if (height == null || verifyCrops) Phone.Large else Phone.Small, dark, scale)
+        // Keep the 460dp enlarged-text capture names when adding its taller oracle host.
+        val phone = if (height == null || (verifyCrops && name != "large-text")) Phone.Large else Phone.Small
+        val look = Look(phone, dark, scale)
         // The oracle needs room for all details. The short frame is constrained separately.
         val qualifiers = if (verifyCrops && (scale > 1f || request.context == RequestContext.Long)) {
             "w412dp-h1400dp-xxhdpi"
@@ -323,6 +423,8 @@ class PolicyRequestScreenshotTest {
                 val end = range.maxValue()
                 assertEquals(detailsHeight.toFloat(), viewport + end, 1f)
                 if (verifyCrops) {
+                    val footer = compose.onNodeWithTag("footer").fetchSemanticsNode().boundsInRoot
+                    assertEquals(footer.top, bounds.bottom, 0f)
                     val frames = mutableListOf(DetailCrop(file, top, viewport.toInt(), 0))
                     val endFields = listOf(noReplay, askWhy, askExplanation, directRoute, "Close request", request.closeReason)
                     val unseen = (listOf(
@@ -362,10 +464,13 @@ class PolicyRequestScreenshotTest {
                     assertEquals(end, offset)
                     crops = frames
                     assertTrue("Fields missing from scroll captures: $unseen", unseen.isEmpty())
-                    endFields.forEach { field ->
+                    // The 460dp enlarged-text window shows the final Close reason at
+                    // the end. Its earlier overlapping captures prove the rest reachable.
+                    val requiredAtEnd = if (name == "large-text") listOf(request.closeReason) else endFields
+                    requiredAtEnd.forEach { field ->
                         assertTrue("Field clipped at exact end: $field", isFullyInDetails(field, bounds.top, bounds.bottom))
                     }
-                    assertAsk(request)
+                    if (name != "large-text") assertAsk(request)
                     compose.onNodeWithTag("close").assertIsNotEnabled()
                     assertDecision(request.approval, visible = false)
                     if (request.phase == Phase.Offline) {
@@ -394,7 +499,7 @@ class PolicyRequestScreenshotTest {
             compose.runOnIdle { showOracle.value = true }
             val oracleFile = sibling(file, "full-details-oracle")
             compose.onNodeWithTag("request-content").captureRoboImage(oracleFile.path)
-            verifyRasterCrops(oracleFile, detailsHeight, crops)
+            verifyRasterCrops(oracleFile, detailsHeight, crops, (if (dark) DarkPalette else LightPalette).surface.toArgb())
         }
     }
 
@@ -482,9 +587,16 @@ class PolicyRequestScreenshotTest {
             assertEquals((longFit - pixelsShort).toFloat(), longFrame.height, 0f)
             assertDecision(expanded.approval, visible = pixelsShort == 0)
             if (pixelsShort == 0) {
-                val details = compose.onNodeWithTag("request-content").fetchSemanticsNode().boundsInRoot
+                val details = assertUnclipped("request-content", longFrame)
+                val decisions = assertUnclipped("decisions", longFrame)
+                val header = assertUnclipped("header", longFrame)
+                val longFooter = assertUnclipped("footer", longFrame)
+                assertTrue(header.bottom <= details.top && details.bottom <= decisions.top && decisions.bottom <= longFooter.top)
+                listOf(expanded.approval, "Deny").forEach {
+                    assertUnclipped(compose.onNodeWithText(it).fetchSemanticsNode(), decisions)
+                }
                 listOf(expanded.reason, expanded.restartConsequence, expanded.persistentEffect, newRoute, expanded.closeReason)
-                    .forEach { assertTrue("Long context clipped: $it", isFullyInDetails(it, details.top, details.bottom)) }
+                    .forEach { assertUnclipped(compose.onNodeWithText(it).fetchSemanticsNode(), details) }
                 assertEquals(longFrame.bottom, compose.onNodeWithTag("footer").fetchSemanticsNode().boundsInRoot.bottom, 0f)
                 compose.onNodeWithText(compactNotice).assertDoesNotExist()
             } else {
@@ -561,6 +673,18 @@ class PolicyRequestScreenshotTest {
             compose.onNodeWithTag("bottom-back").assertIsEnabled()
         }
     }
+    private fun assertUnclipped(tag: String, container: Rect): Rect =
+        assertUnclipped(compose.onNodeWithTag(tag).fetchSemanticsNode(), container)
+
+    private fun assertUnclipped(node: SemanticsNode, container: Rect): Rect {
+        val raw = Rect(node.positionInRoot, Size(node.size.width.toFloat(), node.size.height.toFloat()))
+        assertTrue("Clipped node: ${node.config}", raw.width > 0 && raw.height > 0 &&
+            raw.left >= container.left && raw.top >= container.top &&
+            raw.right <= container.right && raw.bottom <= container.bottom)
+        assertEquals(raw, node.boundsInRoot)
+        return raw
+    }
+
     private fun captureBoundary(dark: Boolean, state: String) {
         val folder = screenshotFolder() ?: return
         val theme = if (dark) "dark" else "light"
@@ -572,7 +696,7 @@ class PolicyRequestScreenshotTest {
 
 private data class DetailCrop(val file: File, val top: Int, val height: Int, val offset: Int)
 
-private fun verifyRasterCrops(oracleFile: File, detailsHeight: Int, crops: List<DetailCrop>) {
+private fun verifyRasterCrops(oracleFile: File, detailsHeight: Int, crops: List<DetailCrop>, footerColor: Int) {
     val oracle = BitmapFactory.decodeFile(oracleFile.path)
     assertEquals(detailsHeight, oracle.height)
     for (crop in crops) {
@@ -585,6 +709,12 @@ private fun verifyRasterCrops(oracleFile: File, detailsHeight: Int, crops: List<
         oracle.getPixels(expected, 0, width, 0, crop.offset, width, crop.height)
         raster.getPixels(actual, 0, width, 0, crop.top, width, crop.height)
         assertTrue("Details pixels differ from the unscrolled oracle in ${crop.file.name}", expected.contentEquals(actual))
+        val outside = crop.top + crop.height
+        assertTrue("Missing immediate outside-bottom row in ${crop.file.name}", outside < raster.height)
+        val row = IntArray(raster.width)
+        raster.getPixels(row, 0, raster.width, 0, outside, raster.width, 1)
+        assertTrue("Incorrect immediate outside-bottom row at $outside in ${crop.file.name}",
+            row.all { it == footerColor })
         raster.recycle()
     }
     oracle.recycle()
@@ -610,11 +740,16 @@ private fun PolicyScreen(
         return
     }
     val onConversation: (ConversationAction) -> Unit = { conversationAction.value = it }
-    SubcomposeLayout(modifier.background(palette.bg).testTag("frame")) { constraints ->
+    val reading = remember(request) { ReadingPosition() }
+    val announcement = reading.announcement
+    SubcomposeLayout(modifier.background(palette.bg).testTag("frame").semantics {
+        liveRegion = LiveRegionMode.Polite
+        if (announcement != null) stateDescription = announcement
+    }) { constraints ->
         val available = constraints.maxHeight
         val natural = Constraints.fixedWidth(constraints.maxWidth)
         val full = Constraints.fixed(constraints.maxWidth, available)
-        if (request.eligible) {
+        val decisions = if (request.eligible) {
             val required = subcompose("complete-measurement") {
                 Measurement {
                     Header(request, compact = false)
@@ -624,38 +759,99 @@ private fun PolicyScreen(
                 }
             }.single().measure(natural).height
             onRequiredHeight(required)
-            if (required <= available) {
-                val ready = subcompose("ready") {
-                    Column(Modifier.fillMaxSize()) {
-                        Header(request, compact = false)
-                        Details(request, onConversation = onConversation)
+            required <= available
+        } else false
+
+        val compact = request.eligible && !decisions
+        val pageScrolls = if (decisions) false else {
+            val chromeHeight = subcompose("compact-measurement") {
+                Measurement {
+                    Header(request, compact)
+                    BackFooter(request)
+                }
+            }.single().measure(natural).height
+            available - chromeHeight < 72.dp.roundToPx()
+        }
+        // Keep the same details nodes across the fit threshold so a surviving
+        // reading target can retain focus. Only their viewport and chrome change.
+        val page = subcompose("page") {
+            val pageModifier = if (pageScrolls) Modifier.verticalScroll(pageScroll) else Modifier
+            CompositionLocalProvider(LocalReadingPosition provides reading) {
+                LaunchedEffect(reading, decisions) { reading.onAvailabilityChanged(decisions) }
+                Column(Modifier.fillMaxSize().then(pageModifier).testTag("page")) {
+                    Header(request, compact)
+                    val detailsModifier = when {
+                        decisions -> Modifier
+                        pageScrolls -> Modifier.height(120.dp)
+                        else -> Modifier.weight(1f)
+                    }
+                    ScrollDetails(request, detailsModifier.onSizeChanged { reading.viewportHeight = it.height },
+                        detailsScroll, onDetailsHeight, onConversation)
+                    if (decisions) {
                         DecisionActions(request)
                         Spacer(Modifier.weight(1f))
-                        BackFooter(request)
                     }
-                }.single().measure(full)
-                return@SubcomposeLayout layout(full.maxWidth, available) { ready.placeRelative(0, 0) }
-            }
-        }
-
-        val chromeHeight = subcompose("compact-measurement") {
-            Measurement {
-                Header(request, compact = request.eligible)
-                BackFooter(request)
-            }
-        }.single().measure(natural).height
-        val page = subcompose("compact-page") {
-            val pageScrolls = available - chromeHeight < 72.dp.roundToPx()
-            val pageModifier = if (pageScrolls) Modifier.verticalScroll(pageScroll) else Modifier
-            Column(Modifier.fillMaxSize().then(pageModifier).testTag("page")) {
-                Header(request, compact = request.eligible)
-                val detailsModifier = if (pageScrolls) Modifier.height(120.dp) else Modifier.weight(1f)
-                ScrollDetails(request, detailsModifier, detailsScroll, onDetailsHeight, onConversation)
-                BackFooter(request)
+                    BackFooter(request)
+                }
             }
         }.single().measure(full)
         layout(full.maxWidth, available) { page.placeRelative(0, 0) }
     }
+}
+
+private class ReadingTarget {
+    val focus = FocusRequester()
+    val relocation = BringIntoViewRequester()
+    var height = 0
+}
+
+private class ReadingPosition {
+    val targets = mutableMapOf<String, ReadingTarget>()
+    var focused: String? = null
+    var viewportHeight = 0
+    var announcement by mutableStateOf<String?>(null)
+        private set
+    private var previousAvailability: Boolean? = null
+
+    suspend fun onAvailabilityChanged(available: Boolean) {
+        val previous = previousAvailability
+        previousAvailability = available
+        if (previous == null || previous == available) return
+
+        // Decide after the resized viewport has been placed.
+        withFrameNanos {}
+        val anchor = focused
+        val retained = anchor?.let(targets::get)?.takeIf { it.height in 1..viewportHeight }
+        val fallback = anchor != null && retained == null
+        val destination = if (fallback) targets[requestHeading] else retained
+        if (fallback) destination?.focus?.requestFocus()
+        destination?.relocation?.bringIntoView()
+        val availability = if (available) availableDecision else unavailableDecision + compactNotice
+        announcement = availability + if (fallback) headingFallback else ""
+    }
+}
+
+private val LocalReadingPosition = compositionLocalOf<ReadingPosition?> { null }
+
+@Composable
+private fun readingAnchor(key: String, focusableText: Boolean = true): Modifier {
+    val reading = LocalReadingPosition.current ?: return Modifier
+    val target = remember { ReadingTarget() }
+    DisposableEffect(reading, key, target) {
+        reading.targets[key] = target
+        onDispose { reading.targets.remove(key) }
+    }
+    val anchor = Modifier.focusRequester(target.focus)
+        .onFocusChanged { if (it.isFocused) reading.focused = key }
+        .onSizeChanged { target.height = it.height }
+        .bringIntoViewRequester(target.relocation)
+    return if (focusableText) anchor.focusable() else anchor
+}
+
+@Composable
+private fun ReadingText(text: String, style: TextStyle, color: ComposeColor, isHeading: Boolean = false) {
+    val anchor = if (isHeading) readingAnchor(requestHeading).semantics { heading() } else readingAnchor(text)
+    Text(text, anchor, style = style, color = color)
 }
 
 /** Measurements share the rendered components. The probe is never placed or exposed in merged semantics. */
@@ -699,19 +895,19 @@ private fun Details(
             .padding(start = 16.dp, end = 18.dp, top = 14.dp, bottom = 10.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Text(if (write) "Write review snapshots" else "Connect to the catalog", Modifier.semantics { heading() }, style = Type.titleLarge, color = palette.text)
+        ReadingText(if (write) "Write review snapshots" else "Connect to the catalog", Type.titleLarge, palette.text, isHeading = true)
         Detail("Requester", if (request.conversation == Conversation.Unlisted) "Lumen · no longer listed · Atlas sandbox" else "Lumen · Atlas sandbox · Dovetail host")
         Detail("Attempted action", if (write) "Save generated review snapshots from the atlas workspace." else "Fetch the reference catalog over HTTPS.")
         Detail("Host-resolved scope", destination)
         if (write) {
             Detail("Original path", "/work/atlas/output/review/")
-            Text("A symbolic link led to the shared directory shown above.", style = Type.small, color = palette.textMuted)
+            ReadingText("A symbolic link led to the shared directory shown above.", style = Type.small, color = palette.textMuted)
         }
         Detail("Policy change", if (write) "Allow writes under /shared/atlas/review-snapshots/." else "Allow outbound connections to $destination.")
         Detail("Reason", request.reason)
         if (request.restart) Detail("Restart consequence", request.restartConsequence)
         Detail("Persistent effect", request.persistentEffect)
-        Text(noReplay, style = Type.small, color = palette.text)
+        ReadingText(noReplay, style = Type.small, color = palette.text)
         if (request.target == Target.PrivateNetwork) {
             Detail("Private address", "The host classifies this as private network access. The sandbox will be able to reach this destination.")
         }
@@ -723,8 +919,8 @@ private fun Details(
 @Composable
 private fun Detail(label: String, value: String) {
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(label, style = Type.meta, color = palette.textMuted)
-        Text(value, style = Type.small, color = palette.text)
+        ReadingText(label, style = Type.meta, color = palette.textMuted)
+        ReadingText(value, style = Type.small, color = palette.text)
     }
 }
 
@@ -733,19 +929,19 @@ private fun ConversationRoute(request: Request, onConversation: (ConversationAct
     Column {
         when {
             request.phase == Phase.Failed ->
-                Text(askAlreadyDecided, style = Type.small, color = palette.textMuted)
+                ReadingText(askAlreadyDecided, style = Type.small, color = palette.textMuted)
             request.conversation == Conversation.Unlisted ->
-                Text(noListedAgent, style = Type.small, color = palette.textMuted)
+                ReadingText(noListedAgent, style = Type.small, color = palette.textMuted)
             else -> {
-                ActionButton(askWhy, enabled = request.enabled, wrap = true) { onConversation(ConversationAction.Ask) }
-                Text(askExplanation, style = Type.small, color = palette.textMuted)
+                ActionButton(askWhy, readingAnchor(askWhy, focusableText = false), enabled = request.enabled, wrap = true) { onConversation(ConversationAction.Ask) }
+                ReadingText(askExplanation, style = Type.small, color = palette.textMuted)
             }
         }
         if (request.conversation == Conversation.Direct) {
-            ActionButton(directRoute, enabled = request.enabled, wrap = true) { onConversation(ConversationAction.Open) }
+            ActionButton(directRoute, readingAnchor(directRoute, focusableText = false), enabled = request.enabled, wrap = true) { onConversation(ConversationAction.Open) }
         }
         if (request.conversation == Conversation.New && request.phase != Phase.Failed) {
-            Text(newRoute, style = Type.small, color = palette.textMuted)
+            ReadingText(newRoute, style = Type.small, color = palette.textMuted)
         }
     }
 }
@@ -773,18 +969,18 @@ private fun ConversationPreview(conversation: Conversation, action: Conversation
 private fun CloseControl(request: Request) {
     Column {
         ActionButton("Close request", Modifier.testTag("close"), enabled = false, wrap = true, onClick = {})
-        Text(request.closeReason, style = Type.small, color = palette.textMuted)
+        ReadingText(request.closeReason, style = Type.small, color = palette.textMuted)
         if (request.phase == Phase.Failed) {
-            Text("Closing does not undo or retry the decision.", style = Type.small, color = palette.textMuted)
+            ReadingText("Closing does not undo or retry the decision.", style = Type.small, color = palette.textMuted)
         }
     }
 }
 
 @Composable
 private fun DecisionActions(request: Request) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        PrimaryButton(request.approval, onClick = {})
-        ActionButton("Deny", Modifier.fillMaxWidth(), wrap = true, onClick = {})
+    Column(Modifier.fillMaxWidth().testTag("decisions").padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        PrimaryButton(request.approval, modifier = readingAnchor(request.approval, focusableText = false), onClick = {})
+        ActionButton("Deny", Modifier.fillMaxWidth().then(readingAnchor("Deny", focusableText = false)), wrap = true, onClick = {})
     }
 }
 
