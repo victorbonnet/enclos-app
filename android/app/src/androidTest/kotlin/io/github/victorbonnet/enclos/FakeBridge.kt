@@ -248,7 +248,7 @@ internal class SessionMilestones {
     fun describe(inQueue: Boolean): String = when {
         consumed -> "consumed (published, then taken by nextSession)"
         inQueue -> "published, not yet taken by nextSession"
-        published -> "published, then taken: its consumption not yet marked"
+        published -> "published; absent from queue snapshot, consumption in progress or queue changed during snapshot"
         authenticatedSendFailed != null -> "unpublished: its authenticated send failed (${Bounded.text(authenticatedSendFailed.orEmpty(), 160)})"
         authenticatedSent -> "unpublished: authenticated sent, not yet in the queue"
         registered -> "unpublished: registered, its authenticated send not returned"

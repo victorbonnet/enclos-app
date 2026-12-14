@@ -185,7 +185,7 @@ class TimeoutDiagnosticTest {
         assertEquals("published, not yet taken by nextSession", m.describe(inQueue = true))
         m.published = true
         assertEquals("published, not yet taken by nextSession", m.describe(inQueue = true))
-        assertEquals("published, then taken: its consumption not yet marked", m.describe(inQueue = false))
+        assertEquals("published; absent from queue snapshot, consumption in progress or queue changed during snapshot", m.describe(inQueue = false))
         m.consumed = true
         assertEquals("consumed (published, then taken by nextSession)", m.describe(inQueue = false))
     }
