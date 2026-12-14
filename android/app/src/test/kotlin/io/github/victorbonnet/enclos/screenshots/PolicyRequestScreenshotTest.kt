@@ -38,6 +38,7 @@ import io.github.victorbonnet.enclos.ui.PrimaryButton
 import io.github.victorbonnet.enclos.ui.Type
 import io.github.victorbonnet.enclos.ui.palette
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,13 +64,20 @@ private enum class Phase(val status: String) {
     Offline("Offline · cached details may be stale"),
     Applying("Saving decision"),
     Failed("Decision failed · check the host before taking further action"),
-    AuthCancelled("Authentication cancelled · no decision sent"),
-    AuthFailed("Authentication failed · no decision sent"),
+}
+
+private enum class AuthPromptReturn(val announcement: String) {
+    Cancelled("Authentication cancelled · no decision sent"),
+    Failed("Authentication failed · no decision sent"),
 }
 
 private enum class Target { RetargetedWrite, PublicNetwork, PrivateNetwork }
 private enum class Conversation { Direct, New, Unlisted }
 private enum class ConversationAction { Ask, Open }
+private enum class RequestContext { Regular, Long }
+
+private val longRestart = Request(restart = true, context = RequestContext.Long)
+private val longOffline = Request(phase = Phase.Offline, context = RequestContext.Long)
 
 private data class Request(
     val phase: Phase = Phase.Pending,
@@ -80,7 +88,10 @@ private data class Request(
     val supportedScope: Boolean = true,
     val hostAvailable: Boolean = true,
     val lockAvailable: Boolean = true,
+    val authPromptReturn: AuthPromptReturn? = null,
+    val context: RequestContext = RequestContext.Regular,
 ) {
+    // Pending is the connected, freshly synced phase. A prompt return leaves it intact.
     val eligible: Boolean
         get() = phase == Phase.Pending && pairedAuthority && supportedScope && hostAvailable && lockAvailable &&
             conversation != Conversation.Unlisted
@@ -94,6 +105,27 @@ private data class Request(
             !supportedScope -> "This host does not support this policy scope"
             !lockAvailable -> "The device lock is unavailable"
             else -> phase.status
+        }
+    val reason: String
+        get() = when {
+            context == RequestContext.Long ->
+                "The review job generates before-and-after snapshots for each Atlas workspace. It needs to save both sets in the shared review directory so the team can compare them with last week's baseline. The workspace output path points to that directory through a symbolic link. Without this permission, the job can generate snapshots locally but cannot save them where reviewers expect to find them."
+            target == Target.RetargetedWrite ->
+                "The review job needs to save its snapshots where the team can compare them."
+            else -> "The review job needs the reference catalog to validate snapshot labels."
+        }
+    val restartConsequence: String
+        get() = when (context) {
+            RequestContext.Regular -> "Atlas restarts to apply the policy. Active turns stop and open sessions end."
+            RequestContext.Long ->
+                "Atlas restarts to apply the policy. Active turns stop and open sessions end. Anyone working in Atlas should save their progress before the restart. After Atlas comes back, the review job must be started again to write its snapshots."
+        }
+    val persistentEffect: String
+        get() = when (context) {
+            RequestContext.Regular ->
+                "This changes the policy for the whole sandbox until someone edits it. Agents in Atlas can learn about the new permission later."
+            RequestContext.Long ->
+                "The write permission applies to the whole Atlas sandbox and remains in effect until someone edits the policy. Future Atlas agents can learn about and use it. It applies to the host-resolved shared directory shown above, including later writes under that directory."
         }
     val closeReason: String
         get() = when {
@@ -115,6 +147,18 @@ class PolicyRequestScreenshotTest {
     @Test fun restartDark() = draw("restart", true, Request(restart = true))
     @Test fun offlineLight() = draw("offline", false, Request(phase = Phase.Offline))
     @Test fun offlineDark() = draw("offline", true, Request(phase = Phase.Offline))
+    @Test fun restartShortLight() = drawShort("restart-short", false, Request(restart = true))
+    @Test fun restartShortDark() = drawShort("restart-short", true, Request(restart = true))
+    @Test fun offlineShortLight() = drawShort("offline-short", false, Request(phase = Phase.Offline))
+    @Test fun offlineShortDark() = drawShort("offline-short", true, Request(phase = Phase.Offline))
+    @Test fun restartShortLongLight() = drawShort("restart-short-long", false, longRestart)
+    @Test fun restartShortLongDark() = drawShort("restart-short-long", true, longRestart)
+    @Test fun offlineShortLongLight() = drawShort("offline-short-long", false, longOffline)
+    @Test fun offlineShortLongDark() = drawShort("offline-short-long", true, longOffline)
+    @Test fun restartShortScaledLight() = drawShort("restart-short", false, Request(restart = true), scale = 1.3f)
+    @Test fun restartShortScaledDark() = drawShort("restart-short", true, Request(restart = true), scale = 1.3f)
+    @Test fun offlineShortScaledLight() = drawShort("offline-short", false, Request(phase = Phase.Offline), scale = 1.3f)
+    @Test fun offlineShortScaledDark() = drawShort("offline-short", true, Request(phase = Phase.Offline), scale = 1.3f)
     @Test fun applyingLight() = draw("applying", false, Request(phase = Phase.Applying))
     @Test fun applyingDark() = draw("applying", true, Request(phase = Phase.Applying))
     @Test fun failedLight() = draw("failed", false, Request(phase = Phase.Failed))
@@ -185,24 +229,52 @@ class PolicyRequestScreenshotTest {
         }
     }
 
-    private fun draw(name: String, dark: Boolean, request: Request = Request(), height: Dp? = null, scale: Float = 1f) {
-        val verifyCrops = name == "compact"
-        // The tall JVM surface also holds the unscrolled oracle at the same width.
+    private fun drawShort(name: String, dark: Boolean, request: Request, scale: Float = 1f) {
+        // The scaled restart header includes a wrapped fit notice. Give its end capture
+        // room for the entire no-replay line box above the route and Close explanation.
+        val height = when {
+            scale == 1f -> 460.dp
+            request.restart -> 560.dp
+            else -> 520.dp
+        }
+        draw(name, dark, request, height = height, scale = scale, verifyCrops = true)
+    }
+
+    private fun draw(
+        name: String,
+        dark: Boolean,
+        request: Request = Request(),
+        height: Dp? = null,
+        scale: Float = 1f,
+        verifyCrops: Boolean = name == "compact",
+    ) {
+        val folder = screenshotFolder()
+        assumeTrue("run through `just screenshots`", folder != null)
         val look = Look(if (height == null || verifyCrops) Phone.Large else Phone.Small, dark, scale)
+        // The oracle needs room for all details. The short frame is constrained separately.
+        val qualifiers = if (verifyCrops && (scale > 1f || request.context == RequestContext.Long)) {
+            "w412dp-h1400dp-xxhdpi"
+        } else look.phone.qualifiers
+        RuntimeEnvironment.setQualifiers("+$qualifiers")
+        RuntimeEnvironment.setFontScale(scale)
+        val file = File(folder, "policy-request-$name/policy-request-$name-${look.name}.png")
+        file.parentFile!!.mkdirs()
         val showOracle = mutableStateOf(false)
         var detailsHeight = 0
         var footerColor = 0
-        val file = compose.drawn("policy-request-$name", look) {
-            footerColor = palette.surface.toArgb()
-            if (showOracle.value) {
-                Box(Modifier.width(360.dp).background(palette.bg)) { Details(request) }
-            } else {
-                val modifier = if (height == null) Modifier.fillMaxHeight() else Modifier.size(360.dp, height)
-                PolicyScreen(request, modifier, onDetailsHeight = { detailsHeight = it })
+        compose.setContent {
+            EnclosTheme(dark = dark) {
+                footerColor = palette.surface.toArgb()
+                if (showOracle.value) {
+                    Box(Modifier.width(360.dp).background(palette.bg)) { Details(request) }
+                } else {
+                    val modifier = if (height == null) Modifier.fillMaxHeight() else Modifier.size(360.dp, height)
+                    PolicyScreen(request, modifier, onDetailsHeight = { detailsHeight = it })
+                }
             }
         }
         val frame = compose.onNodeWithTag("frame")
-        if (height != null) frame.captureRoboImage(file.path)
+        frame.captureRoboImage(file.path)
 
         var crops: List<DetailCrop> = emptyList()
         if (height == null) {
@@ -227,6 +299,7 @@ class PolicyRequestScreenshotTest {
             }
         } else {
             assertDecision(request.approval, visible = false)
+            compose.onNodeWithText(request.status).assertIsDisplayed()
             if (scale == 2f) {
                 compose.onNodeWithText(compactNotice).performScrollTo().assertIsDisplayed()
                 frame.captureRoboImage(sibling(file, "notice").path)
@@ -240,7 +313,11 @@ class PolicyRequestScreenshotTest {
                 compose.onNodeWithTag("bottom-back").assertIsDisplayed()
                 frame.captureRoboImage(sibling(file, "back").path)
             } else {
-                compose.onNodeWithText(compactNotice).assertIsDisplayed()
+                if (request.eligible) {
+                    compose.onNodeWithText(compactNotice).assertIsDisplayed()
+                } else {
+                    compose.onNodeWithText(compactNotice).assertDoesNotExist()
+                }
                 compose.onNodeWithTag("bottom-back").assertIsDisplayed()
                 assertRegions()
                 val details = compose.onNodeWithTag("details")
@@ -252,10 +329,30 @@ class PolicyRequestScreenshotTest {
                 assertEquals(detailsHeight.toFloat(), viewport + end, 1f)
                 if (verifyCrops) {
                     val frames = mutableListOf(DetailCrop(file, top, viewport.toInt(), 0))
+                    val endFields = listOf(noReplay, askWhy, askExplanation, directRoute, "Close request", request.closeReason)
+                    val unseen = (listOf(
+                        "Write review snapshots",
+                        "Requester", "Lumen · Atlas sandbox · Dovetail host",
+                        "Attempted action", "Save generated review snapshots from the atlas workspace.",
+                        "Host-resolved scope", "/shared/atlas/review-snapshots/",
+                        "Original path", "/work/atlas/output/review/",
+                        "A symbolic link led to the shared directory shown above.",
+                        "Policy change", "Allow writes under /shared/atlas/review-snapshots/.",
+                        "Reason", request.reason,
+                        "Persistent effect", request.persistentEffect,
+                    ) + (if (request.restart) listOf(
+                        "Restart consequence", request.restartConsequence,
+                    ) else emptyList()) + endFields).toMutableSet()
+                    fun recordVisibleFields() {
+                        unseen.removeAll { isFullyInDetails(it, bounds.top, bounds.bottom) }
+                    }
+                    assertEquals(0f, range.value(), 0f)
+                    assertTrue("The short window must require scrolling", end > 0)
+                    recordVisibleFields()
                     var offset = 0f
                     var index = 0
                     while (offset < end) {
-                        val step = minOf(viewport * 0.75f, end - offset)
+                        val step = minOf(viewport * 0.5f, end - offset)
                         details.performSemanticsAction(SemanticsActions.ScrollBy) { scroll -> assertTrue(scroll(0f, step)) }
                         compose.waitForIdle()
                         val next = range.value()
@@ -265,11 +362,22 @@ class PolicyRequestScreenshotTest {
                         val crop = sibling(file, if (offset >= end) "end" else "scroll-$index")
                         frame.captureRoboImage(crop.path)
                         frames += DetailCrop(crop, top, viewport.toInt(), offset.toInt())
+                        recordVisibleFields()
                     }
                     assertEquals(end, offset)
                     crops = frames
+                    assertTrue("Fields missing from scroll captures: $unseen", unseen.isEmpty())
+                    endFields.forEach { field ->
+                        assertTrue("Field clipped at exact end: $field", isFullyInDetails(field, bounds.top, bounds.bottom))
+                    }
                     assertAsk(request)
-                    compose.onNodeWithText(noReplay).assertIsDisplayed()
+                    compose.onNodeWithTag("close").assertIsNotEnabled()
+                    assertDecision(request.approval, visible = false)
+                    if (request.phase == Phase.Offline) {
+                        compose.onNodeWithText("Restart consequence").assertDoesNotExist()
+                        compose.onNodeWithText("Retry", ignoreCase = true).assertDoesNotExist()
+                        compose.onNodeWithText("Queue", ignoreCase = true).assertDoesNotExist()
+                    }
                 } else {
                     details.performSemanticsAction(SemanticsActions.ScrollBy) { scroll -> assertTrue(scroll(0f, end)) }
                     compose.waitForIdle()
@@ -296,6 +404,12 @@ class PolicyRequestScreenshotTest {
     }
 
     private fun sibling(file: File, suffix: String) = File(file.parentFile, "${file.nameWithoutExtension}-$suffix.png")
+
+    private fun isFullyInDetails(text: String, top: Float, bottom: Float): Boolean {
+        val node = compose.onNodeWithText(text).fetchSemanticsNode()
+        val y = node.positionInRoot.y
+        return y >= top && y + node.size.height <= bottom && node.size.height > 0
+    }
 
     private fun assertDecision(approval: String, visible: Boolean) {
         if (visible) {
@@ -369,10 +483,42 @@ class PolicyRequestScreenshotTest {
             scale.value = 1f
             height.value = null
         }
+        val pending = request.value
+        for (outcome in AuthPromptReturn.entries) {
+            compose.runOnIdle {
+                height.value = null
+                request.value = pending.copy(authPromptReturn = outcome)
+            }
+            val returnedFit = compose.runOnIdle { required }
+            assertTrue(returnedFit > fit)
+            for (pixelsShort in 0..1) {
+                compose.runOnIdle { height.value = returnedFit - pixelsShort }
+                assertDecision(pending.approval, visible = pixelsShort == 0)
+                compose.onNodeWithText(outcome.announcement).assertIsDisplayed()
+                    .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+                compose.onNodeWithTag("top-back").assertIsDisplayed().assertIsEnabled()
+                compose.onNodeWithTag("bottom-back").assertIsDisplayed().assertIsEnabled()
+                assertRegions()
+                val frameHeight = compose.onNodeWithTag("frame").fetchSemanticsNode().boundsInRoot.height
+                assertEquals((returnedFit - pixelsShort).toFloat(), frameHeight, 0f)
+                val boundary = if (pixelsShort == 0) "exact" else "one-pixel-short"
+                captureBoundary(dark, "auth-${outcome.name.lowercase()}-$boundary")
+            }
+        }
+        compose.runOnIdle {
+            height.value = null
+            request.value = pending.copy(conversation = Conversation.Direct)
+        }
+        val directRestartFit = compose.runOnIdle { required }
+        compose.runOnIdle { height.value = directRestartFit }
+        assertDecision(pending.approval, visible = true)
+        compose.onNodeWithText(directRoute).assertIsDisplayed()
+        assertRegions()
+        captureBoundary(dark, "restart-direct-exact")
+        compose.runOnIdle { height.value = null }
         val ineligible = listOf(
             Request(phase = Phase.Failed),
-            Request(phase = Phase.AuthCancelled),
-            Request(phase = Phase.AuthFailed),
+            Request(phase = Phase.Offline, authPromptReturn = AuthPromptReturn.Failed),
             Request(pairedAuthority = false),
             Request(supportedScope = false),
             Request(hostAvailable = false),
@@ -518,6 +664,9 @@ private fun Header(request: Request, compact: Boolean) {
         }
         Column(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(request.status, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.small, color = palette.textMuted)
+            request.authPromptReturn?.let {
+                Text(it.announcement, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = Type.small, color = palette.textMuted)
+            }
             if (compact) Text(compactNotice, style = Type.label, color = palette.text)
         }
     }
@@ -550,9 +699,9 @@ private fun Details(
             Text("A symbolic link led to the shared directory shown above.", style = Type.small, color = palette.textMuted)
         }
         Detail("Policy change", if (write) "Allow writes under /shared/atlas/review-snapshots/." else "Allow outbound connections to $destination.")
-        Detail("Reason", if (write) "The review job needs to save its snapshots where the team can compare them." else "The review job needs the reference catalog to validate snapshot labels.")
-        if (request.restart) Detail("Restart consequence", "Atlas restarts to apply the policy. Active turns stop and open sessions end.")
-        Detail("Persistent effect", "This changes the policy for the whole sandbox until someone edits it. Agents in Atlas can learn about the new permission later.")
+        Detail("Reason", request.reason)
+        if (request.restart) Detail("Restart consequence", request.restartConsequence)
+        Detail("Persistent effect", request.persistentEffect)
         Text(noReplay, style = Type.small, color = palette.text)
         if (request.target == Target.PrivateNetwork) {
             Detail("Private address", "The host classifies this as private network access. The sandbox will be able to reach this destination.")
