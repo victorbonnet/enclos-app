@@ -82,7 +82,7 @@ class HeldTaskClientGuardTest {
         f.client.edit(held, "Wait for Monday")
         val conflicting = held.copy(reason = "Blocked for a different decision")
         assertTrue(f.live(conflicting))
-        // The kept card stays shown, unchanged, and nothing new is saved.
+        // The kept card stays shown, unchanged, and the changed callback gets no new card.
         assertEquals(held, f.client.cards[held.key])
         assertEquals(listOf(held), f.changed)
         val why = "mac did not send this task since it connected, so its current state is unknown."
