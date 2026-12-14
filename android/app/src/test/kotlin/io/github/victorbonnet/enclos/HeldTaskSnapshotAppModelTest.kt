@@ -24,7 +24,13 @@ import java.util.concurrent.TimeUnit
  * `held_tasks.sync.v1` through [AppModel]'s own dispatch and its SQLite cache (Robolectric):
  * frames reach the held-task client, a valid transaction's cards are kept and saved, an invalid
  * one changes neither memory nor the cache, and a kept card it does not list stays.
- * Live frames also exercise the ordering of in-memory cards, quiet checks, and queued saves.
+ * [queued_live_card_is_applied_in_memory_before_its_store_write_runs] gates AppModel's existing
+ * saving executor and delivers one live `held_task` frame. It checks that the card is in memory
+ * while its SQLite row is absent, then checks that the row is present after the gate is released
+ * and the queue drains. The assertions cover one successful write within the same process.
+ * Separate tests check that `synced` requests the card's agent status while its save is queued,
+ * both with and without a matching Needs you row. These cases do not establish outcome-aware
+ * fencing or the broader ordering of asynchronous writes.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
