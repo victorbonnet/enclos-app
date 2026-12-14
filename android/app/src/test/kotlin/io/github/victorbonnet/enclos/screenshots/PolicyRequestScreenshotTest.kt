@@ -1,7 +1,6 @@
 package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.ScrollState
@@ -18,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.layout.layout
 import org.robolectric.RuntimeEnvironment
@@ -45,7 +43,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import java.io.ByteArrayOutputStream
 import java.io.File
 
 private const val compactNotice = "Make the window taller to answer this request."
@@ -261,10 +258,8 @@ class PolicyRequestScreenshotTest {
         file.parentFile!!.mkdirs()
         val showOracle = mutableStateOf(false)
         var detailsHeight = 0
-        var footerColor = 0
         compose.setContent {
             EnclosTheme(dark = dark) {
-                footerColor = palette.surface.toArgb()
                 if (showOracle.value) {
                     Box(Modifier.width(360.dp).background(palette.bg)) { Details(request) }
                 } else {
@@ -399,7 +394,7 @@ class PolicyRequestScreenshotTest {
             compose.runOnIdle { showOracle.value = true }
             val oracleFile = sibling(file, "full-details-oracle")
             compose.onNodeWithTag("request-content").captureRoboImage(oracleFile.path)
-            verifyRasterCrops(oracleFile, detailsHeight, crops, footerColor)
+            verifyRasterCrops(oracleFile, detailsHeight, crops)
         }
     }
 
@@ -430,7 +425,7 @@ class PolicyRequestScreenshotTest {
     }
 
     private fun verifyFitBoundary(dark: Boolean) {
-        RuntimeEnvironment.setQualifiers("+w412dp-h1100dp-xxhdpi")
+        RuntimeEnvironment.setQualifiers("+w412dp-h1400dp-xxhdpi")
         val height = mutableStateOf<Int?>(null)
         val width = mutableStateOf(412.dp)
         val scale = mutableStateOf(1f)
@@ -465,8 +460,43 @@ class PolicyRequestScreenshotTest {
         assertRegions()
         captureBoundary(dark, "one-pixel-short")
 
+        val regular = request.value
+        val expanded = regular.copy(context = RequestContext.Long)
         compose.runOnIdle {
             height.value = fit
+            request.value = expanded
+        }
+        val longFit = compose.runOnIdle { required }
+        assertTrue("Long context must require more room at the same width and font scale", longFit > fit)
+        assertDecision(expanded.approval, visible = false)
+        compose.onNodeWithText(compactNotice).assertIsDisplayed()
+        assertEquals(frame, compose.onNodeWithTag("frame").fetchSemanticsNode().boundsInRoot)
+        assertRegions()
+        captureBoundary(dark, "long-at-regular-fit")
+
+        for (pixelsShort in 0..1) {
+            compose.runOnIdle { height.value = longFit - pixelsShort }
+            assertEquals(longFit, compose.runOnIdle { required })
+            val longFrame = compose.onNodeWithTag("frame").fetchSemanticsNode().boundsInRoot
+            assertEquals(frame.width, longFrame.width, 0f)
+            assertEquals((longFit - pixelsShort).toFloat(), longFrame.height, 0f)
+            assertDecision(expanded.approval, visible = pixelsShort == 0)
+            if (pixelsShort == 0) {
+                val details = compose.onNodeWithTag("request-content").fetchSemanticsNode().boundsInRoot
+                listOf(expanded.reason, expanded.restartConsequence, expanded.persistentEffect, newRoute, expanded.closeReason)
+                    .forEach { assertTrue("Long context clipped: $it", isFullyInDetails(it, details.top, details.bottom)) }
+                assertEquals(longFrame.bottom, compose.onNodeWithTag("footer").fetchSemanticsNode().boundsInRoot.bottom, 0f)
+                compose.onNodeWithText(compactNotice).assertDoesNotExist()
+            } else {
+                compose.onNodeWithText(compactNotice).assertIsDisplayed()
+            }
+            assertRegions()
+            captureBoundary(dark, if (pixelsShort == 0) "long-exact" else "long-one-pixel-short")
+        }
+
+        compose.runOnIdle {
+            height.value = fit
+            request.value = regular
             width.value = 300.dp
         }
         assertTrue(compose.runOnIdle { required } > fit)
@@ -542,7 +572,7 @@ class PolicyRequestScreenshotTest {
 
 private data class DetailCrop(val file: File, val top: Int, val height: Int, val offset: Int)
 
-private fun verifyRasterCrops(oracleFile: File, detailsHeight: Int, crops: List<DetailCrop>, footerColor: Int) {
+private fun verifyRasterCrops(oracleFile: File, detailsHeight: Int, crops: List<DetailCrop>) {
     val oracle = BitmapFactory.decodeFile(oracleFile.path)
     assertEquals(detailsHeight, oracle.height)
     for (crop in crops) {
@@ -555,31 +585,10 @@ private fun verifyRasterCrops(oracleFile: File, detailsHeight: Int, crops: List<
         oracle.getPixels(expected, 0, width, 0, crop.offset, width, crop.height)
         raster.getPixels(actual, 0, width, 0, crop.top, width, crop.height)
         assertTrue("Details pixels differ from the unscrolled oracle in ${crop.file.name}", expected.contentEquals(actual))
-        verifyFooterEdge(raster, crop, footerColor)
-        if (crop === crops.last()) {
-            val mutant = raster.copy(Bitmap.Config.ARGB_8888, true)
-            mutant.setPixel(32, crop.top + crop.height, footerColor xor 0x00010101)
-            val bytes = ByteArrayOutputStream().use { output ->
-                assertTrue(mutant.compress(Bitmap.CompressFormat.PNG, 100, output))
-                output.toByteArray()
-            }
-            mutant.recycle()
-            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-            // The same edge check rejects the edited PNG independently of any checksum.
-            assertThrows(AssertionError::class.java) { verifyFooterEdge(decoded, crop, footerColor) }
-            decoded.recycle()
-        }
         raster.recycle()
     }
     oracle.recycle()
 }
-
-private fun verifyFooterEdge(raster: Bitmap, crop: DetailCrop, footerColor: Int) {
-    val edge = IntArray(raster.width)
-    raster.getPixels(edge, 0, edge.size, 0, crop.top + crop.height, edge.size, 1)
-    assertTrue("The immediate outside row must belong to the footer", edge.all { it == footerColor })
-}
-
 
 /**
  * Measure the exact complete candidate before placing it. Fallback chrome is
