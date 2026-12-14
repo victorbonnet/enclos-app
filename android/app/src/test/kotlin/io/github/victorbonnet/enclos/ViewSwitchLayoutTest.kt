@@ -83,6 +83,7 @@ class ViewSwitchLayoutTest {
     private var waiting by mutableIntStateOf(0)
     private var width by mutableIntStateOf(420)
     private var font by mutableFloatStateOf(1f)
+    private var densityScale by mutableFloatStateOf(3f)
     private val taps = mutableListOf<View>()
     private var root: android.view.View? = null
     private var measurer: TextMeasurer? = null
@@ -94,8 +95,7 @@ class ViewSwitchLayoutTest {
     private fun show() {
         compose.setContent {
             root = LocalView.current
-            val d = LocalDensity.current
-            CompositionLocalProvider(LocalDensity provides Density(d.density, font)) {
+            CompositionLocalProvider(LocalDensity provides Density(densityScale, font)) {
                 measurer = rememberTextMeasurer()
                 EnclosTheme(dark = false) {
                     Row(
@@ -118,12 +118,13 @@ class ViewSwitchLayoutTest {
         compose.waitForIdle()
     }
 
-    private fun set(v: View = view, count: Int = waiting, w: Int = width, f: Float = font) {
+    private fun set(v: View = view, count: Int = waiting, w: Int = width, f: Float = font, d: Float = densityScale) {
         compose.runOnIdle {
             view = v
             waiting = count
             width = w
             font = f
+            densityScale = d
         }
         compose.waitForIdle()
     }
@@ -143,7 +144,7 @@ class ViewSwitchLayoutTest {
         node(View.Agents).boundsInRoot,
     )
 
-    private fun px(dp: Float) = dp * compose.density.density
+    private fun px(dp: Float) = dp * densityScale
 
     /** A half's width besides its count's text, in dp: its 10 dp padding each side, the 22 dp glyph, the 3 dp gap, the pill's 6 dp each side. */
     private val halfFixed = 10f + 22f + 3f + 6f + 6f + 10f
@@ -315,6 +316,15 @@ class ViewSwitchLayoutTest {
                 }
             }
         }
+    }
+
+    /** Fractional density and large text still leave both adjacent controls at their 48 dp touch size. */
+    @Test fun fractional_density_keeps_both_top_bar_controls_and_equal_segments() {
+        show()
+        set(View.Conversations, 123456, 320, 2f, 1.5f)
+        val first = geometry()
+        assertState("320 dp at 200% text and 1.5x density", first)
+        assertTrue("fractional-density switch and halves have unequal widths", kotlin.math.abs(first.inbox.width - first.agents.width) < 0.5f)
     }
 
     /** The selection alone, the count held: neither half moves when the other is chosen. */

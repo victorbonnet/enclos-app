@@ -235,10 +235,10 @@ private const val COUNT_ROOM = "99+"
  * The widest the count's room gets, however large the person's text: what keeps the switch, beside the top
  * bar's two 48 dp buttons, within the narrowest phone (320 dp). That line leaves the switch 320 − 24 − 96 =
  * 200 dp; less its 10 dp of padding and gap, 95 dp a half; less the half's 57 dp (padding, glyph, gap, the
- * count's pill), 38 dp; less 1 dp for each dp's rounding to whole pixels. Only the count's text grows with
- * the text size, so this caps the switch's width at every size.
+ * count's pill), 38 dp. A 34 dp cap leaves room for per-item pixel rounding at fractional densities. Only
+ * the count's text grows with text size, so this caps the switch's width at every size.
  */
-private val COUNT_ROOM_MAX = 37.dp
+private val COUNT_ROOM_MAX = 34.dp
 
 /**
  * The count's text size: `small` whenever it fits its room, else the largest that does, half a point at a
@@ -250,12 +250,11 @@ private data object CountSize : TextAutoSize {
     override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
         var size = Type.small.fontSize
         val floor = 4.dp.toSp().value
-        while (size.value > floor) {
+        while (true) {
             val l = performLayout(constraints, text, size)
-            if (!l.didOverflowWidth && !l.didOverflowHeight) break
-            size = (size.value - 0.5f).sp
+            if ((!l.didOverflowWidth && !l.didOverflowHeight) || size.value <= floor) return size
+            size = maxOf(size.value - 0.5f, floor).sp
         }
-        return size
     }
 }
 
