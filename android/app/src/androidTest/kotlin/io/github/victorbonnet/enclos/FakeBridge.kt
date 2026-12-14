@@ -359,8 +359,8 @@ internal class FakeBridge(
 
     /**
      * A snapshot for a timeout's diagnostic (#152), read only, from any
-     * thread, never from the main looper: whether it listens; each
-     * connection accepted (its index, phase, socket, thread, and where its
+     * thread, never from the main looper: whether it listens; the latest
+     * accepted connections (index, phase, socket, thread, and where each
      * session stands: [SessionMilestones.describe], which tells a session
      * never published from one published and consumed); the queue
      * [nextSession] reads; the problems, the latest ones. At most [limit]
@@ -370,7 +370,7 @@ internal class FakeBridge(
     fun diagnostic(limit: Int = 8): String {
         val queued = authenticated.toList()
         val all = accepted
-        val connections = Bounded.first(all, limit) { c ->
+        val connections = Bounded.last(all, limit) { c ->
             "#${c.index} phase=${c.phase} socketClosed=${c.socketClosed} worker=${c.worker?.let { if (it.isAlive) "alive" else "ended" } ?: "none"} " +
                 "session=${c.milestones.describe(inQueue = queued.any { it === c })}"
         }
