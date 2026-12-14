@@ -350,6 +350,87 @@ class PolicyRequestScreenshotTest {
         checkAnchor()
     }
 
+    @Test fun ineligibleRequestUpdatesAnnounceTheirOwnStatus() {
+        RuntimeEnvironment.setQualifiers("+w412dp-h1400dp-xxhdpi")
+        val regular = Request(restart = true)
+        val expanded = regular.copy(context = RequestContext.Long)
+        val request = mutableStateOf(regular)
+        val height = mutableStateOf<Int?>(null)
+        var required = 0
+        lateinit var inputMode: InputModeManager
+        compose.setContent {
+            inputMode = LocalInputModeManager.current
+            EnclosTheme(dark = false) {
+                val frameHeight = height.value
+                val heightModifier = if (frameHeight == null) Modifier.fillMaxHeight() else with(LocalDensity.current) {
+                    Modifier.height(frameHeight.toDp())
+                }
+                PolicyScreen(request.value, Modifier.width(360.dp).then(heightModifier), onRequiredHeight = { required = it })
+            }
+        }
+        val regularFit = compose.runOnIdle { required }
+        assertTrue(regularFit > 0)
+        compose.runOnIdle {
+            assertTrue(inputMode.requestInputMode(InputMode.Keyboard))
+            height.value = regularFit
+        }
+
+        val frame = compose.onNodeWithTag("frame")
+        val heading = compose.onNodeWithText("Write review snapshots")
+        fun update(next: Request) {
+            compose.runOnIdle { request.value = next }
+            assertDecision(next.approval, visible = next == regular)
+        }
+        fun checkAnnouncement(message: String) {
+            frame.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, message))
+        }
+        // An ineligible request states its own status and never the window remedy.
+        fun checkIneligible(next: Request, fallback: Boolean) {
+            compose.onNodeWithText(next.status).assertIsDisplayed()
+            compose.onNodeWithText(compactNotice).assertDoesNotExist()
+            checkAnnouncement(unavailableDecision + next.status + "." + if (fallback) headingFallback else "")
+            assertFalse(frame.fetchSemanticsNode().config[SemanticsProperties.StateDescription].contains(compactNotice))
+        }
+
+        // Fit -> Applying with the approval focused: decisions leave because the decision is saving.
+        assertDecision(regular.approval, visible = true)
+        compose.onNodeWithText(regular.approval).performSemanticsAction(SemanticsActions.RequestFocus)
+        compose.onNodeWithText(regular.approval).assertIsFocused()
+        val applying = regular.copy(phase = Phase.Applying)
+        update(applying)
+        // Focus is already on the heading when the tracker decides, so it adds no
+        // fallback sentence here. Focus tracking itself is outside this correction.
+        checkIneligible(applying, fallback = false)
+        heading.assertIsFocused().assertIsDisplayed()
+        compose.onNodeWithTag("bottom-back").assertIsNotEnabled()
+
+        update(regular)
+        checkAnnouncement(availableDecision)
+
+        // Fit -> Offline with the heading still focused: no fallback, no window remedy.
+        val offline = regular.copy(phase = Phase.Offline)
+        update(offline)
+        checkIneligible(offline, fallback = false)
+        heading.assertIsFocused()
+
+        update(regular)
+        checkAnnouncement(availableDecision)
+
+        // Eligible but not fitting keeps the window remedy...
+        update(expanded)
+        compose.onNodeWithText(compactNotice).assertIsDisplayed()
+        checkAnnouncement(unavailableDecision + compactNotice)
+
+        // ...until the request becomes ineligible, which replaces it with its own status.
+        val expandedOffline = expanded.copy(phase = Phase.Offline)
+        update(expandedOffline)
+        checkIneligible(expandedOffline, fallback = false)
+
+        update(regular)
+        checkAnnouncement(availableDecision)
+    }
+
     @Test fun askWhyRoutesWithoutSending() {
         RuntimeEnvironment.setQualifiers("+${Phone.Large.qualifiers}")
         val request = mutableStateOf(Request())
@@ -837,6 +918,13 @@ private fun PolicyScreen(
         } else false
 
         val compact = request.eligible && !decisions
+        // The window remedy explains only an eligible request that does not fit.
+        // Any other unavailable request states its own status.
+        val availability = when {
+            decisions -> availableDecision
+            compact -> unavailableDecision + compactNotice
+            else -> unavailableDecision + request.status + "."
+        }
         val pageScrolls = if (decisions) false else {
             val chromeHeight = subcompose("compact-measurement") {
                 Measurement {
@@ -851,7 +939,7 @@ private fun PolicyScreen(
         val page = subcompose("page") {
             val pageModifier = if (pageScrolls) Modifier.verticalScroll(pageScroll) else Modifier
             CompositionLocalProvider(LocalReadingPosition provides reading) {
-                LaunchedEffect(reading, decisions) { reading.onAvailabilityChanged(decisions) }
+                LaunchedEffect(reading, decisions, availability) { reading.onAvailabilityChanged(decisions, availability) }
                 Column(Modifier.fillMaxSize().then(pageModifier).testTag("page")) {
                     Header(request, compact)
                     val detailsModifier = when {
@@ -886,11 +974,20 @@ private class ReadingPosition {
     var announcement by mutableStateOf<String?>(null)
         private set
     private var previousAvailability: Boolean? = null
+    private var previousMessage: String? = null
 
-    suspend fun onAvailabilityChanged(available: Boolean) {
+    suspend fun onAvailabilityChanged(available: Boolean, message: String) {
         val previous = previousAvailability
+        val previousReason = previousMessage
         previousAvailability = available
-        if (previous == null || previous == available) return
+        previousMessage = message
+        if (previous == null) return
+        if (previous == available) {
+            // Same availability for a different reason, such as an eligible request
+            // that did not fit going offline: keep a shown announcement truthful.
+            if (announcement != null && message != previousReason) announcement = message
+            return
+        }
 
         // Decide after the resized viewport has been placed.
         withFrameNanos {}
@@ -900,8 +997,7 @@ private class ReadingPosition {
         val destination = if (fallback) targets[requestHeading] else retained
         if (fallback) destination?.focus?.requestFocus()
         destination?.relocation?.bringIntoView()
-        val availability = if (available) availableDecision else unavailableDecision + compactNotice
-        announcement = availability + if (fallback) headingFallback else ""
+        announcement = message + if (fallback) headingFallback else ""
     }
 }
 
