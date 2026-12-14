@@ -313,7 +313,8 @@ data class Replacing(val link: ReadLink, val old: Host)
 val Line.status: Boolean get() = kind == "status"
 
 /** The agent's messages among [lines] after [read]; a status line or a task line never counts. */
-internal fun unreadAmong(lines: List<Line>, read: Long): Int = lines.count { it.from == "agent" && !it.quiet && it.seq > read }
+internal fun unreadAmong(lines: List<Line>, read: Long, quietHold: (Line) -> Boolean = { false }): Int =
+    lines.count { it.from == "agent" && !it.quiet && it.seq > read && !quietHold(it) }
 
 /** The message the inbox previews among [lines]: the last one that is not [quiet], else the last one. */
 internal fun previewOf(lines: List<Line>): Line? = lines.lastOrNull { !it.quiet } ?: lines.lastOrNull()
@@ -1080,7 +1081,40 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** The agent's messages in [conversation] not read on this device yet. */
     fun unread(conversation: String): Int {
-        return unreadAmong(lines[conversation].orEmpty(), lastRead[conversation] ?: 0)
+        val history = lines[conversation].orEmpty()
+        val home = conversations.firstOrNull { it.id == conversation && it.home && !it.group }
+        return unreadAmong(history, lastRead[conversation] ?: 0, compactIntroductions(home, history))
+    }
+
+    /** The last locally previewable line, with the usual fallback for status and task events. */
+    internal fun conversationPreview(conversation: Conversation): Line? {
+        val history = lines[conversation.id].orEmpty()
+        val compact = compactIntroductions(conversation, history)
+        return previewOf(history.filterNot(compact))
+    }
+
+    private fun compactIntroductions(conversation: Conversation?, history: List<Line>): (Line) -> Boolean {
+        if (conversation == null || !conversation.home || conversation.group ||
+            needsYou.freshHosts[conversation.host] != true
+        ) return { false }
+        val introductions = heldTaskIntroductions(history)
+        return { line -> compactHeldTask(conversation, line, introductions) != null }
+    }
+
+    /** One eligibility rule for rendering, unread counts, and local previews. */
+    internal fun compactHeldTask(conversation: Conversation, line: Line, introductions: Map<String, Long>): HeldTask? {
+        val task = line.heldTask ?: return null
+        if (introductions[task] != line.seq) return null
+        val card = heldTasks.current(conversation, task) ?: return null
+        val ownership = needsYou.currentTeamHold(card) ?: return null
+        val status = quietDecisions.statuses[AgentKey(card.host, card.agent)]
+        if (ownership.availability != null && status != null && status.availability != "current") return null
+        val key = card.key
+        return card.takeIf {
+            line.isSoleHeldTaskIntroduction(card, snapshot = ownership.availability != null) &&
+                key !in heldTasks.gone && key !in heldTasks.unreadable &&
+                key !in heldTasks.pending && key !in heldTasks.uncertain && key !in heldTasks.notes
+        }
     }
 
     /** Marks every message of [conversation] read. */
