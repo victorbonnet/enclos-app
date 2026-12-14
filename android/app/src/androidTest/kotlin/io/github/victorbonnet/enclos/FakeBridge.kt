@@ -224,6 +224,39 @@ internal class BridgeScript(
 )
 
 /**
+ * Where one [FakeBridge.Session] stands between its authentication and the
+ * test taking it, set by the bridge's thread and read by a diagnostic from
+ * any thread (#152): [registered] (numbered, among the bridge's sessions),
+ * then the `authenticated` send returned ([authenticatedSent]) or threw
+ * ([authenticatedSendFailed]), then [published] in the queue
+ * [FakeBridge.nextSession] reads, then [consumed], taken by it. It does not
+ * say whether the app read `authenticated`: the bridge cannot know.
+ */
+internal class SessionMilestones {
+    @Volatile var registered = false
+    @Volatile var authenticatedSent = false
+    @Volatile var authenticatedSendFailed: String? = null
+    @Volatile var published = false
+    @Volatile var consumed = false
+
+    /**
+     * Its stage in words, [inQueue] when the snapshot found it in the queue:
+     * `consumed`, `published`, or `unpublished` with why, or not
+     * authenticated. A session taken between the bridge's publication and its
+     * mark, or the test's take and its mark, is named as such, never guessed.
+     */
+    fun describe(inQueue: Boolean): String = when {
+        consumed -> "consumed (published, then taken by nextSession)"
+        inQueue -> "published, not yet taken by nextSession"
+        published -> "published, then taken: its consumption not yet marked"
+        authenticatedSendFailed != null -> "unpublished: its authenticated send failed (${Bounded.text(authenticatedSendFailed.orEmpty(), 160)})"
+        authenticatedSent -> "unpublished: authenticated sent, not yet in the queue"
+        registered -> "unpublished: registered, its authenticated send not returned"
+        else -> "not authenticated"
+    }
+}
+
+/**
  * A host's bridge, scripted by [script]: it authenticates the device it was
  * made for (its Noise key, and `auth` signed by its Keystore key over this
  * session's handshake hash), answers `agents` and `sync` as scripted, then
@@ -318,11 +351,34 @@ internal class FakeBridge(
         }
     }
 
-    /** The next connection the bridge authenticated, or null after [seconds]. */
-    fun nextSession(seconds: Long = 20): Session? = authenticated.poll(seconds, TimeUnit.SECONDS)
+    /** The next connection the bridge authenticated, or null after [seconds]; one returned is marked consumed ([SessionMilestones.consumed]). */
+    fun nextSession(seconds: Long = 20): Session? = authenticated.poll(seconds, TimeUnit.SECONDS)?.also { it.milestones.consumed = true }
 
     /** Every message the app sent after `auth`, over all of this bridge's sessions, in session order. */
     fun receivedAll(): List<JSONObject> = sessions.flatMap { it.received }
+
+    /**
+     * A snapshot for a timeout's diagnostic (#152), read only, from any
+     * thread, never from the main looper: whether it listens; each
+     * connection accepted (its index, phase, socket, thread, and where its
+     * session stands: [SessionMilestones.describe], which tells a session
+     * never published from one published and consumed); the queue
+     * [nextSession] reads; the problems, the latest ones. At most [limit]
+     * entries of each list and 160 characters of each problem, every cut
+     * marked ([Bounded]). Synthetic names only.
+     */
+    fun diagnostic(limit: Int = 8): String {
+        val queued = authenticated.toList()
+        val all = accepted
+        val connections = Bounded.first(all, limit) { c ->
+            "#${c.index} phase=${c.phase} socketClosed=${c.socketClosed} worker=${c.worker?.let { if (it.isAlive) "alive" else "ended" } ?: "none"} " +
+                "session=${c.milestones.describe(inQueue = queued.any { it === c })}"
+        }
+        val issues = problems.toList()
+        return "$name: listening=$listening closing=$closing; accepted ${all.size} $connections; " +
+            "authenticated ${sessions.size}; queued for nextSession ${queued.size}; " +
+            "problems ${issues.size} ${Bounded.last(issues, limit) { Bounded.text(it, 160) }}"
+    }
 
     /**
      * Closes the server socket and every connection accepted, in any phase;
@@ -377,6 +433,8 @@ internal class FakeBridge(
         val socketClosed: Boolean get() = socket.isClosed
         var number = 0
             private set
+        /** Where its session stands, from its registration to [nextSession] taking it: diagnostics only (#152). */
+        val milestones = SessionMilestones()
         private val input = DataInputStream(socket.getInputStream().buffered())
         private val output: OutputStream = socket.getOutputStream()
         private lateinit var transport: NoiseTransport
@@ -416,10 +474,18 @@ internal class FakeBridge(
                 synchronized(this@FakeBridge) {
                     number = sessions.size + 1
                     sessions += this
+                    milestones.registered = true
                 }
                 phase = "authenticated"
-                send(message("authenticated", "person" to "synthetic-person", "capabilities" to JSONArray(script.capabilities)))
+                try {
+                    send(message("authenticated", "person" to "synthetic-person", "capabilities" to JSONArray(script.capabilities)))
+                } catch (e: Exception) {
+                    milestones.authenticatedSendFailed = "${e.javaClass.simpleName}: ${e.message}"
+                    throw e
+                }
+                milestones.authenticatedSent = true
                 authenticated += this
+                milestones.published = true
                 while (true) {
                     val plain = readBinary() ?: break
                     val m = JSONObject(String(transport.decrypt(plain), Charsets.UTF_8))
