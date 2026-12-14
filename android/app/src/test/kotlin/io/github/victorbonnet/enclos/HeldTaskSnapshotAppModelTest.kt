@@ -29,7 +29,8 @@ import java.util.concurrent.TimeUnit
  * while its SQLite row is absent, then checks that the row is present after the gate is released
  * and the queue drains. The assertions cover one successful write within the same process.
  * Separate tests check that `synced` requests the card's agent status while its save is queued,
- * both with and without a matching Needs you row.
+ * both with and without a matching Needs you row. These cases do not establish outcome-aware
+ * fencing or the broader ordering of asynchronous writes.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
