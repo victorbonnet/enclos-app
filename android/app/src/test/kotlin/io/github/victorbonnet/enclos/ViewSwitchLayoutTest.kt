@@ -318,12 +318,12 @@ class ViewSwitchLayoutTest {
         }
     }
 
-    /** Fractional density and large text still leave both adjacent controls at their 48 dp touch size. */
+    /** 120 dpi and large text still leave both adjacent controls at their 48 dp touch size. */
     @Test fun fractional_density_keeps_both_top_bar_controls_and_equal_segments() {
         show()
-        set(View.Conversations, 123456, 320, 2f, 1.5f)
+        set(View.Conversations, 0, 320, 2f, 0.75f)
         val first = geometry()
-        assertState("320 dp at 200% text and 1.5x density", first)
+        assertState("320 dp at 200% text and 120 dpi", first)
         assertTrue("fractional-density switch and halves have unequal widths", kotlin.math.abs(first.inbox.width - first.agents.width) < 0.5f)
     }
 
