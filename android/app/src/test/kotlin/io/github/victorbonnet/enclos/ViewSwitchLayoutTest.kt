@@ -59,11 +59,12 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The home screen's switch between the Inbox (conversations) and the agents keeps its size: the
- * whole switch and each of its two halves have the same bounds whichever view is selected and
+ * The home screen's switch between the Inbox (conversations) and the agents keeps its size: its two
+ * halves are one width, and the whole switch and each half have the same bounds whichever view is selected and
  * whatever the Inbox's count says (none, one, several digits, 100, 1234, more), measured from the
  * laid-out switch at a roomy and a narrow width, at 100%, 130% and 200% text. The switch keeps the
- * room of the badge's widest count before ("99+"), so it stays compact; the count shown is the exact
+ * room of the badge's widest count before ("99+"), so it stays compact, and a narrower room at a text
+ * size where that would push the top line's buttons under 48 dp on a 320 dp phone; the count shown is the exact
  * number, whole, on one line, clear of the glyph, at full `small` size when it fits that room and in
  * smaller text when wider (1234, Int.MAX_VALUE), never cut; each half stays a 48 dp tab that
  * selects its view on a tap, and the selection does not move it either.
@@ -144,6 +145,9 @@ class ViewSwitchLayoutTest {
 
     private fun px(dp: Float) = dp * compose.density.density
 
+    /** A half's width besides its count's text, in dp: its 10 dp padding each side, the 22 dp glyph, the 3 dp gap, the pill's 6 dp each side. */
+    private val halfFixed = 10f + 22f + 3f + 6f + 6f + 10f
+
     private fun Rect.show() = "[%.1f, %.1f – %.1f, %.1f]".format(left, top, right, bottom)
 
     private fun assertSame(where: String, expected: Rect, actual: Rect) {
@@ -220,9 +224,11 @@ class ViewSwitchLayoutTest {
             assertEquals("$where: the count is not on one line", 1, l.lineCount)
             // Its size as drawn, against the room the switch keeps ("99+" at `small`, at the person's text size):
             // a count that fits it is drawn at `small`, one wider in smaller text, within the room.
+            // The room is the half's own, measured from the laid-out switch: the half less its padding, glyph,
+            // gap and the count's pill ("99+" at `small`, or narrower at a large text size, see the first test).
             val m = checkNotNull(measurer)
             fun lineOf(text: String) = m.measure(text, Type.small, maxLines = 1, softWrap = false).let { it.getLineRight(0) - it.getLineLeft(0) }
-            val room = lineOf("99+")
+            val room = g.inbox.width - px(halfFixed)
             val fullLine = lineOf(expected!!)
             val drawnLine = l.getLineRight(0) - l.getLineLeft(0)
             when {
@@ -251,6 +257,8 @@ class ViewSwitchLayoutTest {
             compose.onNode(tab(View.Agents)).assertIsSelected()
             compose.onNode(tab(View.Conversations)).assertIsNotSelected()
         }
+        // The two halves are one width, measured from the laid-out switch.
+        assertEquals("$where: the agents half ${g.agents.show()} is not the Inbox half's width ${g.inbox.show()}", g.inbox.width, g.agents.width, 0.5f)
         for ((name, r) in listOf("Inbox" to g.inbox, "agents" to g.agents)) {
             assertTrue("$where: the $name half ${r.show()} is under 48 dp tall", r.height >= px(48f) - 0.5f)
             assertTrue("$where: the $name half ${r.show()} is under 48 dp wide", r.width >= px(48f) - 0.5f)
@@ -280,11 +288,23 @@ class ViewSwitchLayoutTest {
             val first = geometry()
             val at = "${w} dp at ${(f * 100).toInt()}%"
             assertState("$at, Inbox, no count", first)
-            // Compact: the Inbox half is the room of a "99+" badge (padding, glyph, gap, pill, text) and no more.
+            // Compact: the Inbox half is the room of a "99+" badge (padding, glyph, gap, pill, text) and no more,
+            // at every text size where a switch of two such halves fits the narrowest phone's top line (320 dp, less
+            // its 24 dp of padding and the two 48 dp buttons, less 2 dp for rounding to whole pixels). At a larger
+            // text size, the room narrows and the switch still fits that line; the count's checks in assertState
+            // then measure against the narrower room.
             val room = checkNotNull(measurer).measure("99+", Type.small, maxLines = 1, softWrap = false).let { it.getLineRight(0) - it.getLineLeft(0) }
-            val compact = px(10f + 22f + 3f + 6f + 6f + 10f) + room
-            assertTrue("$at: the Inbox half ${first.inbox.show()} is not the room of \"99+\" (${"%.1f".format(compact)} px)",
-                kotlin.math.abs(first.inbox.width - compact) <= 2f)
+            val compact = px(halfFixed) + room
+            val narrowLine = px(320f - 24f - 96f - 2f)
+            if (px(4f + 2f + 4f) + 2 * compact <= narrowLine) {
+                assertTrue("$at: the Inbox half ${first.inbox.show()} is not the room of \"99+\" (${"%.1f".format(compact)} px)",
+                    kotlin.math.abs(first.inbox.width - compact) <= 2f)
+            } else {
+                assertTrue("$at: the Inbox half ${first.inbox.show()} does not narrow from the room of \"99+\" (${"%.1f".format(compact)} px)",
+                    first.inbox.width < compact - 2f)
+                assertTrue("$at: the switch ${first.switch.show()} does not fit the narrowest top line (${"%.1f".format(narrowLine)} px)",
+                    first.switch.width <= narrowLine + px(2f) + 0.5f)
+            }
             for (count in counts) {
                 for (v in listOf(View.Conversations, View.Agents, View.Conversations)) {
                     set(v, count)

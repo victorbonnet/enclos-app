@@ -189,8 +189,9 @@ fun HomeShell(
  * The switch between the two views: a pill with the conversations' bubble
  * and the agents' glyph, the one shown on `surface` in `text`, the other
  * in `text-muted`. The Inbox's half shows how many things need the person,
- * the exact number. Its size never changes: neither the selection nor that
- * count (none, one digit or many) moves either half.
+ * the exact number. Its two halves are the same width, and its size never
+ * changes: neither the selection nor that count (none, one digit or many)
+ * moves either half.
  */
 @Composable
 internal fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
@@ -209,33 +210,47 @@ internal fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
                     .semantics { contentDescription = if (option == View.Conversations) "Conversations" + if (waiting > 0) ", $waiting needs you" else "" else "Agents" },
                 contentAlignment = Alignment.Center,
             ) {
-                if (option == View.Conversations) {
-                    // The room of the badge's widest count ("99+", as the switch drew it before), laid out
-                    // whether a count shows or not and never drawn or read: the half keeps one size as the
-                    // count comes, changes and goes. The count shown is the exact number within that room,
-                    // a longer one in smaller text, never cut.
-                    ViewSwitchContent(icon, tint, COUNT_ROOM, Modifier.alpha(0f).clearAndSetSemantics {})
-                    ViewSwitchContent(icon, tint, if (waiting <= 0) null else waiting.toString(), Modifier.matchParentSize())
-                } else {
-                    ViewSwitchContent(icon, tint, null)
-                }
+                // The room of the badge's widest count ("99+", as the switch drew it before; narrower at a
+                // text size where that would crowd the top bar, see COUNT_ROOM_MAX), laid out in
+                // both halves whether a count shows or not and never drawn or read: the halves are the same
+                // width, and keep it as the count comes, changes and goes. The count shown is the exact
+                // number within that room, a longer one in smaller text, never cut; the agents' glyph is
+                // centred in its half.
+                ViewSwitchContent(icon, tint, COUNT_ROOM, Modifier.alpha(0f).clearAndSetSemantics {})
+                val count = if (option == View.Conversations && waiting > 0) waiting.toString() else null
+                ViewSwitchContent(icon, tint, count, Modifier.matchParentSize())
             }
         }
     }
 }
 
-/** The room [ViewSwitch] keeps for its count: the badge's own widest, "99+", so the switch stays compact. */
+/**
+ * The room [ViewSwitch] keeps for its count, in each half so the two match: the badge's own widest, "99+",
+ * so the switch stays compact. At a text size where "99+" is wider than [COUNT_ROOM_MAX], the room is that
+ * and no more ("99+" laid out in it in smaller text), and the count shown fits it the same way.
+ */
 private const val COUNT_ROOM = "99+"
 
 /**
+ * The widest the count's room gets, however large the person's text: what keeps the switch, beside the top
+ * bar's two 48 dp buttons, within the narrowest phone (320 dp). That line leaves the switch 320 − 24 − 96 =
+ * 200 dp; less its 10 dp of padding and gap, 95 dp a half; less the half's 57 dp (padding, glyph, gap, the
+ * count's pill), 38 dp; less 1 dp for each dp's rounding to whole pixels. Only the count's text grows with
+ * the text size, so this caps the switch's width at every size.
+ */
+private val COUNT_ROOM_MAX = 37.dp
+
+/**
  * The count's text size: `small` whenever it fits its room, else the largest that does, half a point at a
- * time, down to 4 sp. Tried from the top, so a count that fits is never drawn smaller (a step grid between
- * two sizes can miss its top at some text scales).
+ * time, down to a font of 4 dp as drawn (4 sp at 100%, 2 sp at 200%: the room is capped, so a larger text
+ * size can leave a long count less room in sp). Tried from the top, so a count that fits is never drawn
+ * smaller (a step grid between two sizes can miss its top at some text scales).
  */
 private data object CountSize : TextAutoSize {
     override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
         var size = Type.small.fontSize
-        while (size.value > 4f) {
+        val floor = 4.dp.toSp().value
+        while (size.value > floor) {
             val l = performLayout(constraints, text, size)
             if (!l.didOverflowWidth && !l.didOverflowHeight) break
             size = (size.value - 0.5f).sp
@@ -246,7 +261,8 @@ private data object CountSize : TextAutoSize {
 
 /**
  * A half of [ViewSwitch]: its glyph, and the Inbox's [count] when there is one, at `small` while it fits
- * the half's room ([COUNT_ROOM]) and smaller when not (a count wider than "99+"), so the whole number always shows.
+ * the half's room ([COUNT_ROOM], at most [COUNT_ROOM_MAX]) and smaller when not (a count wider than that room),
+ * so the whole number always shows.
  */
 @Composable
 private fun ViewSwitchContent(icon: ImageVector, tint: Color, count: String?, modifier: Modifier = Modifier) {
@@ -263,7 +279,9 @@ private fun ViewSwitchContent(icon: ImageVector, tint: Color, count: String?, mo
             // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too. On the
             // selected half the pill meets the half's own `surface`, so it shows the same, and selecting
             // either half leaves the count, and the switch, at one size.
-            modifier = Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp),
+            // The room's cap holds for the hidden "99+" and the count alike: within it, either is laid out
+            // in smaller text (CountSize), never cut.
+            modifier = Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp).widthIn(max = COUNT_ROOM_MAX),
         )
     }
 }
