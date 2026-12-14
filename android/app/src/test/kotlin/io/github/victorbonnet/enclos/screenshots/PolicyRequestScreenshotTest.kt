@@ -276,6 +276,80 @@ class PolicyRequestScreenshotTest {
         heading.assertIsFocused().assertIsDisplayed()
     }
 
+    @Test fun requestUpdatesPreserveReadingAnchorAndExplainFallback() {
+        RuntimeEnvironment.setQualifiers("+w412dp-h1400dp-xxhdpi")
+        val regular = Request(restart = true)
+        val expanded = regular.copy(context = RequestContext.Long)
+        val request = mutableStateOf(regular)
+        val height = mutableStateOf<Int?>(null)
+        var required = 0
+        lateinit var inputMode: InputModeManager
+        compose.setContent {
+            inputMode = LocalInputModeManager.current
+            EnclosTheme(dark = false) {
+                val frameHeight = height.value
+                val heightModifier = if (frameHeight == null) Modifier.fillMaxHeight() else with(LocalDensity.current) {
+                    Modifier.height(frameHeight.toDp())
+                }
+                PolicyScreen(request.value, Modifier.width(360.dp).then(heightModifier), onRequiredHeight = { required = it })
+            }
+        }
+        val regularFit = compose.runOnIdle { required }
+        assertTrue(regularFit > 0)
+        compose.runOnIdle {
+            assertTrue(inputMode.requestInputMode(InputMode.Keyboard))
+            height.value = regularFit
+        }
+
+        val frame = compose.onNodeWithTag("frame")
+        val frameBounds = frame.fetchSemanticsNode().boundsInRoot
+        val heading = compose.onNodeWithText("Write review snapshots")
+        val approval = compose.onNodeWithText(regular.approval)
+        val anchor = compose.onNodeWithText(noReplay)
+        fun updateRequest(next: Request, fits: Boolean) {
+            compose.runOnIdle { request.value = next }
+            assertDecision(next.approval, visible = fits)
+            assertEquals(frameBounds, frame.fetchSemanticsNode().boundsInRoot)
+            val measured = compose.runOnIdle { required }
+            if (fits) {
+                assertEquals(regularFit, measured)
+            } else {
+                assertTrue("Long context must require more room at the same dimensions", measured > regularFit)
+                compose.onNodeWithText(compactNotice).assertIsDisplayed()
+            }
+        }
+        fun checkAnnouncement(message: String) {
+            frame.assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, message))
+        }
+        fun checkAnchor() {
+            anchor.assertIsFocused()
+            val details = compose.onNodeWithTag("details").fetchSemanticsNode().boundsInRoot
+            assertTrue(isFullyInDetails(noReplay, details.top, details.bottom))
+        }
+
+        assertDecision(regular.approval, visible = true)
+        approval.performSemanticsAction(SemanticsActions.RequestFocus)
+        approval.assertIsFocused()
+        updateRequest(expanded, fits = false)
+        checkAnnouncement(unavailableDecision + compactNotice + headingFallback)
+        heading.assertIsFocused().assertIsDisplayed()
+
+        updateRequest(regular, fits = true)
+        checkAnnouncement(availableDecision)
+        heading.assertIsFocused().assertIsDisplayed()
+
+        anchor.performSemanticsAction(SemanticsActions.RequestFocus)
+        checkAnchor()
+        updateRequest(expanded, fits = false)
+        checkAnnouncement(unavailableDecision + compactNotice)
+        checkAnchor()
+
+        updateRequest(regular, fits = true)
+        checkAnnouncement(availableDecision)
+        checkAnchor()
+    }
+
     @Test fun askWhyRoutesWithoutSending() {
         RuntimeEnvironment.setQualifiers("+${Phone.Large.qualifiers}")
         val request = mutableStateOf(Request())
@@ -740,7 +814,7 @@ private fun PolicyScreen(
         return
     }
     val onConversation: (ConversationAction) -> Unit = { conversationAction.value = it }
-    val reading = remember(request) { ReadingPosition() }
+    val reading = remember { ReadingPosition() }
     val announcement = reading.announcement
     SubcomposeLayout(modifier.background(palette.bg).testTag("frame").semantics {
         liveRegion = LiveRegionMode.Polite
