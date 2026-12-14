@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -16,17 +17,7 @@ import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.*
 import java.util.concurrent.CopyOnWriteArrayList
 
-/**
- * The policy request screen as production draws it ([PolicyRequestLayout] with [PolicyRequestDetails] and
- * [PolicyDecisions]: its glass top bar, details and decisions, gated as the screen gates them: below the height
- * that holds them whole, the taller-window notice and Back) with a synthetic request only: no AppModel,
- * host, store or network. Its controls only record which one was tapped ([tapped]); nothing is decided,
- * closed or asked. Extras: `dark`, `font` (scale), `long` (long text, private-address and restart warnings,
- * a resolved scope and a known conversation), `state` (`pending`, `offline`: pending on a host not
- * connected, with an error; `unavailable`: pending, cannot be approved; `applying`; `failed`, with an error;
- * `approved`), `height` (dp; the layout's height, at the bottom of the window, as a shorter window would give
- * it; 0, the default: the whole window).
- */
+/** Synthetic policy request probe. Its controls record taps without sending requests. */
 class PolicyRequestProbeActivity : ComponentActivity() {
     /** The label of each control tapped, in order. */
     val tapped = CopyOnWriteArrayList<String>()
@@ -40,8 +31,21 @@ class PolicyRequestProbeActivity : ComponentActivity() {
         val font = intent.getFloatExtra("font", 1f)
         val state = intent.getStringExtra("state") ?: "pending"
         val height = intent.getIntExtra("height", 0)
-        val request = probeRequest(long, state)
+        val shortPrivate = intent.hasExtra("shortPrivateConversation")
+        val request = if (shortPrivate) probeRequest(long = false, state = "pending").copy(
+            target = "10.0.0.1",
+            scope = "10.0.0.1",
+            action = "Connect to 10.0.0.1",
+            change = "Allow network access to 10.0.0.1",
+            reason = "Need this connection.",
+            privateAddress = true,
+            conversation = "fixture-conversation",
+        ) else probeRequest(long, state)
         val worker = Agent(request.host, "lab/worker", "hermes", emptyList(), displayName = "Worker")
+        val agentLabel: (String) -> String = { if (it == worker.address) "Worker" else it.substringAfterLast('/') }
+        val ask: (String) -> Unit = { tapped += "Ask Worker why" }
+        val hasConversation = if (shortPrivate) intent.getBooleanExtra("shortPrivateConversation", false) else long
+        val openConversation: (() -> Unit)? = if (hasConversation) ({ tapped += "Open conversation" }) else null
         val error = if (state == "offline" || state == "failed") "Nothing was sent. The screen lock was cancelled." else null
         setContent {
             EnclosTheme(dark = dark) {
@@ -49,13 +53,16 @@ class PolicyRequestProbeActivity : ComponentActivity() {
                     // A shorter window: the layout `height` tall, at the bottom, over the page's ground.
                     Box(Modifier.fillMaxSize().background(palette.bg)
                         .then(if (height > 0) Modifier.wrapContentHeight(Alignment.Bottom).height(height.dp) else Modifier)) {
-                        PolicyRequestLayout(back = { tapped += "Back" }, answers = decisionControlsDrawn(request, null), decisions = {
-                            PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
-                                decide = { approve -> tapped += if (approve) "Approve" else "Deny" }, close = { tapped += "Close request" })
-                        }) {
-                            PolicyRequestDetails(request, agentLabel = { if (it == worker.address) "Worker" else it.substringAfterLast('/') },
-                                asked = worker, askedWrote = true, ask = { tapped += "Ask Worker why" },
-                                openConversation = if (long) ({ tapped += "Open conversation" }) else null)
+                        PolicyRequestLayout(back = { tapped += "Back" },
+                            consentKey = policyConsentKey(request, "Worker"),
+                            decisions = { reviewed ->
+                                PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
+                                    consentReviewed = reviewed,
+                                    decide = { approve -> tapped += if (approve) "Approve" else "Deny" }, close = { tapped += "Close request" })
+                            },
+                            supplemental = { PolicyRequestLinks(request, agentLabel, worker, askedWrote = true, ask, openConversation) },
+                        ) {
+                            PolicyConsentDetails(request, agentLabel)
                         }
                     }
                 }

@@ -31,6 +31,23 @@ internal const val MAX_HELD_ANSWER_TEXT_CHARS = 2_000
 /** The bridge's capability for a person's answer to a held card (enclos ADR 0073). */
 internal const val HELD_TASK_ANSWER = "held_task.answer"
 
+/**
+ * The bridge's complete held-card snapshot transaction (`held_tasks.sync.begin`, `.item`, `.end`)
+ * for the authenticated host person, in `authenticated` only when this device named it in `auth`.
+ * Not in [DEVICE_CAPABILITIES] yet: the enclos-protocol commit core-ffi pins does not know the name.
+ */
+internal const val HELD_TASKS_SYNC_V1 = "held_tasks.sync.v1"
+
+/** `held_tasks.sync.v1`'s one scope version: `held` and `answered` cards, exactly. */
+internal const val HELD_TASKS_SYNC_SCOPE_VERSION = 1L
+internal val HELD_TASKS_SYNC_STATES = setOf("held", "answered")
+
+/** enclos-protocol's most cards in one complete transaction; more ends it here, unapplied. */
+internal const val MAX_HELD_TASKS_SYNC_ITEMS = 1_024
+
+/** The most bytes of item frames one transaction stages, the bridge's own bound; more ends it unapplied. */
+internal const val MAX_HELD_TASKS_SYNC_BYTES = 4L * 1024 * 1024
+
 /** What a card says when the runtime gave no reason (enclos-protocol's `NO_REASON`). */
 internal const val HELD_NO_REASON = "Waiting for a person."
 
@@ -322,6 +339,55 @@ fun heldTaskIntroductions(lines: List<Line>): Map<String, Long> = buildMap {
     }
 }
 
+private const val SNAPSHOT_HELD_INTRODUCTION = "A task is held. Open its card for details."
+
+internal fun Line.isSoleHeldTaskIntroduction(card: HeldTask, snapshot: Boolean): Boolean =
+    from == "agent" && kind == "notify" && heldTask == card.task &&
+        agent == null && question == null && attachments.isEmpty() && suggestedReplies.isEmpty() &&
+        taskEvent == null && steps.isEmpty() && usage == null && card.ask == null && card.answer == null &&
+        time >= card.since && (if (snapshot) text == SNAPSHOT_HELD_INTRODUCTION
+        else text != SNAPSHOT_HELD_INTRODUCTION && card.matchesIntroductionText(text))
+
+/**
+ * The bridge's generated fallback text (`held_task_store::held_text`).
+ * An older introduction whose card details have since changed stays readable.
+ */
+internal fun HeldTask.matchesIntroductionText(text: String): Boolean {
+    if (text == SNAPSHOT_HELD_INTRODUCTION) return true
+    val question = ask
+    if (question != null) return text == buildString {
+        append(question.decision)
+        if (question.blocked.isNotEmpty()) append("\n${question.blocked}")
+        question.choices.forEachIndexed { index, choice ->
+            append("\n${index + 1}. $choice")
+            if (index == question.recommended) append(" (recommended)")
+        }
+        append("\nHeld task: $title")
+    }
+    val introduction = buildString {
+        append("Held task: ${title}\n${reason}")
+        assignee?.let { append("\nAssigned to $it.") }
+        lastError?.let { append("\nLast error: $it") }
+        if (!resumable) {
+            append("\n").append(resume.ifEmpty { "This task cannot be resumed from the app." })
+        } else if (resume.isNotEmpty()) {
+            append("\nResume: ${resume}")
+        }
+    }
+    return text == introduction
+}
+
+/** Legacy index rows can explicitly report team ownership without snapshot availability. */
+internal fun NeedsYou.currentTeamHold(card: HeldTask): OpenItem? {
+    if (freshHosts[card.host] != true || card.state != HeldTaskState.Held) return null
+    return items[heldItemKey(card)]?.takeIf { row ->
+        row.host == card.host && row.kind == "held_task" && row.agent == card.agent &&
+            row.id == card.task && row.conversation == card.conversation && !row.expired &&
+            row.waitsOn == WaitsOn.Team && !row.ownershipUnknown && row.version == "held:${card.revision}" &&
+            row.since == card.since && (row.availability == null || row.availability == "current")
+    }
+}
+
 /**
  * What a card says of its state. [here] when this phone holds the runtime's confirmation of its
  * own resume (kept in memory only: after a restart, or a lost answer, the card cannot tell which
@@ -362,14 +428,17 @@ internal const val FOLDED_ERROR_LINES = 4
 internal fun foldsError(text: String): Boolean = text.length > FOLDED_ERROR_CHARS || text.lines().size > FOLDED_ERROR_LINES
 
 /**
- * [items] without the rows of held tasks this phone knows are answered at the row's revision or
- * a newer one: an answered card waits on the agent, never under Needs you, even before the host
- * sends its next index.
+ * [items] without expired or team-waiting held tasks, or held tasks this phone knows are
+ * answered at the row's revision or a newer one.
  */
 fun withoutAnswered(items: List<OpenItem>, cards: Map<HeldTaskKey, HeldTask>): List<OpenItem> = items.filterNot { item ->
     if (item.kind != "held_task" || item.agent == null) return@filterNot false
+    if (item.waitsOnTeam || item.expired) return@filterNot true
     val card = cards[HeldTaskKey(item.host, item.agent, item.id)]
-    decisionLocation(card, item) != DecisionLocation.NeedsYou
+    if (card?.state != HeldTaskState.Answered) return@filterNot false
+    // A newer or unversioned index entry wins over a cached answer.
+    val revision = item.version.removePrefix("held:").toLongOrNull()
+    revision != null && revision <= card.revision
 }
 
 /**

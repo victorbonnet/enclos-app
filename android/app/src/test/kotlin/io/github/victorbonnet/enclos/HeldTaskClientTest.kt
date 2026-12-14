@@ -135,6 +135,8 @@ class HeldTaskClientTest {
             f.connected = true
             f.client.authenticated("mac")
             if (path != "sent") assertEquals("Reconnect to mac to check the task.", f.client.unavailable(held))
+            // The sync sends the card again: only that makes it current.
+            f.client.merge(held)
             f.client.synced("mac")
             assertNull(f.client.notes[held.key])
             assertTrue(f.client.canResume(held))
@@ -192,6 +194,8 @@ class HeldTaskClientTest {
         assertNull(f.client.resume(held))
         f.client.authenticated("mac")
         assertEquals("Waiting for the host to sync…", f.client.unavailable(held))
+        // The sync sends the card again: only that makes it current.
+        f.client.merge(held)
         f.client.synced("mac")
         assertTrue(f.client.canResume(held))
         f.connected = false
@@ -275,7 +279,8 @@ class HeldTaskClientTest {
             assertFalse(code, f.client.canResume(held))
             assertNull(f.client.resume(held))
             assertFalse(Visible.hasHidden(f.client.notes[held.key]!!))
-            // The sync settles it: still held, Resume again, by a new tap only.
+            // The sync settles it, sending the card again: still held, Resume again, by a new tap only.
+            f.client.merge(held)
             f.client.synced("mac")
             assertNull(f.client.uncertain[held.key])
             assertTrue(f.client.canResume(held))
@@ -408,6 +413,7 @@ class HeldTaskClientTest {
         f.client.ended("mac")
         f.client.authenticated("mac")
         assertFalse(f.client.canResume(held))
+        f.client.merge(held)
         f.client.synced("mac")
         assertTrue(f.client.canResume(held))
         assertEquals(1, f.sent.size)
@@ -423,6 +429,7 @@ class HeldTaskClientTest {
         // A late answer on another connection is no answer to this request.
         assertFalse(f.client.result("mac", id, held.copy(stateWire = "resumed", revision = 4)))
         f.client.authenticated("mac")
+        f.client.merge(held)
         f.client.synced("mac")
         assertTrue(f.client.canResume(held))
         assertEquals(1, f.sent.size)
@@ -587,6 +594,7 @@ class HeldTaskClientTest {
         assertEquals(HeldTaskEarlier("Wait for Monday", HeldTaskEarlierReason.ConnectionChanged), f.client.earlier(held))
         // Not before the sync, nor offline.
         assertFalse(f.client.useEarlier(held))
+        f.client.merge(held)
         f.client.synced("mac")
         f.connected = false
         assertFalse(f.client.useEarlier(held))
@@ -690,6 +698,7 @@ class HeldTaskClientTest {
         val id = f.client.answer(held, HeldTaskAnswer.Text("Wait for Monday"))!!
         f.timers.single().second()
         // The sync still lists it as held: the person edits again.
+        f.client.merge(held)
         f.client.synced("mac")
         assertTrue(f.client.canAnswer(held))
         f.client.edit(held, "Wait for Tuesday")
@@ -741,11 +750,11 @@ class HeldTaskClientTest {
         f.client.edit(held, "Wait for Monday")
         assertNotNull(f.client.answer(held, HeldTaskAnswer.Text("Wait for Monday")))
         f.connected = false; f.client.ended("mac")
-        f.connected = true; f.client.authenticated("mac", answers = true); f.client.synced("mac")
+        f.connected = true; f.client.authenticated("mac", answers = true); f.client.merge(held); f.client.synced("mac")
         // The person types the same words again, and the connection changes again before Send.
         f.client.edit(held, "Wait for Monday")
         assertFalse(f.client.draftAttempted(held))
-        f.client.authenticated("mac", answers = true); f.client.synced("mac")
+        f.client.authenticated("mac", answers = true); f.client.merge(held); f.client.synced("mac")
         assertTrue(f.client.useEarlier(held))
         assertNull(f.client.earlier(held))
         assertTrue(f.client.draftAttempted(held))

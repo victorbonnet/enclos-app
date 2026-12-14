@@ -114,6 +114,8 @@ class HeldTaskAnswerPanelTest {
         compose.runOnIdle {
             online = true
             client.authenticated("mac", answers = true)
+            // The sync sends the card again: only that makes it current.
+            client.merge(written)
             client.synced("mac")
         }
         compose.onNodeWithText("The connection changed. Review this request before reusing your earlier text.").assertExists()
@@ -204,6 +206,7 @@ class HeldTaskAnswerPanelTest {
         compose.onNodeWithText("Send").performScrollTo().assertIsNotEnabled()
         compose.runOnIdle {
             online = false
+            client.merge(written)
             client.synced("mac")
         }
         compose.onNodeWithText("Use text in Your answer").performScrollTo().assertIsNotEnabled()

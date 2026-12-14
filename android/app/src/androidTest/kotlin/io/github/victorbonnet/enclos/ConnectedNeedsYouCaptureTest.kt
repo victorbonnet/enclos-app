@@ -280,8 +280,8 @@ class ConnectedNeedsYouCaptureTest {
         run.note("activity ${owner.activityId} model ${owner.modelId} pid ${Process.myPid()}")
 
         // ---- connected and synced: each bridge's sentinel, sent after its sync, is in the model
-        val s1 = b1.nextSession() ?: setupFail("${s.h1}'s bridge authenticated no connection: ${b1.problems}")
-        val s2 = b2.nextSession() ?: setupFail("${s.h2}'s bridge authenticated no connection: ${b2.problems}")
+        val s1 = b1.nextSession() ?: noSession(s.h1, model, s, b1, b2)
+        val s2 = b2.nextSession() ?: noSession(s.h2, model, s, b1, b2)
         awaitSentinel(model, "${s.h1}/${s.agent}", "sync-1")
         awaitSentinel(model, "${s.h2}/${s.agent}", "sync-1")
         setup(onMain { model.connected(s.h1) && model.connected(s.h2) }) { "not both connected: ${onMain { model.links.toMap() }}" }
@@ -508,6 +508,31 @@ class ConnectedNeedsYouCaptureTest {
         setup(unclassified.isEmpty()) { "the app sent $unclassified by $label: neither a read nor a known write; classify it" }
     }
 
+    /**
+     * The timeout waiting for [host]'s authenticated session, as before a
+     * `SETUP` failure, its diagnostic appended (#152): both bridges'
+     * snapshots first ([FakeBridge.diagnostic]: which sessions were never
+     * published, which were published and taken), then the Activity model's
+     * readiness and both hosts' links, read on the main looper within
+     * [TimeoutDiagnostic.MAIN_READ_MILLIS]. Bounded, every cut marked; a
+     * diagnostic that fails is carried in the timeout, never in its place.
+     */
+    private fun noSession(host: String, model: AppModel, s: Synthetic, b1: FakeBridge, b2: FakeBridge): Nothing =
+        TimeoutDiagnostic.fail("SETUP (no product result): $host's bridge authenticated no connection") {
+            TimeoutDiagnostic.describe(
+                fixture = listOf("bridge ${b1.name}" to { b1.diagnostic() }, "bridge ${b2.name}" to { b2.diagnostic() }),
+                app = { "model ready=${model.ready}; links ${s.h1}=${linkState(model.links[s.h1])} ${s.h2}=${linkState(model.links[s.h2])}" },
+            )
+        }
+
+    /** A host's link for a diagnostic: its state, why it ended bounded and marked when cut. */
+    private fun linkState(link: HostLink?): String = when (link) {
+        null -> "none"
+        is HostLink.Connecting -> "Connecting(lastEnded=${link.lastEnded?.let { Bounded.text(it, 160) }})"
+        is HostLink.Connected -> "Connected"
+        is HostLink.Ended -> "Ended(${Bounded.text(link.why, 160)})"
+    }
+
     // ---- focused safety controls -----------------------------------------------------------------
 
     /**
@@ -666,7 +691,7 @@ class ConnectedNeedsYouCaptureTest {
                 fixture.beforeModel()
                 fixture.holdModel(owner::endActivity)
                 owner.launch(instrumentation)
-                setup(b.nextSession() != null) { "no connection: ${b.problems}" }
+                setup(b.nextSession() != null) { "no connection: ${b.diagnostic()}" }
                 awaitSentinel(owner.model!!, "${s.h1}/${s.agent}", "sync-1")
                 throw AssertionError("deliberate failure while connected")
             }
@@ -796,7 +821,7 @@ class ConnectedNeedsYouCaptureTest {
                 fixture.beforeModel()
                 fixture.holdModel(owner::endActivity)
                 owner.launch(instrumentation)
-                setup(b.nextSession() != null) { "no connection: ${b.problems}" }
+                setup(b.nextSession() != null) { "no connection: ${b.diagnostic()}" }
                 awaitSentinel(owner.model!!, "${s.h1}/${s.agent}", "sync-1")
                 throw primary
             }

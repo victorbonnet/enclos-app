@@ -28,8 +28,7 @@ import org.robolectric.annotation.Config
  * (`docs/spec.md`, the sandbox policy request): the same words, links and controls whether the real
  * [PolicyRequestScreen] gives them the model's state or a probe gives them synthetic state. Synthetic
  * requests only; no decision, close or question is sent: the decisions are checked with their callbacks
- * recorded, not the model's. The window is taller than a phone so that the screen shows its details and decisions:
- * below the height that holds them whole it shows only a notice (`PolicyRequestLayoutTest`).
+ * recorded, not the model's. Phone-sized scrolling is exercised in `PolicyRequestLayoutTest`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w360dp-h2000dp")
@@ -132,7 +131,7 @@ class PolicyRequestDetailsTest {
         compose.setContent {
             EnclosTheme(dark = false) {
                 Column {
-                    PolicyDecisions(request, operation, live, closable, error = null,
+                    PolicyDecisions(request, operation, live, closable, error = null, consentReviewed = true,
                         decide = { calls += if (it) "approve" else "deny" }, close = { calls += "close" })
                 }
             }

@@ -307,6 +307,32 @@ class QuietDecisionSurfacesTest {
         compose.onNodeWithText("Refresh", substring = true).assertDoesNotExist()
     }
 
+    @Test fun inbox_keeps_home_access_without_listing_answered_tasks() {
+        connect()
+        val home = Conversation(host, agent, card.conversation, home = true)
+        val answered = card.copy(stateWire = "answered", revision = 4)
+        model.conversations.add(home)
+        model.agents.add(Agent(host, agent, "hermes", emptyList(), displayName = "Backoff agent"))
+        assertTrue(model.heldTasks.merge(answered))
+        var opened: String? = null
+
+        compose.setContent {
+            InboxScreen(
+                model, query = "", unreadOnly = false, archivedOnly = false,
+                open = { opened = it }, start = {}, openAgent = {}, openRoutines = {}, pair = {}, openApproval = {},
+            )
+        }
+
+        compose.onNodeWithText("Answered · waiting on the agent").assertDoesNotExist()
+        compose.onNodeWithText("Cap the backoff?").assertDoesNotExist()
+        compose.onNodeWithText("Agents").assertExists()
+        compose.onNodeWithText("Backoff agent").performClick()
+        compose.runOnIdle {
+            assertEquals(home.id, opened)
+            assertEquals(listOf(answered), model.heldTasks.unlinked(home, emptySet()))
+        }
+    }
+
     @Test fun answered_card_uses_generic_continuation_even_with_an_assignee() {
         connect()
         val answered = card.copy(stateWire = "answered", assignee = "Engineer")

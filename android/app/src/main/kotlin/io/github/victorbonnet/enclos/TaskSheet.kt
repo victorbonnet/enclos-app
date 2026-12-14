@@ -92,16 +92,25 @@ private fun TaskSheetContent(model: AppModel, task: AgentTask, openChat: (String
     val detail = details.detail.takeIf { available }
     val name = { agent: String -> model.agentLabel("${task.host}/$agent") }
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        // The title, where it is, who does it and who asked.
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(task.title, style = Type.heading.copy(fontSize = 19.sp, lineHeight = 24.sp), color = p.text)
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { TaskMark(task.state) }
-                Text(if (held != null) heldTaskStatus(held) else taskStatus(task, now), style = Type.small, color = if (task.state.ended) p.textMuted else p.accent)
+        val currentHold = if (held != null && details.heldCardInSheet) {
+            model.heldTasks.cards[held.key]?.takeIf { it.conversation == held.conversation }
+        } else null
+        if (currentHold != null) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                HeldTaskCard(model.heldTasks, currentHold)
             }
-            Text("Assigned to ${name(task.assignee)}", style = Type.small, color = p.textMuted)
-            task.askedBy?.let { Text("Asked by ${name(it)}", style = Type.small, color = p.textMuted) }
-            task.summary?.takeIf { task.state.ended }?.let { Text(it, style = Type.small, color = p.textMuted) }
+        } else {
+            // The title, where it is, who does it and who asked.
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(task.title, style = Type.heading.copy(fontSize = 19.sp, lineHeight = 24.sp), color = p.text)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) { TaskMark(task.state) }
+                    Text(if (held != null) heldTaskStatus(held) else taskStatus(task, now), style = Type.small, color = if (task.state.ended) p.textMuted else p.accent)
+                }
+                Text("Assigned to ${name(task.assignee)}", style = Type.small, color = p.textMuted)
+                task.askedBy?.let { Text("Asked by ${name(it)}", style = Type.small, color = p.textMuted) }
+                task.summary?.takeIf { task.state.ended }?.let { Text(it, style = Type.small, color = p.textMuted) }
+            }
         }
         val asked = task.conversation?.takeIf { id -> model.conversations.any { it.host == task.host && it.id == id } }
         if (asked != null) {

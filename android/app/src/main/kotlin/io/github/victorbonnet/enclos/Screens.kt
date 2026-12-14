@@ -22,11 +22,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import io.github.victorbonnet.enclos.ui.ProvideDownloadVisit
 import io.github.victorbonnet.enclos.ui.ThemeChoice
+import io.github.victorbonnet.enclos.ui.MarkdownText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -409,10 +411,6 @@ fun InboxScreen(
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
-    var followUpLimit by remember(narrowed) { mutableStateOf(FOLLOW_UP_PAGE) }
-    val waiting = if (narrowed) null else FollowUpPage(
-        waitingOnAgents(model.heldTasks.cards.values, model.needsYou.items), sorted, followUpLimit,
-    )
     val limited = if (narrowed) emptyList() else model.quietDecisions.statuses
         .filterValues { it.truncated }.keys.sortedBy { it.address }
     // Groups have their own section; the agents' trees hold one-to-one conversations.
@@ -472,19 +470,6 @@ fun InboxScreen(
                             val last = model.quietDecisions.statuses[key]?.observedAt?.let { " · ${Times.ago(it, now)}" }.orEmpty()
                             SettingRow {
                                 Text("${model.agentLabel(key.address)} · Some held tasks were omitted at last check$last. Check the runtime’s task board.", style = Type.small, color = palette.textMuted)
-                            }
-                        }
-                        if (waiting != null && waiting.total > 0) {
-                            item(key = "waiting-on-agents") { ListHeading("Answered · waiting on the agent", note = waiting.total.toString()) }
-                            items(waiting.visible, key = { "follow-up/" + heldItemKey(it) }) { card ->
-                                SettingRow(Modifier.clickable { open(card.conversation) }) {
-                                    Text(card.ask?.decision ?: card.title, style = Type.name, color = palette.text, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                    val offline = if (model.connected(card.host)) "" else "Offline · last known · "
-                                    Text("$offline${card.host}/${card.agent} · held since ${Times.ago(card.since, now)}", style = Type.small, color = palette.textMuted)
-                                }
-                            }
-                            if (waiting.more) item(key = "more-follow-up") {
-                                SettingRow { TextLink("Show more answers") { followUpLimit += FOLLOW_UP_PAGE } }
                             }
                         }
                         val groupsShown = shown(InboxSection.Groups)
@@ -658,8 +643,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
     val activity = model.activityOf(entry.address)
     val busy = working.isNotEmpty() || activity != null
     val home = entry.home
-    val homeLines = home?.let { model.lines[it.id] }.orEmpty()
-    val last = previewOf(homeLines)
+    val last = home?.let(model::conversationPreview)
     val unread = home?.let { model.unread(it.id) } ?: 0
     val newest = model.lastAt(entry.address, archived)
     val line = p.lineStrong
@@ -2012,7 +1996,21 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             model.heldTasks.unlinked(conversation, introductions.keys).asReversed().forEach { card ->
                 item(key = "held-${card.agent}/${card.task}") {
                     Arriving {
-                        Bubble(text = "", time = Times.clock(card.since), outgoing = false, content = { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) })
+                        val ownership = model.needsYou.currentTeamHold(card)
+                        val status = model.quietDecisions.statuses[AgentKey(card.host, card.agent)]
+                        val ownershipCurrent = ownership != null &&
+                            (ownership.availability == null || status == null || status.availability == "current")
+                        val teamOwned = card.ask == null && ownershipCurrent &&
+                            card.key !in model.heldTasks.gone && card.key !in model.heldTasks.unreadable &&
+                            card.key !in model.heldTasks.pending && card.key !in model.heldTasks.uncertain && card.key !in model.heldTasks.notes
+                        if (teamOwned) {
+                            val waitingOn = card.assignee ?: agent
+                            TeamHeldTaskLine(card, waitingOn, now) {
+                                model.taskDetails.showHeld(card, cardInSheet = true)
+                            }
+                        } else {
+                            Bubble(text = "", time = Times.clock(card.since), outgoing = false, content = { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) })
+                        }
                     }
                 }
             }
@@ -2076,6 +2074,16 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                         return@item
                     }
+                    val compact = model.compactHeldTask(conversation, line, introductions)
+                    if (compact != null) {
+                        Arriving {
+                            val waitingOn = compact.assignee ?: agent
+                            TeamHeldTaskLine(compact, waitingOn, now) {
+                                model.taskDetails.showHeld(compact, cardInSheet = true)
+                            }
+                        }
+                        return@item
+                    }
                     Arriving {
                         val question = if (line.from == "agent") model.questions.current(conversation, line.question)?.takeIf { it.matchesMessageKind(line.kind) } else null
                         // A held task's card, at the newest message that introduced it, in its current state.
@@ -2097,7 +2105,25 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             },
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
-                            } } ?: held?.let { card -> { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) } },
+                            } } ?: held?.let { card -> {
+                                // Preserve mixed message content unless fresh indexed ownership explicitly
+                                // says this is a person-owned hold; unknown/stale ownership fails visible.
+                                val ownership = model.needsYou.items[heldItemKey(card)]
+                                val freshOwnership = ownership?.takeIf { row ->
+                                    model.needsYou.freshHosts[card.host] == true && row.host == card.host &&
+                                        row.kind == "held_task" && row.agent == card.agent && row.id == card.task &&
+                                        row.conversation == card.conversation && !row.expired &&
+                                        row.version == "held:${card.revision}" && row.since == card.since &&
+                                        !row.ownershipUnknown && (row.availability == null || row.availability == "current")
+                                }
+                                if (card.ask == null && line.text.isNotBlank() && !card.matchesIntroductionText(line.text) &&
+                                    (model.needsYou.currentTeamHold(card) != null || freshOwnership == null)
+                                ) {
+                                    SelectionContainer { MarkdownText(line.text, p.text) }
+                                    Gap(8.dp)
+                                }
+                                HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) })
+                            } },
                         )
                         SuggestedReplyButtons(model, conversation, line, lines)
                         }
