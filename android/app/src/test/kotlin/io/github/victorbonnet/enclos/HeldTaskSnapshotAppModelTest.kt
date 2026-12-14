@@ -16,6 +16,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
 
@@ -84,6 +85,37 @@ class HeldTaskSnapshotAppModelTest {
         return model.field<Store>("store").readableDatabase.rawQuery("SELECT task FROM held_tasks WHERE host = ?", arrayOf(host)).use { c ->
             generateSequence { if (c.moveToNext()) c.getString(0) else null }.toSet()
         }
+    }
+
+    @Test fun queued_live_card_is_applied_in_memory_before_its_store_write_runs() {
+        bridge.authenticate()
+        val saving = model.field<ExecutorService>("saving")
+        val store = model.field<Store>("store")
+        fun storedCard(): HeldTask? = store.readableDatabase.rawQuery(
+            "SELECT info FROM held_tasks WHERE host = ? AND agent = ? AND task = ?",
+            arrayOf(card.host, card.agent, card.task),
+        ).use { cursor ->
+            if (cursor.moveToFirst()) HeldTask.from(host, JSONObject(cursor.getString(0))) else null
+        }
+
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            saving.execute {
+                entered.countDown()
+                release.await()
+            }
+            assertTrue("saving executor reached the gate", entered.await(5, TimeUnit.SECONDS))
+            bridge.deliver("held_task", "held_task" to card.json())
+
+            // Ingress updates the client while its SQLite write is queued.
+            assertEquals(card, model.heldTasks.cards[card.key])
+            assertNull(storedCard())
+        } finally {
+            release.countDown()
+        }
+        saving.submit {}.get(5, TimeUnit.SECONDS)
+        assertEquals(card, storedCard())
     }
 
     @Test fun a_valid_transaction_is_routed_kept_and_saved_and_an_absent_card_stays() {
