@@ -828,12 +828,17 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
             ListHeading("Runs on")
             Info("Runtime", runtimeShown ?: "Not installed")
             listed?.let(::releaseLine)?.let { Info("Latest", it) }
-            listed?.update?.let {
-                Text(
-                    "Updating the runtime from the app comes later.",
-                    style = Type.small,
-                    color = p.textMuted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            if (listed != null) {
+                val updates = model.runtimeUpdates
+                RuntimeUpdateSection(
+                    listed, updates.supported(host), updates.states[address],
+                    UpdateActions(
+                        review = { updates.preview(address) },
+                        confirm = { updates.confirm(address) },
+                        dismiss = { updates.dismiss(address) },
+                        // A new connection asks the host by itself.
+                        check = { if (!updates.check(address)) model.reconnect(host) },
+                    ),
                 )
             }
             Info("Host", "$host · ${if (live) "connected" else model.links[host].shown()}")
