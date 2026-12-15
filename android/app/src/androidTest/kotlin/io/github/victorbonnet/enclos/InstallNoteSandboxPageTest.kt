@@ -5,6 +5,8 @@ import android.content.Context
 import android.content.Intent
 import android.database.DatabaseUtils
 import android.graphics.Bitmap
+import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
@@ -46,14 +48,16 @@ import java.util.UUID
  * Select a case with `-e class io.github.victorbonnet.enclos.InstallNoteSandboxPageTest#note_present`
  * (or `#note_absent`); `-e installNoteTheme light|dark` forces a theme, else the production
  * rule (the person's choice, or the system's) applies. Each run writes one screenshot,
- * `install-note-<present|absent>-<light|dark|system>-<gesture|buttons|no-navigation-bar>.png`,
+ * `install-note-<present|absent>-<light|dark|system>-<gesture|two-button|three-button|no-navigation-bar>.png`,
  * to the app's external files folder, so a run in each navigation mode keeps its own.
  *
- * Runs only on a disposable empty emulator (no paired host, no device key, push off, no live
- * model; the probe also refuses any preference entry or database row); it removes what it
- * seeded, finishes the Activity and waits for its model to clear. `a_refuses_corrupt_database`,
- * `refuses_kept_preference` and `refuses_kept_database` seed data the former guard let through,
- * check that it refuses before making a model and leaves the data in place, then clean up.
+ * Runs only on a disposable empty emulator (no preferences file left from a cut-short write,
+ * no paired host, no device key, push off, no live model; the probe also refuses any
+ * preference entry or database row); it removes what it seeded, finishes the Activity and
+ * waits for its model to clear. `a0_refuses_cut_short_preferences`, `a_refuses_corrupt_database`,
+ * `refuses_kept_preference` and `refuses_kept_database` seed data the former guards let through,
+ * check that they refuse before loading it or making a model and leave the data in place, then
+ * clean up.
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -181,20 +185,55 @@ class InstallNoteSandboxPageTest {
     }
 
     /**
+     * A preferences file whose write was cut short, its backup left: loading those preferences
+     * restores the backup, a write. The test's own preflight refuses before it loads any
+     * preferences (the paired hosts' included), the probe refuses before it makes a model, and
+     * neither restores the backup. Runs first, before anything in this process loads `hosts`.
+     */
+    @Test fun a0_refuses_cut_short_preferences() {
+        val context = runner.targetContext
+        val folder = File(context.applicationInfo.dataDir, "shared_prefs")
+        val kept = File(folder, "hosts.xml")
+        val backup = File(folder, "hosts.xml.bak")
+        check(!kept.exists() && !backup.exists()) { "Run this class on a reset disposable emulator: the hosts preferences exist." }
+        val bytes = "<?xml version='1.0' encoding='utf-8' standalone='yes' ?>\n<map />\n".toByteArray()
+        assertTrue(folder.mkdirs() || folder.isDirectory)
+        backup.writeBytes(bytes)
+        try {
+            val refused = runCatching { emptyTarget(context) }.exceptionOrNull()
+            assertTrue("the preflight let a cut-short write through: $refused", refused is IllegalStateException)
+            assertEquals(
+                "Use an empty disposable emulator: the preferences file hosts.xml.bak is left from a cut-short write.",
+                refused!!.message,
+            )
+            assertFalse("the preflight restored the backup", kept.exists())
+            refusal(context, "the preferences file hosts.xml.bak is left from a cut-short write")
+            assertFalse("the probe restored the backup", kept.exists())
+            assertTrue("the backup changed", backup.readBytes().contentEquals(bytes))
+        } finally {
+            backup.delete()
+            // There only if a check above loaded the preferences, restoring the backup.
+            kept.delete()
+        }
+    }
+
+    /**
      * A corrupt database the old guard did not inspect: Android's default corruption handler
      * could delete it while the probe's read-only check ran. Run first on a reset disposable
-     * emulator, then leave no fixture behind for the later capture tests.
+     * emulator, then leave no fixture behind for the later capture tests. The row fixture's
+     * precondition ([absentDatabase]) refuses it too, so [Store] never opens it.
      */
     @Test fun a_refuses_corrupt_database() {
         val context = runner.targetContext
         emptyTarget(context)
-        val database = context.getDatabasePath("conversations.db")
-        check(!database.exists()) { "Run this class on a reset disposable emulator: the database already exists." }
+        val database = absentDatabase(context)
         val bytes = "not a SQLite database".toByteArray()
         assertTrue(database.parentFile!!.mkdirs() || database.parentFile!!.isDirectory)
         database.writeBytes(bytes)
         try {
             refusal(context, "the database conversations.db could not be read:")
+            val refused = runCatching { absentDatabase(context) }.exceptionOrNull()
+            assertTrue("the row fixture's precondition let a kept database through: $refused", refused is IllegalStateException)
             assertTrue("the probe changed the corrupt database", database.exists())
             assertTrue("the probe changed the corrupt database", database.readBytes().contentEquals(bytes))
         } finally {
@@ -205,10 +244,13 @@ class InstallNoteSandboxPageTest {
     /**
      * A database row the old guard let through: an unreadable open item that [Store.recent]
      * deletes during model startup. The probe refuses before it makes a model, and the row stays.
+     * No database may be there before: [Store] makes this one (it never opens, so never upgrades,
+     * one it did not make), and the test deletes it after.
      */
     @Test fun refuses_kept_database() {
         val context = runner.targetContext
         emptyTarget(context)
+        absentDatabase(context)
         val store = Store(context)
         val id = "fixture-open-${UUID.randomUUID()}"
         val where = arrayOf(HOST, id)
@@ -220,11 +262,24 @@ class InstallNoteSandboxPageTest {
             assertEquals(1L, DatabaseUtils.queryNumEntries(store.readableDatabase, "open_items", "host = ? AND item_key = ?", where))
         } finally {
             try {
-                store.writableDatabase.delete("open_items", "host = ? AND item_key = ?", where)
-            } finally {
                 store.close()
+            } finally {
+                // This test made it: none was there before, and none stays.
+                context.deleteDatabase(STORE)
             }
         }
+    }
+
+    /**
+     * [Store]'s database file, checked on the file system alone (asking the Context would make
+     * its folder): refuses unless neither it nor any of its side files exists.
+     */
+    private fun absentDatabase(context: Context): File {
+        val folder = File(context.applicationInfo.dataDir, "databases")
+        listOf(STORE, "$STORE-journal", "$STORE-wal", "$STORE-shm").firstOrNull { File(folder, it).exists() }?.let {
+            error("Run this class on a reset disposable emulator: the database file $it already exists.")
+        }
+        return File(folder, STORE)
     }
 
     /** Starts the probe on what was seeded: it refuses for [why], having made no model. */
@@ -244,26 +299,74 @@ class InstallNoteSandboxPageTest {
     private fun probeIntent(context: Context) =
         Intent().setClassName(context, "io.github.victorbonnet.enclos.SandboxPageProbeActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    /**
-     * The system navigation the capture shows, from the window's insets: `gesture` (a bar with
-     * nothing to tap), `buttons` (a bar of buttons, 2 or 3), or `no-navigation-bar`.
-     */
-    private fun navigation(activity: SandboxPageProbeActivity): String {
-        val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)!!
-        val bar = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
-        // The status bar is tappable too: only the navigation bar's sides count.
-        val tappable = insets.getInsets(WindowInsetsCompat.Type.tappableElement())
-        return when {
-            bar == Insets.NONE -> "no-navigation-bar"
-            tappable.bottom == 0 && tappable.left == 0 && tappable.right == 0 -> "gesture"
-            else -> "buttons"
+    /** Each navigation mode names its own capture: none shares a file with another. */
+    @Test fun navigation_names() {
+        val bar = Insets.of(0, 0, 0, 48)
+        val names = listOf(
+            navigationName(Insets.NONE, Insets.NONE) { fail("asked the mode with no navigation bar"); null },
+            navigationName(bar, Insets.NONE) { fail("asked the mode of a gesture bar"); null },
+            navigationName(bar, bar) { "1" },
+            navigationName(bar, bar) { "0" },
+        )
+        assertEquals(listOf("no-navigation-bar", "gesture", "two-button", "three-button"), names)
+        listOf(null, "", "2").forEach { mode ->
+            val refused = runCatching { navigationName(bar, bar) { mode } }.exceptionOrNull()
+            assertTrue("a bar of buttons in mode '$mode' was named", refused is IllegalStateException)
         }
     }
 
-    /** Refuses, before anything is made, unless the app's data is a disposable empty target. */
+    /**
+     * The system navigation the capture shows, from the window's insets and, for a bar of
+     * buttons, the system's navigation mode: `gesture` (a bar with nothing to tap), `two-button`,
+     * `three-button`, or `no-navigation-bar`.
+     */
+    private fun navigation(activity: SandboxPageProbeActivity): String {
+        val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)!!
+        return navigationName(
+            insets.getInsets(WindowInsetsCompat.Type.navigationBars()),
+            insets.getInsets(WindowInsetsCompat.Type.tappableElement()),
+        ) {
+            // Android 10+ names the mode (0 three buttons, 1 two, 2 gestures); Android 9's
+            // two-button mode is its swipe-up setting.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                secureSetting("navigation_mode")
+            } else {
+                if (secureSetting("swipe_up_to_switch_apps_enabled") == "1") "1" else "0"
+            }
+        }
+    }
+
+    /**
+     * The capture's navigation name from the navigation bar's and the tappable insets, asking
+     * [mode] (`0` three buttons, `1` two) only for a bar of buttons. Any other mode refuses
+     * rather than give two layouts one name.
+     */
+    private fun navigationName(bar: Insets, tappable: Insets, mode: () -> String?): String = when {
+        bar == Insets.NONE -> "no-navigation-bar"
+        // The status bar is tappable too: only the navigation bar's sides count.
+        tappable.bottom == 0 && tappable.left == 0 && tappable.right == 0 -> "gesture"
+        else -> when (val m = mode()) {
+            "0" -> "three-button"
+            "1" -> "two-button"
+            else -> error("A bar of buttons in navigation mode '$m': neither two- nor three-button.")
+        }
+    }
+
+    /** A secure setting as the shell reads it; null when unset. */
+    private fun secureSetting(name: String): String? =
+        runner.uiAutomation.executeShellCommand("settings get secure $name").use {
+            ParcelFileDescriptor.AutoCloseInputStream(it).bufferedReader().use { reader -> reader.readText().trim() }
+        }.takeUnless { it == "null" }
+
+    /** Refuses, before anything is made or loaded, unless the app's data is a disposable empty target. */
     private fun emptyTarget(context: Context) {
         check(!PushSetup.configured) { "Use the push-disabled disposable test pair." }
         check(onMain { PushTokens.changed } == null) { "An AppModel is live in this process." }
+        // Listed on the file system before any preferences are loaded: loading one whose write
+        // was cut short restores its backup, a write.
+        File(context.applicationInfo.dataDir, "shared_prefs").listFiles().orEmpty().sortedBy { it.name }
+            .firstOrNull { !it.name.endsWith(".xml") }
+            ?.let { error("Use an empty disposable emulator: the preferences file ${it.name} is left from a cut-short write.") }
         check(context.getSharedPreferences("hosts", Context.MODE_PRIVATE).getString("hosts", "[]") == "[]") {
             "Use an empty disposable emulator: a host is paired."
         }
@@ -316,6 +419,8 @@ class InstallNoteSandboxPageTest {
         const val HOST = "fixture-host"
         const val SANDBOX = "fixture-sandbox"
         const val SUCCESS = "OpenClaw installed."
+        /** [Store]'s file, the app's only database. */
+        const val STORE = "conversations.db"
         /** A setting [AppModel]'s construction removes (the inbox's former grouping choice). */
         const val OBSOLETE = "inbox.grouped"
         /** Synthetic: shaped like the host's note (backticks included), not its wording. */
