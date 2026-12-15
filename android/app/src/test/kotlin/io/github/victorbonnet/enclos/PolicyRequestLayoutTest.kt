@@ -4,6 +4,7 @@ import android.app.Application
 import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -13,6 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
@@ -20,7 +25,9 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.height
 import androidx.core.graphics.Insets
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -28,6 +35,7 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import io.github.victorbonnet.enclos.screenshots.screenshotFolder
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -36,6 +44,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
+/**
+ * The earlier policy request page ([PolicyRequestLayout]), kept for restart and offline requests in a short window,
+ * on Robolectric with synthetic requests: its look is unchanged, and Approve and Deny are composed only while the
+ * whole consent and the decisions fit its viewport at once, unscrolled; otherwise neither is, and the page scrolls as
+ * before. JVM fixture checks: no device, TalkBack, host or runtime is involved, and the geometry is Robolectric's.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w412dp-h915dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -52,28 +66,57 @@ class PolicyRequestLayoutTest {
     private var font by mutableStateOf(1f)
     private var dark by mutableStateOf(false)
     private var links by mutableStateOf(false)
+    private var live by mutableStateOf(true)
+    private var operation by mutableStateOf<PolicyRequestAction?>(null)
     private val calls = mutableListOf<String>()
+
+    // Checked at every frame that draws the decisions: the consent and the decisions wholly on screen, unclipped.
+    private var consent: LayoutCoordinates? = null
+    private var decisionsAt: LayoutCoordinates? = null
+    private var phone: LayoutCoordinates? = null
+    private var drawnDecisions = 0
+    private val exposed = mutableListOf<String>()
+
+    private fun LayoutCoordinates.whole(): Boolean {
+        val shown = boundsInRoot()
+        return isAttached && shown.height >= size.height - 0.5f && shown.width >= size.width - 0.5f
+    }
 
     private fun show(content: @Composable () -> Unit = {
         PolicyRequestLayout(
             back = { calls += "Back" },
             insets = WindowInsets(bottom = 48.dp),
             consentKey = policyConsentKey(request, requester),
-            decisions = { reviewed ->
-                PolicyDecisions(request, null, live = true, closable = true, error = null, consentReviewed = reviewed,
-                    decide = { calls += if (it) "Approve" else "Deny" }) { calls += "Close request" }
+            decisions = { reviewed, answerable ->
+                Column(Modifier.onGloballyPositioned { decisionsAt = it }.drawWithContent {
+                    if (answerable) {
+                        drawnDecisions++
+                        val details = consent
+                        val decisions = decisionsAt
+                        // Above the 48 dp navigation bar of the fixture window, and unclipped by the scroll viewport.
+                        val floor = (phone?.boundsInRoot()?.bottom ?: 0f) - 48.dp.toPx() + 0.5f
+                        if (details == null || decisions == null || !details.whole() || !decisions.whole() ||
+                            decisions.boundsInRoot().bottom > floor) {
+                            exposed += "decisions drawn beside consent out of view at ${height}, ${width}"
+                        }
+                    }
+                    drawContent()
+                }) {
+                    PolicyDecisions(request, operation, live = live, closable = true, error = null, consentReviewed = reviewed,
+                        answerable = answerable, decide = { calls += if (it) "Approve" else "Deny" }) { calls += "Close request" }
+                }
             },
             supplemental = {
                 if (links) PolicyRequestLinks(request, { requester }, worker, true, {},
                     { calls += "Open conversation" })
             },
-        ) { PolicyConsentDetails(request) { requester } }
+        ) { Column(Modifier.onGloballyPositioned { consent = it }) { PolicyConsentDetails(request) { requester } } }
     }) {
         compose.setContent {
             val density = LocalDensity.current.density
             CompositionLocalProvider(LocalDensity provides Density(density, font)) {
                 EnclosTheme(dark = dark) {
-                    Box(Modifier.width(width).height(height).testTag("phone")) { content() }
+                    Box(Modifier.width(width).height(height).testTag("phone").onGloballyPositioned { phone = it }) { content() }
                 }
             }
         }
@@ -93,8 +136,13 @@ class PolicyRequestLayoutTest {
     }
 
     private fun action(label: String) = compose.onNode(hasText(label) and hasClickAction())
-    private fun approve() = action(if (request.restart) "Approve & restart" else "Approve")
+    private fun approveLabel() = if (request.restart) "Approve & restart" else "Approve"
+    private fun approve() = action(approveLabel())
+    private fun deny() = action("Deny")
     private fun page() = compose.onNodeWithTag(PolicyRequestTags.PAGE)
+    private fun region(tag: String) = compose.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+    private fun decisionsShown() = compose.onAllNodes(hasText("Deny") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
+    private fun scrollable() = page().fetchSemanticsNode().config.contains(SemanticsActions.ScrollBy)
 
     private fun scroll(pixels: Float) {
         page().performSemanticsAction(SemanticsActions.ScrollBy) { assertTrue(it(0f, pixels)) }
@@ -104,6 +152,7 @@ class PolicyRequestLayoutTest {
     private fun scrollRange() = page().fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
 
     private fun traverse(observe: () -> Unit = {}) {
+        if (!scrollable()) return observe()
         scroll(-1_000_000f)
         repeat(100) {
             observe()
@@ -115,10 +164,61 @@ class PolicyRequestLayoutTest {
         error("Scroll did not reach the end of the request")
     }
 
-    private fun assertReviewRequired() {
-        approve().assertIsNotEnabled().assert(SemanticsMatcher.expectValue(
-            SemanticsProperties.StateDescription, POLICY_REVIEW_REQUIRED))
-        compose.onNodeWithText(POLICY_REVIEW_REQUIRED).assertExists()
+    /** The consent fields of [fixture], as the earlier page writes them. */
+    private fun consentFields(fixture: PolicyRequest): MutableSet<String> {
+        val fields = mutableSetOf(fixture.title, "Requested by $requester", "${fixture.host}/${fixture.sandbox}",
+            fixture.action, fixture.shown, fixture.change, requireNotNull(fixture.reason),
+            "Approval is saved for the whole sandbox. Every agent learns its active policy for later work. The attempted action is not replayed automatically.")
+        if (fixture.privateAddress) fields += "Includes private network addresses for this destination."
+        if (fixture.restart) fields += "All running work in this sandbox will stop. Its services restart under the updated policy."
+        return fields
+    }
+
+    private fun DpRect.within(outer: DpRect) = top >= outer.top && bottom <= outer.bottom && left >= outer.left && right <= outer.right
+
+    /** The earlier page's look (its top bar, no notice), and neither Approve nor Deny anywhere in the tree. */
+    private fun assertNoDecisions() {
+        compose.onNodeWithText(POLICY_TALLER_NOTICE).assertDoesNotExist()
+        listOf("Approve", "Approve & restart", "Deny").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        compose.onNodeWithText(POLICY_REVIEW_REQUIRED).assertDoesNotExist()
+    }
+
+    /**
+     * Both decisions on screen whole and enabled, every consent field wholly inside the page's viewport above them at
+     * once, and nothing to scroll.
+     */
+    private fun assertDecisionsBesideWholeConsent() {
+        compose.onNodeWithText(POLICY_TALLER_NOTICE).assertDoesNotExist()
+        page().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.ScrollBy))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.VerticalScrollAxisRange))
+        val viewport = region(PolicyRequestTags.PAGE)
+        val details = region(PolicyRequestTags.DETAILS)
+        val decisions = region(PolicyRequestTags.DECISIONS)
+        assertTrue("details $details, decisions $decisions", details.bottom <= decisions.top)
+        // Nothing squeezed: a column cuts its last child first, and the supplemental block (last, with a 20 dp bottom
+        // padding) keeps at least that padding, inside the viewport.
+        val last = region(PolicyRequestTags.SUPPLEMENTAL)
+        assertTrue("squeezed: supplemental $last, viewport $viewport", last.height >= 19.5.dp && last.bottom <= viewport.bottom + 0.5.dp)
+        val fields = consentFields(request)
+        fields.removeAll { compose.onNodeWithText(it).getUnclippedBoundsInRoot().within(DpRect(viewport.left, viewport.top, viewport.right, decisions.top)) }
+        assertTrue("Consent not wholly in view beside the decisions: $fields", fields.isEmpty())
+        listOf(approve(), deny()).forEach { it.assertIsDisplayed().assertIsEnabled() }
+        listOf(approve(), deny()).forEach { assertTrue(it.getUnclippedBoundsInRoot().within(viewport)) }
+    }
+
+    /** The smallest whole-dp window height at which the page shows its decisions, between [low] (too small) and [high]. */
+    private fun fitHeight(low: Int = 0, high: Int = 915): Int {
+        compose.runOnIdle { height = high.dp }
+        assertTrue("The decisions must fit at $high dp", decisionsShown())
+        var lo = low
+        var hi = high
+        while (hi - lo > 1) {
+            val mid = (lo + hi) / 2
+            compose.runOnIdle { height = mid.dp }
+            if (decisionsShown()) hi = mid else lo = mid
+        }
+        compose.runOnIdle { height = hi.dp }
+        return hi
     }
 
     private fun network(scope: String) = short.copy(id = scope, target = scope, scope = scope, privateAddress = true,
@@ -128,7 +228,7 @@ class PolicyRequestLayoutTest {
             "saved for the sandbox so its agents can reach the same fixture service during later runs.",
         reason = "The synthetic integration suite checks a fixture dependency that is available only through this test destination.")
 
-    @Test fun phone_matrix_shows_all_consent_and_keeps_actions_reachable_in_both_themes() {
+    @Test fun phone_matrix_decides_only_beside_the_whole_unscrolled_consent_in_both_themes() {
         val path = "/workspace/fixture/services/generated/openapi/typescript/temporary-build-output/clients/.cache"
         val cases = mapOf(
             "short" to short,
@@ -138,6 +238,7 @@ class PolicyRequestLayoutTest {
                 action = "Write the generated client manifest and test build outputs to $path",
                 change = "Allow writing to $path and everything beneath it."),
         )
+        val fitted = mutableListOf<String>()
         show()
         for ((name, fixture) in cases) for (scale in listOf(1f, 1.3f)) for (night in listOf(false, true)) {
             compose.runOnIdle {
@@ -152,30 +253,33 @@ class PolicyRequestLayoutTest {
             compose.waitForIdle()
             val stem = "$name-${if (scale == 1f) 100 else 130}-${if (night) "dark" else "light"}"
             compose.onNodeWithContentDescription("Back").assertIsDisplayed()
-            compose.onNodeWithText("Make the window taller to answer this request").assertDoesNotExist()
+            compose.onNodeWithText("Sandbox policy").assertIsDisplayed()
             compose.onNodeWithText(fixture.title).assertIsDisplayed()
             capture(stem, "start")
-            val fields = mutableSetOf(fixture.title, "Requested by Worker", "${fixture.host}/${fixture.sandbox}",
-                fixture.action, fixture.shown, fixture.change, requireNotNull(fixture.reason))
-            if (fixture.privateAddress) fields += "Includes private network addresses for this destination."
-            if (fixture.restart) fields += "All running work in this sandbox will stop. Its services restart under the updated policy."
-            traverse {
-                val visible = page().getUnclippedBoundsInRoot()
-                fields.removeAll { field ->
-                    val text = compose.onNodeWithText(field).getUnclippedBoundsInRoot()
-                    text.top >= visible.top && text.bottom <= visible.bottom &&
-                        text.left >= visible.left && text.right <= visible.right
+            if (decisionsShown()) {
+                fitted += stem
+                assertDecisionsBesideWholeConsent()
+                approve().performClick()
+                deny().performClick()
+                compose.onNodeWithContentDescription("Back").performClick()
+                compose.runOnIdle { assertEquals(listOf("Approve", "Deny", "Back"), calls) }
+            } else {
+                assertNoDecisions()
+                // Everything is still there to read, by scrolling, and Close request is reachable.
+                val fields = consentFields(fixture)
+                traverse {
+                    val visible = page().getUnclippedBoundsInRoot()
+                    fields.removeAll { compose.onNodeWithText(it).getUnclippedBoundsInRoot().within(visible) }
+                    assertNoDecisions()
                 }
+                assertTrue("$stem did not show all consent fields: $fields", fields.isEmpty())
+                action("Close request").performScrollTo().assertIsDisplayed().assertIsEnabled()
+                capture(stem, "end")
             }
-            assertTrue("$stem did not show all consent fields: $fields", fields.isEmpty())
-            approve().performScrollTo().assertIsDisplayed().assertIsEnabled()
-            action("Deny").assertIsDisplayed().assertIsEnabled()
-            capture(stem, "actions")
-            approve().performClick()
-            action("Deny").performClick()
-            compose.onNodeWithContentDescription("Back").performClick()
-            compose.runOnIdle { assertEquals(listOf("Approve", "Deny", "Back"), calls) }
         }
+        assertTrue("The short request at 100% fits a 360×800 dp window: $fitted", "short-100-light" in fitted && "short-100-dark" in fitted)
+        assertFalse("The long-path request cannot fit a 360×800 dp window: $fitted", fitted.any { it.startsWith("long-path") })
+        assertTrue(exposed.toString(), exposed.isEmpty())
     }
 
     private fun capture(stem: String, stage: String) {
@@ -184,64 +288,114 @@ class PolicyRequestLayoutTest {
         }
     }
 
-    @Test fun tiny_window_can_deny_after_jumping_past_unread_consent() {
+    @Config(qualifiers = "w412dp-h1600dp-xhdpi")
+    @Test fun exact_fit_shows_the_decisions_and_one_dp_less_hides_both() {
+        show()
+        for (fixture in listOf(short, short.copy(restart = true, id = "restart"))) for (scale in listOf(1f, 1.3f)) for (night in listOf(false, true)) {
+            compose.runOnIdle { request = fixture.copy(id = "${fixture.id}-$scale-$night"); font = scale; dark = night }
+            val fit = fitHeight(high = 1600)
+            assertDecisionsBesideWholeConsent()
+            compose.runOnIdle { height = (fit - 1).dp }
+            assertNoDecisions()
+            assertTrue("One dp short, the page scrolls as before", scrollable())
+        }
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        assertTrue(drawnDecisions > 0)
+        assertTrue(exposed.toString(), exposed.isEmpty())
+    }
+
+    @Test fun a_kept_scroll_offset_or_resize_never_exposes_a_decision_beside_hidden_consent() {
+        request = short.copy(restart = true)
+        show()
+        val fit = fitHeight()
+        // Scrolled to the end in a window one dp short: the consent's start is out of view, and no decision exists.
+        compose.runOnIdle { height = 300.dp }
+        scroll(1_000_000f)
+        assertTrue(scrollRange().value() > 0f)
+        assertNoDecisions()
+        // Growing straight to the fit keeps no offset: nothing scrolls, and the whole consent is above the decisions.
+        compose.runOnIdle { height = fit.dp }
+        assertDecisionsBesideWholeConsent()
+        // One dp short again, scrolled to the end; then a resize that changes the width too, then the fit again.
+        compose.runOnIdle { height = (fit - 1).dp }
+        assertNoDecisions()
+        scroll(1_000_000f)
+        assertNoDecisions()
+        compose.runOnIdle { width = 412.dp; height = 320.dp }
+        assertNoDecisions()
+        scroll(1_000_000f)
+        compose.runOnIdle { width = 360.dp; height = fit.dp }
+        assertDecisionsBesideWholeConsent()
+        // A wider window fits with less height: the same request, scrolled, then grown only in width.
+        compose.runOnIdle { height = (fit - 40).dp }
+        assertNoDecisions()
+        scroll(1_000_000f)
+        compose.runOnIdle { width = 600.dp }
+        if (decisionsShown()) assertDecisionsBesideWholeConsent() else assertNoDecisions()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        assertTrue(drawnDecisions > 0)
+        assertTrue(exposed.toString(), exposed.isEmpty())
+    }
+
+    @Test fun tiny_window_offers_no_decision_but_close_and_back_stay_reachable() {
         height = 145.dp
         font = 2f
         show()
-        assertReviewRequired()
-        action("Deny").performScrollTo().assertIsDisplayed().assertIsEnabled()
-        assertReviewRequired()
-        approve().performClick()
-        action("Deny").performClick()
+        assertNoDecisions()
+        action("Close request").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
+        assertNoDecisions()
         compose.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
-        compose.runOnIdle { assertEquals(listOf("Deny", "Back"), calls) }
+        compose.runOnIdle { assertEquals(listOf("Close request", "Back"), calls) }
+        assertTrue(exposed.toString(), exposed.isEmpty())
     }
 
-    @Test fun resizing_after_a_jump_cannot_finish_review_but_scrolling_can() {
-        height = 145.dp
-        show()
-        assertReviewRequired()
-        action("Deny").performScrollTo()
-        assertReviewRequired()
-        compose.runOnIdle { height = 330.dp; width = 412.dp }
-        assertReviewRequired()
-        compose.runOnIdle { height = 910.dp }
-        assertReviewRequired()
-        traverse()
-        approve().assertIsEnabled()
-        compose.runOnIdle { height = 145.dp }
-        approve().assertIsEnabled()
-        compose.runOnIdle { assertTrue(calls.isEmpty()) }
-    }
-
-    @Test fun consent_changes_reset_review_but_supplemental_changes_do_not() {
-        show()
-        traverse()
-        approve().assertIsEnabled()
-        compose.runOnIdle { links = true; request = request.copy(conversation = "fixture-conversation") }
-        action("Open conversation →").performScrollTo().assertIsDisplayed()
-        approve().assertIsEnabled()
-        compose.runOnIdle { requester = "Writer" }
-        assertReviewRequired()
-        assertEquals(0f, scrollRange().value(), 0f)
-        traverse()
-        approve().assertIsEnabled()
-        compose.runOnIdle { request = request.copy(change = request.change.replace("Allow", "Grant")) }
-        assertReviewRequired()
-        traverse()
-        approve().assertIsEnabled()
-        compose.runOnIdle { request = request.copy(id = "another-request") }
-        assertReviewRequired()
-        compose.runOnIdle { assertTrue(calls.isEmpty()) }
-    }
-
-    @Test fun zero_viewport_cannot_review_consent() {
+    @Test fun zero_viewport_offers_no_decision() {
         height = 0.dp
         show()
         compose.runOnIdle { height = 145.dp }
-        assertReviewRequired()
-        action("Deny").performScrollTo().assertIsEnabled()
-        assertReviewRequired()
+        assertNoDecisions()
+        action("Close request").performScrollTo().assertIsEnabled()
+        assertNoDecisions()
+    }
+
+    @Test fun consent_changes_return_to_the_start_but_supplemental_changes_do_not() {
+        request = short
+        height = 300.dp
+        show()
+        scroll(200f)
+        val kept = scrollRange().value()
+        assertTrue(kept > 0f)
+        compose.runOnIdle { links = true; request = request.copy(conversation = "fixture-conversation") }
+        assertEquals(kept, scrollRange().value(), 0f)
+        compose.runOnIdle { requester = "Writer" }
+        assertEquals(0f, scrollRange().value(), 0f)
+        scroll(200f)
+        compose.runOnIdle { request = request.copy(change = request.change.replace("Allow", "Grant")) }
+        assertEquals(0f, scrollRange().value(), 0f)
+        assertNoDecisions()
+        // Where it all fits, the links count toward the fit and are on screen too.
+        compose.runOnIdle { height = 915.dp }
+        assertDecisionsBesideWholeConsent()
+        action("Open conversation →").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+    }
+
+    @Test fun offline_and_in_flight_requests_keep_their_status_without_decisions_in_a_small_window() {
+        height = 300.dp
+        live = false
+        show()
+        assertNoDecisions()
+        compose.onNodeWithText("Reconnect to ${request.host} and sync to respond.").performScrollTo().assertIsDisplayed()
+        action("Close request").performScrollTo().assertIsNotEnabled()
+        compose.runOnIdle { live = true; operation = PolicyRequestAction.Approve }
+        assertNoDecisions()
+        compose.onNodeWithText("Saving decision…").performScrollTo().assertIsDisplayed()
+        // Where it fits, the disabled decisions show as they did, with their status.
+        compose.runOnIdle { request = short; height = 915.dp }
+        action("Saving decision…").assertIsDisplayed().assertIsNotEnabled()
+        deny().assertIsDisplayed().assertIsNotEnabled()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+        assertTrue(exposed.toString(), exposed.isEmpty())
     }
 
     @Test fun terminal_outcome_and_failed_close_are_reachable_in_a_small_window() {
@@ -257,31 +411,34 @@ class PolicyRequestLayoutTest {
         compose.runOnIdle { assertEquals(listOf("Close request"), calls) }
     }
 
-    @Test fun production_decisions_keep_confirmation_and_close_still_sends_immediately() {
+    // The production screen keeps this earlier page for a restart request in a short window ([policyKeepsEarlierPage]);
+    // other requests get the reduced page (PolicyRequestPageTest).
+    @Test fun production_short_window_restart_offers_no_decision_and_close_still_sends_immediately() {
         val model = fixtureModel()
         val bridge = FakeBridge()
-        val host = short.host
+        val restart = long
+        val host = restart.host
+        height = 460.dp
         try {
             bridge.attach(model, host, files = false)
             model.paired.add(fixtureHost(host))
             model.agents.add(worker)
             model.field<MutableMap<String, Set<String>>>("hostCapabilities")[host] = setOf("approval.close")
             model.approvalsFresh[host] = true
-            model.approvals[short.key] = short
-            show { PolicyRequestScreen(model, short.key, back = { calls += "Back" }, openChat = {},
+            model.approvals[restart.key] = restart
+            show { PolicyRequestScreen(model, restart.key, back = { calls += "Back" }, openChat = {},
                 insets = WindowInsets(bottom = 48.dp)) }
-            traverse()
-            action("Approve").performScrollTo().assertIsEnabled().performClick()
-            action("Deny").performScrollTo().assertIsEnabled().performClick()
-            compose.runOnIdle { assertTrue(bridge.types().isEmpty()) }
+            compose.onNodeWithText("Sandbox policy").assertIsDisplayed()
+            traverse { assertNoDecisions() }
+            assertNoDecisions()
             action("Close request").performScrollTo().assertIsEnabled().performClick()
             compose.runOnIdle {
                 assertEquals(listOf("approval.close"), bridge.types())
-                assertEquals(short.id, bridge.ofType("approval.close").single().getString("request"))
-                model.approvals[short.key] = short.copy(state = "closed")
+                assertEquals(restart.id, bridge.ofType("approval.close").single().getString("request"))
+                model.approvals[restart.key] = restart.copy(state = "closed")
             }
             compose.runOnIdle { assertEquals(listOf("Back"), calls) }
-            compose.runOnIdle { model.approvals.remove(short.key) }
+            compose.runOnIdle { model.approvals.remove(restart.key) }
             compose.onNodeWithText("This request is no longer available. Connect to its host to sync.").assertIsDisplayed()
             action("Deny").assertDoesNotExist()
         } finally {

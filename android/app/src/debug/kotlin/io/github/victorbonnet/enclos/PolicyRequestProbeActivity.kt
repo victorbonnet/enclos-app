@@ -55,9 +55,9 @@ class PolicyRequestProbeActivity : ComponentActivity() {
                         .then(if (height > 0) Modifier.wrapContentHeight(Alignment.Bottom).height(height.dp) else Modifier)) {
                         PolicyRequestLayout(back = { tapped += "Back" },
                             consentKey = policyConsentKey(request, "Worker"),
-                            decisions = { reviewed ->
+                            decisions = { reviewed, answerable ->
                                 PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
-                                    consentReviewed = reviewed,
+                                    consentReviewed = reviewed, answerable = answerable,
                                     decide = { approve -> tapped += if (approve) "Approve" else "Deny" }, close = { tapped += "Close request" })
                             },
                             supplemental = { PolicyRequestLinks(request, agentLabel, worker, askedWrote = true, ask, openConversation) },
