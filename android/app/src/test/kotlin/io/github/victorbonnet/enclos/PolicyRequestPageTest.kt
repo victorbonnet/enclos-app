@@ -732,22 +732,32 @@ class PolicyRequestPageTest {
             compose.runOnIdle { model.conversations.add(Conversation(fixture.host, fixture.agent, "c1")) }
             assertDecisionsBesideWholeConsent()
             assertPendingControls(ask)
+            compose.onNodeWithTag(PolicyRequestTags.TOP_BACK).assertIsEnabled()
+            compose.onNodeWithTag(PolicyRequestTags.BOTTOM_BACK).assertIsEnabled()
             // This phone's decision in flight, as a sent Approve or Deny leaves it, while the host still says pending.
             for (op in listOf(PolicyRequestAction.Approve, PolicyRequestAction.Deny)) {
                 compose.runOnIdle { model.pendingApprovalActions[fixture.key] = PendingPolicyRequestAction("m-$op", op) }
                 assertSavingControls(ask)
+                compose.onNodeWithTag(PolicyRequestTags.TOP_BACK).assertIsNotEnabled()
+                compose.onNodeWithTag(PolicyRequestTags.BOTTOM_BACK).assertIsNotEnabled()
                 compose.runOnIdle { model.pendingApprovalActions.remove(fixture.key) }
                 assertDecisionsBesideWholeConsent()
                 assertPendingControls(ask)
+                compose.onNodeWithTag(PolicyRequestTags.TOP_BACK).assertIsEnabled()
+                compose.onNodeWithTag(PolicyRequestTags.BOTTOM_BACK).assertIsEnabled()
             }
             // The host applying the decision: Ask why stays on the page, disabled, for the agent it would ask.
             compose.runOnIdle { model.approvals[fixture.key] = fixture.copy(state = "applying"); request = model.approvals[fixture.key]!! }
             assertSavingControls(ask)
+            compose.onNodeWithTag(PolicyRequestTags.TOP_BACK).assertIsNotEnabled()
+            compose.onNodeWithTag(PolicyRequestTags.BOTTOM_BACK).assertIsNotEnabled()
             // Applied: the outcome, no Close request, the links back as they are for a decided request.
             compose.runOnIdle { model.approvals[fixture.key] = fixture.copy(state = "approved"); request = model.approvals[fixture.key]!! }
             compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Approved · policy updated")
             action("Close request").assertDoesNotExist()
             action("Open conversation").assertIsEnabled()
+            compose.onNodeWithTag(PolicyRequestTags.TOP_BACK).assertIsEnabled()
+            compose.onNodeWithTag(PolicyRequestTags.BOTTOM_BACK).assertIsEnabled()
             compose.onNodeWithText(POLICY_SAVING_WAIT).assertDoesNotExist()
             compose.runOnIdle { assertTrue(bridge.types().isEmpty()) }
         }

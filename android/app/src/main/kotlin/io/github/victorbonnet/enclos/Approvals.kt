@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.liveRegion
@@ -446,6 +447,7 @@ fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat
             PolicyRequestPage(back, insets, consentKey = policyConsentKey(request, requesterLabel),
                 status = policyStatus(request, operation, model.connected(request.host), live),
                 error = model.approvalErrors[request.key],
+                backEnabled = !saving,
                 decidable = decidable,
                 decisions = { PolicyDecisionActions(request, decidable, decide) },
                 after = {
@@ -786,13 +788,13 @@ internal fun PolicyDecisionActions(request: PolicyRequest, enabled: Boolean, dec
 
 /** A Back control of the reduced page: [label] drawn, "Back" read. */
 @Composable
-private fun PolicyBack(label: String, tag: String, back: () -> Unit) {
+private fun PolicyBack(label: String, tag: String, enabled: Boolean, back: () -> Unit) {
     ActionButton(label, Modifier.clearAndSetSemantics {
         testTag = tag
         contentDescription = "Back"
         role = Role.Button
-        onClick { back(); true }
-    }, wrap = true, onClick = back)
+        if (enabled) onClick { back(); true } else disabled()
+    }, enabled = enabled, wrap = true, onClick = { if (enabled) back() })
 }
 
 /**
@@ -801,12 +803,12 @@ private fun PolicyBack(label: String, tag: String, back: () -> Unit) {
  * page instead; [statusBar] pads it below the status bar.
  */
 @Composable
-private fun PolicyPageHeader(back: (() -> Unit)?, status: String, error: String?, notice: Boolean, statusBar: Boolean = true) {
+private fun PolicyPageHeader(back: (() -> Unit)?, status: String, error: String?, notice: Boolean, backEnabled: Boolean = true, statusBar: Boolean = true) {
     val p = palette
     Column(Modifier.fillMaxWidth().background(p.surface).testTag(PolicyRequestTags.HEADER)
         .then(if (statusBar) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 8.dp, end = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (back != null) PolicyBack("‹ Back", PolicyRequestTags.TOP_BACK, back) else Gap(12.dp)
+            if (back != null) PolicyBack("‹ Back", PolicyRequestTags.TOP_BACK, backEnabled, back) else Gap(12.dp)
             Text("Policy request", style = Type.name, color = p.text, modifier = Modifier.weight(1f).padding(start = 8.dp).semantics { heading() })
         }
         Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -821,10 +823,10 @@ private fun PolicyPageHeader(back: (() -> Unit)?, status: String, error: String?
 
 /** The reduced page's persistent footer: Back, above the navigation bar. */
 @Composable
-private fun PolicyPageFooter(back: () -> Unit, insets: WindowInsets) {
+private fun PolicyPageFooter(back: () -> Unit, insets: WindowInsets, backEnabled: Boolean) {
     Box(Modifier.fillMaxWidth().background(palette.surface).testTag(PolicyRequestTags.FOOTER)
         .windowInsetsPadding(insets.only(WindowInsetsSides.Bottom)).padding(horizontal = 8.dp, vertical = 4.dp)) {
-        PolicyBack("Back", PolicyRequestTags.BOTTOM_BACK, back)
+        PolicyBack("Back", PolicyRequestTags.BOTTOM_BACK, backEnabled, back)
     }
 }
 
@@ -907,6 +909,7 @@ internal fun PolicyRequestPage(
     consentKey: Any? = null,
     status: String,
     error: String? = null,
+    backEnabled: Boolean = true,
     decidable: Boolean = false,
     decisions: (@Composable ColumnScope.() -> Unit)? = null,
     after: (@Composable ColumnScope.() -> Unit)? = null,
@@ -937,20 +940,20 @@ internal fun PolicyRequestPage(
         }.sumOf { it.measure(natural).height }
         val answerable = decidable && decisions != null
         val fits = answerable && measured(PolicySlot.Whole) {
-            PolicyPageHeader(back, status, error, notice = false)
+            PolicyPageHeader(back, status, error, notice = false, backEnabled = backEnabled)
             Column(Modifier.fillMaxWidth(), content = content)
             actions()
-            PolicyPageFooter(back, insets)
+            PolicyPageFooter(back, insets, backEnabled)
         } <= height
         val notice = answerable && !fits
         val beside = !fits && height - measured(PolicySlot.Chrome) {
-            PolicyPageHeader(back, status, error, notice)
-            PolicyPageFooter(back, insets)
+            PolicyPageHeader(back, status, error, notice, backEnabled = backEnabled)
+            PolicyPageFooter(back, insets, backEnabled)
         } < PolicyLeastDetails.roundToPx()
         val page = subcompose(PolicySlot.Page) {
             if (beside) {
                 Row(Modifier.fillMaxSize().windowInsetsPadding(bars)) {
-                    Box(Modifier.padding(top = 4.dp)) { PolicyBack("‹ Back", PolicyRequestTags.TOP_BACK, back) }
+                    Box(Modifier.padding(top = 4.dp)) { PolicyBack("‹ Back", PolicyRequestTags.TOP_BACK, backEnabled, back) }
                     Column(Modifier.weight(1f).fillMaxHeight().testTag(PolicyRequestTags.PAGE).policyScrollCue(scroll, cue).verticalScroll(scroll)) {
                         PolicyPageHeader(null, status, error, notice, statusBar = false)
                         content()
@@ -958,13 +961,13 @@ internal fun PolicyRequestPage(
                 }
             } else {
                 PolicyPageColumn(
-                    header = { PolicyPageHeader(back, status, error, notice) },
+                    header = { PolicyPageHeader(back, status, error, notice, backEnabled = backEnabled) },
                     body = {
                         Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.PAGE)
                             .then(if (fits) Modifier else Modifier.policyScrollCue(scroll, cue).verticalScroll(scroll)), content = content)
                     },
                     decisions = if (fits) actions else null,
-                    footer = { PolicyPageFooter(back, insets) },
+                    footer = { PolicyPageFooter(back, insets, backEnabled) },
                 )
             }
         }.map { it.measure(Constraints.fixed(width, height)) }
