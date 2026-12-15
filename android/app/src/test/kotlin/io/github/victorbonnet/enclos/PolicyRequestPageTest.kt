@@ -87,7 +87,7 @@ class PolicyRequestPageTest {
             decisions = { PolicyDecisionActions(request, enabled) { calls += if (it) "Approve" else "Deny" } },
             after = {
                 if (links) PolicyRequestRoutes(request, { requester }, worker, true, { calls += "Ask" }, { calls += "Open conversation" },
-                    saving = policySaving(request, operation), opensNew = opensNew)
+                    saving = policySaving(request, operation), closing = operation == PolicyRequestAction.Close, opensNew = opensNew)
                 PolicyCloseControl(request, operation, live, closable = true) { calls += "Close request" }
             },
         ) { PolicyConsentFields(request) { requester } }
@@ -574,10 +574,13 @@ class PolicyRequestPageTest {
         compose.runOnIdle { height = fit.dp }
         assertDecisionsBesideWholeConsent()
         assertPendingControls()
-        // Closing is not saving a decision: Close says so, disabled, with its own explanation and no wait.
+        // Closing is not saving a decision: Close says so, disabled, with its own explanation and no wait;
+        // Ask why and Open conversation stay disabled too while submitting.
         compose.runOnIdle { operation = PolicyRequestAction.Close }
         compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Closing request")
         action("Closing request…").performScrollTo().assertIsNotEnabled()
+        action("Ask Worker why").performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+        action("Open conversation").performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
         compose.onNodeWithText(closeNote).assertExists()
         compose.onNodeWithText(POLICY_SAVING_WAIT).assertDoesNotExist()
         compose.runOnIdle { operation = null }
@@ -645,7 +648,10 @@ class PolicyRequestPageTest {
             model.field<MutableMap<String, Set<String>>>("hostCapabilities")[fixture.host] = setOf("approval.close")
             if (fresh) model.approvalsFresh[fixture.host] = true
             model.approvals[fixture.key] = fixture
-            show { PolicyRequestScreen(model, fixture.key, back = { calls += "Back" }, openChat = {}, insets = WindowInsets(bottom = 48.dp)) }
+            show {
+                PolicyRequestScreen(model, fixture.key, back = { calls += "Back" },
+                    openChat = { calls += "Open conversation" }, ask = { calls += "Ask" }, insets = WindowInsets(bottom = 48.dp))
+            }
             body(model, bridge)
         } finally {
             model.endFixture()
@@ -760,6 +766,61 @@ class PolicyRequestPageTest {
             compose.onNodeWithTag(PolicyRequestTags.BOTTOM_BACK).assertIsEnabled()
             compose.onNodeWithText(POLICY_SAVING_WAIT).assertDoesNotExist()
             compose.runOnIdle { assertTrue(bridge.types().isEmpty()) }
+        }
+    }
+
+    @Config(qualifiers = TALL)
+    @Test fun production_closing_disables_ask_and_open_until_not_closing() {
+        height = TALL_DP.dp
+        width = 412.dp
+        val fixture = short.copy(conversation = "c1")
+        production(fixture) { model, bridge ->
+            val ask = "Ask ${model.agentLabel(worker.address)} why"
+            compose.runOnIdle { model.conversations.add(Conversation(fixture.host, fixture.agent, "c1")) }
+            assertDecisionsBesideWholeConsent()
+            assertPendingControls(ask)
+            // While closing/submitting, Ask why, Open conversation and Close are disabled and cannot invoke navigation.
+            compose.runOnIdle { model.pendingApprovalActions[fixture.key] = PendingPolicyRequestAction("m-close", PolicyRequestAction.Close) }
+            compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Closing request")
+            assertNoDecisions(notice = false)
+            action("Closing request…").performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+            action(ask).performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+            action("Open conversation").performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+            compose.runOnIdle { assertTrue(calls.isEmpty()) }
+            // Once not closing, Ask why and Open conversation retain their normal enabled navigation behavior.
+            compose.runOnIdle { model.pendingApprovalActions.remove(fixture.key) }
+            assertDecisionsBesideWholeConsent()
+            assertPendingControls(ask)
+            action(ask).assertIsEnabled().performClick()
+            action("Open conversation").assertIsEnabled().performClick()
+            compose.runOnIdle {
+                assertEquals(listOf("Ask", "Open conversation"), calls)
+                assertTrue(bridge.types().isEmpty())
+            }
+        }
+    }
+
+    @Test fun production_earlier_page_closing_disables_ask_and_open_until_not_closing() {
+        val fixture = long.copy(conversation = "c1")
+        production(fixture) { model, bridge ->
+            compose.runOnIdle {
+                height = 460.dp
+                model.conversations.add(Conversation(fixture.host, fixture.agent, "c1"))
+            }
+            assertEarlierPageWithoutDecisions()
+            val ask = "Ask ${model.agentLabel(worker.address)} why →"
+            compose.runOnIdle { model.pendingApprovalActions[fixture.key] = PendingPolicyRequestAction("m-close", PolicyRequestAction.Close) }
+            action("Closing request…").performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+            action(ask).performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+            action("Open conversation →").performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+            compose.runOnIdle { assertTrue(calls.isEmpty()) }
+            compose.runOnIdle { model.pendingApprovalActions.remove(fixture.key) }
+            action(ask).performScrollTo().assertIsEnabled().performClick()
+            action("Open conversation →").performScrollTo().assertIsEnabled().performClick()
+            compose.runOnIdle {
+                assertEquals(listOf("Ask", "Open conversation"), calls)
+                assertTrue(bridge.types().isEmpty())
+            }
         }
     }
 

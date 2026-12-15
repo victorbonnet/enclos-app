@@ -429,19 +429,20 @@ fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat
         { openChat(conversation) }
     } else null
     val live = model.policyLive(request)
+    val saving = policySaving(request, operation)
+    val closingOperation = operation == PolicyRequestAction.Close
     BoxWithConstraints(Modifier.fillMaxSize()) {
         if (policyKeepsEarlierPage(request, live, maxHeight)) {
             // A restart or offline request in a short window: the earlier page (follow-up of the reduced design), never
             // with Approve or Deny, whatever its fit, scroll or size; Close request, the outcome and explanations stay.
             PolicyRequestLayout(back, insets, consentKey = policyConsentKey(request, requesterLabel),
                 decisions = { _, _ -> PolicyDecisionButtons(model, request, consentReviewed = false, answerable = false) { closing = true } },
-                supplemental = { PolicyRequestLinks(request, model::agentLabel, asked, askedWrote, ask, openConversation) }) {
+                supplemental = { PolicyRequestLinks(request, model::agentLabel, asked, askedWrote, ask, openConversation, enabled = !saving && !closingOperation) }) {
                 PolicyConsentDetails(request) { requesterLabel.orEmpty() }
             }
         } else {
             val decide = policyDecide(model, request)
             val decidable = policyDecisionEnabled(request, operation, live)
-            val saving = policySaving(request, operation)
             // While a decision is saved, Ask why stays on the page, disabled, where it was offered.
             val savingAsked = if (saving && asked == null && request.available) askWhyAgent(request, model.agents) { model.lastAt(it) } else asked
             PolicyRequestPage(back, insets, consentKey = policyConsentKey(request, requesterLabel),
@@ -451,7 +452,8 @@ fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat
                 decidable = decidable,
                 decisions = { PolicyDecisionActions(request, decidable, decide) },
                 after = {
-                    PolicyRequestRoutes(request, model::agentLabel, savingAsked, askedWrote, ask, openConversation, saving = saving,
+                    PolicyRequestRoutes(request, model::agentLabel, savingAsked, askedWrote, ask, openConversation,
+                        saving = saving, closing = closingOperation,
                         opensNew = askWhyConversation(request, model.conversations) == null)
                     PolicyCloseControl(request, operation, live, closable = model.hostSupports(request.host, "approval.close")) {
                         if (model.closeApproval(request)) closing = true
@@ -519,6 +521,7 @@ internal fun PolicyRequestLinks(
     askedWrote: Boolean,
     ask: (agent: String) -> Unit,
     openConversation: (() -> Unit)?,
+    enabled: Boolean = true,
 ) {
     val p = palette
     // Asking decides nothing: the request stays, to approve or deny once the answer is in.
@@ -526,7 +529,8 @@ internal fun PolicyRequestLinks(
     val asking = asked.takeIf { offered }
     if (asking != null) {
         Gap(16.dp)
-        Text("Ask ${agentLabel(asking.address)} why →", style = Type.name, color = p.accent, modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button) { ask(asking.address) }.padding(vertical = 12.dp))
+        Text("Ask ${agentLabel(asking.address)} why →", style = Type.name, color = if (enabled) p.accent else p.textFaint,
+            modifier = Modifier.heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button) { if (enabled) ask(asking.address) }.padding(vertical = 12.dp))
         if (request.agent.isBlank()) {
             val hint = if (askedWrote) "This asks the agent of ${request.sandbox} with the newest message here; you can pick another before sending."
             else "No agent of ${request.sandbox} has a message here yet: this asks the first listed; you can pick another before sending."
@@ -540,7 +544,8 @@ internal fun PolicyRequestLinks(
     }
     if (openConversation != null) {
         Gap(if (asking != null) 4.dp else 16.dp)
-        Text("Open conversation →", style = Type.name, color = p.accent, modifier = Modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClick = openConversation).padding(vertical = 12.dp))
+        Text("Open conversation →", style = Type.name, color = if (enabled) p.accent else p.textFaint,
+            modifier = Modifier.heightIn(min = 48.dp).clickable(enabled = enabled, role = Role.Button) { if (enabled) openConversation() }.padding(vertical = 12.dp))
     }
 }
 
@@ -702,8 +707,8 @@ internal fun PolicyConsentFields(request: PolicyRequest, agentLabel: (String) ->
 /**
  * Ask why and Open conversation on the reduced page, after the consent. Asking decides nothing. When [opensNew]
  * ([askWhyConversation] finds no conversation of the request's own), Ask why says it opens a new conversation with
- * the agent it asks. While [saving] ([policySaving]) both stay where they were, disabled: Ask why where the request
- * could be asked about, so for an approvable scope with a listed agent to ask.
+ * the agent it asks. While [saving] ([policySaving]) or [closing] both stay where they were, disabled: Ask why where
+ * the request could be asked about, so for an approvable scope with a listed agent to ask.
  */
 @Composable
 internal fun PolicyRequestRoutes(
@@ -714,12 +719,13 @@ internal fun PolicyRequestRoutes(
     ask: (agent: String) -> Unit,
     openConversation: (() -> Unit)?,
     saving: Boolean = false,
+    closing: Boolean = false,
     opensNew: Boolean = false,
 ) {
     val p = palette
     val offered = askWhyOffered(request)
     val asking = asked.takeIf { offered || (saving && request.available) }
-    val enabled = !saving
+    val enabled = !saving && !closing
     if (asking != null) {
         Gap(12.dp)
         ActionButton("Ask ${agentLabel(asking.address)} why", enabled = enabled, wrap = true) { if (enabled) ask(asking.address) }
