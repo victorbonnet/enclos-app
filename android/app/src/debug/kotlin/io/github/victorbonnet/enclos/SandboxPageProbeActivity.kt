@@ -1,5 +1,6 @@
 package io.github.victorbonnet.enclos
 
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteException
 import android.os.Build
@@ -155,7 +156,12 @@ class SandboxPageProbeActivity : ComponentActivity() {
         // A rollback journal left by a cut-short write would be played back on open, a write.
         if (File(folder, "$STORE-journal").length() > 0) return "the database $STORE has a cut-short write"
         return try {
-            SQLiteDatabase.openDatabase(store.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+            SQLiteDatabase.openDatabase(
+                store.path,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS,
+                DatabaseErrorHandler { /* Refuse without Android's destructive corruption handler. */ },
+            ).use { db ->
                 if (db.version != STORE_VERSION) return "the database $STORE is at version ${db.version}, not $STORE_VERSION"
                 val tables = db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", null)
                     .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList() }

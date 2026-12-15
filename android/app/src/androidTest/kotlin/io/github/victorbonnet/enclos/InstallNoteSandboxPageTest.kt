@@ -23,7 +23,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.FixMethodOrder
 import org.junit.Test
+import org.junit.runners.MethodSorters
 import org.junit.runner.RunWith
 import java.io.File
 import java.security.KeyStore
@@ -49,11 +51,12 @@ import java.util.UUID
  *
  * Runs only on a disposable empty emulator (no paired host, no device key, push off, no live
  * model; the probe also refuses any preference entry or database row); it removes what it
- * seeded, finishes the Activity and waits for its model to clear. `#refuses_kept_preference`
- * and `#refuses_kept_database` seed one entry or row the probe's former guard let through,
- * check that it refuses before making a model and leaves it in place, then remove it.
+ * seeded, finishes the Activity and waits for its model to clear. `a_refuses_corrupt_database`,
+ * `refuses_kept_preference` and `refuses_kept_database` seed data the former guard let through,
+ * check that it refuses before making a model and leaves the data in place, then clean up.
  */
 @RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
 class InstallNoteSandboxPageTest {
     private val runner get() = InstrumentationRegistry.getInstrumentation()
 
@@ -178,22 +181,46 @@ class InstallNoteSandboxPageTest {
     }
 
     /**
-     * A database row the old guard let through: a conversation deletion record, kept by
-     * [Store]. The probe refuses before it makes a model, and the row is still there.
+     * A corrupt database the old guard did not inspect: Android's default corruption handler
+     * could delete it while the probe's read-only check ran. Run first on a reset disposable
+     * emulator, then leave no fixture behind for the later capture tests.
+     */
+    @Test fun a_refuses_corrupt_database() {
+        val context = runner.targetContext
+        emptyTarget(context)
+        val database = context.getDatabasePath("conversations.db")
+        check(!database.exists()) { "Run this class on a reset disposable emulator: the database already exists." }
+        val bytes = "not a SQLite database".toByteArray()
+        assertTrue(database.parentFile!!.mkdirs() || database.parentFile!!.isDirectory)
+        database.writeBytes(bytes)
+        try {
+            refusal(context, "the database conversations.db could not be read:")
+            assertTrue("the probe changed the corrupt database", database.exists())
+            assertTrue("the probe changed the corrupt database", database.readBytes().contentEquals(bytes))
+        } finally {
+            database.delete()
+        }
+    }
+
+    /**
+     * A database row the old guard let through: an unreadable open item that [Store.recent]
+     * deletes during model startup. The probe refuses before it makes a model, and the row stays.
      */
     @Test fun refuses_kept_database() {
         val context = runner.targetContext
         emptyTarget(context)
         val store = Store(context)
-        val id = "fixture-deleted-${UUID.randomUUID()}"
+        val id = "fixture-open-${UUID.randomUUID()}"
         val where = arrayOf(HOST, id)
         try {
-            store.writableDatabase.insertOrThrow("conversation_deletions", null, ContentValues().apply { put("host", HOST); put("id", id) })
-            refusal(context, "the database conversations.db keeps rows in conversation_deletions")
-            assertEquals(1L, DatabaseUtils.queryNumEntries(store.readableDatabase, "conversation_deletions", "host = ? AND id = ?", where))
+            store.writableDatabase.insertOrThrow("open_items", null, ContentValues().apply {
+                put("host", HOST); put("item_key", id); put("info", "not JSON")
+            })
+            refusal(context, "the database conversations.db keeps rows in open_items")
+            assertEquals(1L, DatabaseUtils.queryNumEntries(store.readableDatabase, "open_items", "host = ? AND item_key = ?", where))
         } finally {
             try {
-                store.writableDatabase.delete("conversation_deletions", "host = ? AND id = ?", where)
+                store.writableDatabase.delete("open_items", "host = ? AND item_key = ?", where)
             } finally {
                 store.close()
             }
@@ -204,7 +231,8 @@ class InstallNoteSandboxPageTest {
     private fun refusal(context: Context, why: String) {
         val probe = runner.startActivitySync(probeIntent(context)) as SandboxPageProbeActivity
         try {
-            assertEquals(why, onMain { probe.refused })
+            val actual = onMain { probe.refused }.orEmpty()
+            assertTrue("Expected refusal starting with '$why', got '$actual'", actual.startsWith(why))
             assertNull("the probe made a model", onMain { probe.model })
             assertNull("a model started in this process", onMain { PushTokens.changed })
         } finally {
