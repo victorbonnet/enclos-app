@@ -67,6 +67,7 @@ class PolicyRequestPageTest {
     private var font by mutableStateOf(1f)
     private var dark by mutableStateOf(false)
     private var links by mutableStateOf(false)
+    private var opensNew by mutableStateOf(false)
     private var live by mutableStateOf(true)
     private var operation by mutableStateOf<PolicyRequestAction?>(null)
     private var error by mutableStateOf<String?>(null)
@@ -85,7 +86,8 @@ class PolicyRequestPageTest {
             decidable = enabled,
             decisions = { PolicyDecisionActions(request, enabled) { calls += if (it) "Approve" else "Deny" } },
             after = {
-                if (links) PolicyRequestRoutes(request, { requester }, worker, true, { calls += "Ask" }, { calls += "Open conversation" })
+                if (links) PolicyRequestRoutes(request, { requester }, worker, true, { calls += "Ask" }, { calls += "Open conversation" },
+                    saving = policySaving(request, operation), opensNew = opensNew)
                 PolicyCloseControl(request, operation, live, closable = true) { calls += "Close request" }
             },
         ) { PolicyConsentFields(request) { requester } }
@@ -511,6 +513,125 @@ class PolicyRequestPageTest {
         compose.runOnIdle { assertEquals(listOf("Ask", "Open conversation"), calls) }
     }
 
+    private val closeNote = "Closing only removes this request from the Inbox. It does not approve or deny access, undo earlier changes, or resume work."
+
+    /** The normal pending controls: Ask why, Open conversation and Close request enabled, Close's explanation, no wait. */
+    private fun assertPendingControls(askLabel: String = "Ask Worker why") {
+        listOf(askLabel, "Open conversation", "Close request").forEach { action(it).assertExists().assertIsEnabled() }
+        compose.onNodeWithText(closeNote).assertExists()
+        compose.onNodeWithText(POLICY_SAVING_WAIT).assertDoesNotExist()
+    }
+
+    /**
+     * A decision being saved: the header says so; neither decision nor the window remedy; Ask why, Open conversation
+     * and Close request on the page, disabled (a tap does nothing), with the wait in place of Close's explanation.
+     */
+    private fun assertSavingControls(askLabel: String? = "Ask Worker why") {
+        compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Saving decision")
+        assertNoDecisions(notice = false)
+        listOfNotNull(askLabel, "Open conversation", "Close request").forEach {
+            action(it).performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+        }
+        if (askLabel == null) compose.onAllNodes(hasText("why", substring = true) and hasClickAction()).assertCountEquals(0)
+        compose.onNodeWithText(POLICY_SAVING_WAIT).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(closeNote).assertDoesNotExist()
+        compose.onNodeWithText(policyNewConversationNote(requester)).assertDoesNotExist()
+        compose.onNodeWithText("Reconnect to ${request.host} and sync to respond.").assertDoesNotExist()
+    }
+
+    @Config(qualifiers = TALL)
+    @Test fun saving_a_decision_disables_ask_open_and_close_and_says_to_wait() {
+        val pending = short.copy(conversation = "fixture-conversation")
+        request = pending
+        links = true
+        width = 412.dp
+        show()
+        val fit = fitHeight(high = TALL_DP)
+        assertDecisionsBesideWholeConsent()
+        assertPendingControls()
+        for (h in listOf(fit, fit - 1, fit - 200)) {
+            compose.runOnIdle { height = h.dp }
+            // This phone's Approve, then Deny, in flight while the host still says pending.
+            for (op in listOf(PolicyRequestAction.Approve, PolicyRequestAction.Deny)) {
+                compose.runOnIdle { operation = op }
+                assertSavingControls()
+                compose.runOnIdle { operation = null }
+            }
+            // The host applying a decision, from this phone or another.
+            compose.runOnIdle { request = pending.copy(state = "applying") }
+            assertSavingControls()
+            compose.onNodeWithText("Reconnect to ${pending.host} and sync to check the decision.").assertDoesNotExist()
+            // Offline, it also says how to check the decision.
+            compose.runOnIdle { live = false }
+            assertSavingControls()
+            compose.onNodeWithText("Reconnect to ${pending.host} and sync to check the decision.").assertExists()
+            // A scope the phone cannot approve was never one to ask about: no Ask why while it is saved either.
+            compose.runOnIdle { live = true; request = pending.copy(state = "applying", available = false) }
+            assertSavingControls(askLabel = null)
+            compose.runOnIdle { request = pending }
+        }
+        // Saved, the normal pending controls come back at the fit, unchanged, beside the decisions and whole consent.
+        compose.runOnIdle { height = fit.dp }
+        assertDecisionsBesideWholeConsent()
+        assertPendingControls()
+        // Closing is not saving a decision: Close says so, disabled, with its own explanation and no wait.
+        compose.runOnIdle { operation = PolicyRequestAction.Close }
+        compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Closing request")
+        action("Closing request…").performScrollTo().assertIsNotEnabled()
+        compose.onNodeWithText(closeNote).assertExists()
+        compose.onNodeWithText(POLICY_SAVING_WAIT).assertDoesNotExist()
+        compose.runOnIdle { operation = null }
+        // A failed decision is not being saved: Close request and Open conversation work again; Ask why is not offered.
+        compose.runOnIdle { request = pending.copy(state = "failed") }
+        action("Close request").performScrollTo().assertIsEnabled()
+        action("Open conversation").assertIsEnabled()
+        action("Ask Worker why").assertDoesNotExist()
+        compose.onNodeWithText(POLICY_SAVING_WAIT).assertDoesNotExist()
+        compose.runOnIdle { assertTrue(calls.isEmpty()) }
+    }
+
+    @Config(qualifiers = TALL)
+    @Test fun the_new_conversation_line_shows_only_for_a_new_conversation_and_counts_toward_the_fit() {
+        links = true
+        width = 412.dp
+        show()
+        for ((scale, night) in listOf(1f to false, 1.3f to true)) {
+            compose.runOnIdle { font = scale; dark = night; opensNew = false; calls.clear() }
+            compose.mainClock.advanceTimeBy(500)
+            val note = policyNewConversationNote(requester)
+            compose.onNodeWithText(note).assertDoesNotExist()
+            val fit = fitHeight(high = TALL_DP)
+            assertDecisionsBesideWholeConsent()
+            // Asking would open a new conversation: the line says so, under Ask why's note, above the decisions.
+            compose.runOnIdle { opensNew = true }
+            compose.onNodeWithText(note).assertExists()
+            // It is part of the page measured for the fit: the same window no longer holds the whole page.
+            assertNoDecisions()
+            val withLine = fitHeight(low = fit, high = TALL_DP)
+            assertTrue("$scale: $withLine > $fit", withLine > fit)
+            assertDecisionsBesideWholeConsent()
+            val line = compose.onNodeWithText(note).assertIsDisplayed().getUnclippedBoundsInRoot()
+            val askNote = compose.onNodeWithText(POLICY_ASK_NOTE).getUnclippedBoundsInRoot()
+            assertTrue("$scale: line $line, note $askNote", line.top >= askNote.bottom)
+            assertTrue("$scale: line $line", line.bottom <= region(PolicyRequestTags.DECISIONS).top)
+            compose.runOnIdle { height = (withLine - 1).dp }
+            assertNoDecisions()
+            capture("new-conversation-${if (scale == 1f) 100 else 130}-${if (night) "dark" else "light"}-one-dp-short")
+            compose.runOnIdle { height = withLine.dp }
+            capture("new-conversation-${if (scale == 1f) 100 else 130}-${if (night) "dark" else "light"}-exact")
+            // Asking still only routes, and still says nothing is sent and a draft is kept.
+            action("Ask Worker why").performClick()
+            compose.onNodeWithText(POLICY_ASK_NOTE).assertExists()
+            // While a decision is saved, Ask why is disabled and the line goes.
+            compose.runOnIdle { operation = PolicyRequestAction.Approve }
+            assertSavingControls()
+            compose.runOnIdle { operation = null }
+            assertDecisionsBesideWholeConsent()
+            compose.onNodeWithText(note).assertExists()
+            compose.runOnIdle { assertEquals(listOf("Ask"), calls) }
+        }
+    }
+
     // The production screen: which page it shows, and that its decisions keep their confirmation.
 
     private fun production(fixture: PolicyRequest, fresh: Boolean = true, body: (AppModel, FakeBridge) -> Unit) {
@@ -563,6 +684,73 @@ class PolicyRequestPageTest {
         compose.runOnIdle { model.approvals.remove(short.key) }
         compose.onNodeWithText("This request is no longer available. Connect to its host to sync.").assertIsDisplayed()
         assertNoDecisions(notice = false)
+    }
+
+    @Config(qualifiers = TALL)
+    @Test fun production_says_ask_why_opens_a_new_conversation_only_without_the_request_s_own() {
+        height = TALL_DP.dp
+        width = 412.dp
+        val own = Conversation(short.host, short.agent, "c1")
+        production(short.copy(conversation = "c1")) { model, bridge ->
+            val ask = "Ask ${model.agentLabel(worker.address)} why"
+            val note = policyNewConversationNote(model.agentLabel(worker.address))
+            // The phone does not hold the request's conversation: asking opens a new one, and the page says so.
+            action(ask).assertIsEnabled()
+            compose.onNodeWithText(note).assertIsDisplayed()
+            action("Open conversation").assertDoesNotExist()
+            assertDecisionsBesideWholeConsent()
+            // Held as the agent's direct, unarchived conversation: asking puts the question there, so no line.
+            compose.runOnIdle { model.conversations.add(own) }
+            compose.onNodeWithText(note).assertDoesNotExist()
+            action("Open conversation").assertIsEnabled()
+            assertDecisionsBesideWholeConsent()
+            // Archived, a group or another agent's: a new conversation again.
+            for (other in listOf(own.copy(archived = true), own.copy(members = listOf(short.agent, "lab/other")), own.copy(agent = "lab/other"))) {
+                compose.runOnIdle { model.conversations[0] = other }
+                compose.onNodeWithText(note).assertIsDisplayed()
+                assertDecisionsBesideWholeConsent()
+            }
+            // A proxy refusal never has its own conversation: the line names the agent it asks.
+            compose.runOnIdle { model.conversations[0] = own; model.approvals[short.key] = short.copy(agent = "", conversation = "c1"); request = model.approvals[short.key]!! }
+            compose.onNodeWithText(note).assertExists()
+            // Nothing was sent, and no draft was touched, by the page saying where asking goes.
+            compose.runOnIdle {
+                assertTrue(bridge.types().isEmpty())
+                assertTrue(model.outgoing.unsent.isEmpty())
+                assertTrue(calls.isEmpty())
+            }
+        }
+    }
+
+    @Config(qualifiers = TALL)
+    @Test fun production_saving_states_disable_ask_open_and_close() {
+        height = TALL_DP.dp
+        width = 412.dp
+        val fixture = short.copy(conversation = "c1")
+        production(fixture) { model, bridge ->
+            val ask = "Ask ${model.agentLabel(worker.address)} why"
+            compose.runOnIdle { model.conversations.add(Conversation(fixture.host, fixture.agent, "c1")) }
+            assertDecisionsBesideWholeConsent()
+            assertPendingControls(ask)
+            // This phone's decision in flight, as a sent Approve or Deny leaves it, while the host still says pending.
+            for (op in listOf(PolicyRequestAction.Approve, PolicyRequestAction.Deny)) {
+                compose.runOnIdle { model.pendingApprovalActions[fixture.key] = PendingPolicyRequestAction("m-$op", op) }
+                assertSavingControls(ask)
+                compose.runOnIdle { model.pendingApprovalActions.remove(fixture.key) }
+                assertDecisionsBesideWholeConsent()
+                assertPendingControls(ask)
+            }
+            // The host applying the decision: Ask why stays on the page, disabled, for the agent it would ask.
+            compose.runOnIdle { model.approvals[fixture.key] = fixture.copy(state = "applying"); request = model.approvals[fixture.key]!! }
+            assertSavingControls(ask)
+            // Applied: the outcome, no Close request, the links back as they are for a decided request.
+            compose.runOnIdle { model.approvals[fixture.key] = fixture.copy(state = "approved"); request = model.approvals[fixture.key]!! }
+            compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Approved · policy updated")
+            action("Close request").assertDoesNotExist()
+            action("Open conversation").assertIsEnabled()
+            compose.onNodeWithText(POLICY_SAVING_WAIT).assertDoesNotExist()
+            compose.runOnIdle { assertTrue(bridge.types().isEmpty()) }
+        }
     }
 
     /**

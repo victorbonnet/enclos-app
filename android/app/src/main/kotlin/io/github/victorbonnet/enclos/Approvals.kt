@@ -135,18 +135,29 @@ fun askWhyQuestion(request: PolicyRequest): String {
 }
 
 /**
- * Puts [question] in the field of [request]'s own conversation and returns
- * its id: the direct, unarchived conversation of the agent that asked, as
- * [conversations] hold it on the request's host. A draft the person wrote
- * there is kept, and the field says the question was not added
- * ([Outgoing.prefill]). Null when there is none, so a new conversation
- * asks: always for a proxy refusal, which has no conversation.
+ * The conversation Ask why puts its question in: [request]'s own, the
+ * direct, unarchived conversation of the agent that asked, as
+ * [conversations] hold it on the request's host. Null when there is none,
+ * so a new conversation asks: always for a proxy refusal, which has no
+ * conversation. Reads only; [askInConversation] fills the field.
  */
-internal fun askInConversation(request: PolicyRequest, question: String, conversations: List<Conversation>, outgoing: Outgoing): String? {
+internal fun askWhyConversation(request: PolicyRequest, conversations: List<Conversation>): String? {
     if (request.agent.isBlank()) return null
     val id = request.conversation ?: return null
     val conversation = conversations.firstOrNull { it.host == request.host && it.id == id } ?: return null
     if (conversation.group || conversation.archived || conversation.agent != request.agent) return null
+    return id
+}
+
+/**
+ * Puts [question] in the field of [request]'s own conversation
+ * ([askWhyConversation]) and returns its id. A draft the person wrote
+ * there is kept, and the field says the question was not added
+ * ([Outgoing.prefill]). Null when there is none, so a new conversation
+ * asks.
+ */
+internal fun askInConversation(request: PolicyRequest, question: String, conversations: List<Conversation>, outgoing: Outgoing): String? {
+    val id = askWhyConversation(request, conversations) ?: return null
     outgoing.prefill(id, question)
     return id
 }
@@ -354,6 +365,19 @@ internal const val POLICY_ASK_NOTE = "Nothing is sent until you send it. A draft
 /** The state of Approve on the reduced page when the host says this scope cannot be approved from the phone. */
 internal const val POLICY_CANNOT_APPROVE = "This scope cannot be approved from the phone."
 
+/** Under the disabled links and Close request of the reduced page while a decision is being saved ([policySaving]). */
+internal const val POLICY_SAVING_WAIT = "Wait for the host to finish saving the decision."
+
+/** Under Ask why on the reduced page when asking opens a new conversation with [agent] ([askWhyConversation]). */
+internal fun policyNewConversationNote(agent: String) = "Open a new conversation with $agent"
+
+/**
+ * Whether a decision of [request] is being saved: its host is applying one (from this phone or another), or this
+ * phone has Approve or Deny in flight while the host still says pending. Closing is not a decision.
+ */
+internal fun policySaving(request: PolicyRequest, operation: PolicyRequestAction?) =
+    request.state == "applying" || (operation != null && operation != PolicyRequestAction.Close)
+
 /**
  * Below this window height (Material's compact height class) a restart request, or one whose host is not live,
  * keeps the page as it looked before the reduced design ([PolicyRequestLayout]): its redesign is a separate
@@ -416,13 +440,17 @@ fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat
         } else {
             val decide = policyDecide(model, request)
             val decidable = policyDecisionEnabled(request, operation, live)
+            val saving = policySaving(request, operation)
+            // While a decision is saved, Ask why stays on the page, disabled, where it was offered.
+            val savingAsked = if (saving && asked == null && request.available) askWhyAgent(request, model.agents) { model.lastAt(it) } else asked
             PolicyRequestPage(back, insets, consentKey = policyConsentKey(request, requesterLabel),
                 status = policyStatus(request, operation, model.connected(request.host), live),
                 error = model.approvalErrors[request.key],
                 decidable = decidable,
                 decisions = { PolicyDecisionActions(request, decidable, decide) },
                 after = {
-                    PolicyRequestRoutes(request, model::agentLabel, asked, askedWrote, ask, openConversation)
+                    PolicyRequestRoutes(request, model::agentLabel, savingAsked, askedWrote, ask, openConversation, saving = saving,
+                        opensNew = askWhyConversation(request, model.conversations) == null)
                     PolicyCloseControl(request, operation, live, closable = model.hostSupports(request.host, "approval.close")) {
                         if (model.closeApproval(request)) closing = true
                     }
@@ -669,7 +697,12 @@ internal fun PolicyConsentFields(request: PolicyRequest, agentLabel: (String) ->
     Text("The attempted action is not replayed automatically.", style = Type.small, color = p.text, modifier = Modifier.padding(top = 10.dp))
 }
 
-/** Ask why and Open conversation on the reduced page, after the consent. Asking decides nothing. */
+/**
+ * Ask why and Open conversation on the reduced page, after the consent. Asking decides nothing. When [opensNew]
+ * ([askWhyConversation] finds no conversation of the request's own), Ask why says it opens a new conversation with
+ * the agent it asks. While [saving] ([policySaving]) both stay where they were, disabled: Ask why where the request
+ * could be asked about, so for an approvable scope with a listed agent to ask.
+ */
 @Composable
 internal fun PolicyRequestRoutes(
     request: PolicyRequest,
@@ -678,20 +711,24 @@ internal fun PolicyRequestRoutes(
     askedWrote: Boolean,
     ask: (agent: String) -> Unit,
     openConversation: (() -> Unit)?,
+    saving: Boolean = false,
+    opensNew: Boolean = false,
 ) {
     val p = palette
     val offered = askWhyOffered(request)
-    val asking = asked.takeIf { offered }
+    val asking = asked.takeIf { offered || (saving && request.available) }
+    val enabled = !saving
     if (asking != null) {
         Gap(12.dp)
-        ActionButton("Ask ${agentLabel(asking.address)} why", wrap = true) { ask(asking.address) }
+        ActionButton("Ask ${agentLabel(asking.address)} why", enabled = enabled, wrap = true) { if (enabled) ask(asking.address) }
         Text(POLICY_ASK_NOTE, style = Type.small, color = p.textMuted)
-        if (request.agent.isBlank()) {
+        if (enabled && opensNew) Text(policyNewConversationNote(agentLabel(asking.address)), style = Type.small, color = p.textMuted)
+        if (enabled && request.agent.isBlank()) {
             val hint = if (askedWrote) "This asks the agent of ${request.sandbox} with the newest message here; you can pick another before sending."
             else "No agent of ${request.sandbox} has a message here yet: this asks the first listed; you can pick another before sending."
             Text(hint, style = Type.small, color = p.textFaint, modifier = Modifier.padding(top = 4.dp))
         }
-    } else if (offered) {
+    } else if (offered && enabled) {
         Gap(12.dp)
         val missing = if (request.agent.isNotBlank()) "To ask ${agentLabel("${request.host}/${request.agent}")} why, this phone needs to list it: it was removed, or its host has not listed it yet."
         else "To ask why, this phone needs to list an agent of ${request.sandbox}."
@@ -699,20 +736,27 @@ internal fun PolicyRequestRoutes(
     }
     if (openConversation != null) {
         Gap(if (asking != null) 4.dp else 12.dp)
-        ActionButton("Open conversation", wrap = true, onClick = openConversation)
+        ActionButton("Open conversation", enabled = enabled, wrap = true) { if (enabled) openConversation() }
     }
 }
 
 /**
  * Close request on the reduced page, with its explanation, while [request] is pending or failed or this phone is
- * closing it; else, while a decision is saved offline, how to check it. The same conditions as [PolicyDecisions].
+ * closing it. While a decision is being saved ([policySaving]: the host applying one, or this phone's Approve or Deny
+ * in flight), Close request stays, disabled, with [POLICY_SAVING_WAIT] in place of its explanation, and offline how
+ * to check the decision.
  */
 @Composable
 internal fun PolicyCloseControl(request: PolicyRequest, operation: PolicyRequestAction?, live: Boolean, closable: Boolean, close: () -> Unit) {
     val p = palette
     val closing = operation == PolicyRequestAction.Close
     val busy = operation != null || request.state == "applying"
-    if (request.pending || request.state == "failed" || closing) {
+    if (!closing && policySaving(request, operation)) {
+        Gap(12.dp)
+        ActionButton("Close request", enabled = false, wrap = true) {}
+        Text(POLICY_SAVING_WAIT, style = Type.small, color = p.textMuted)
+        if (!live) Text("Reconnect to ${request.host} and sync to check the decision.", style = Type.small, color = p.textFaint, modifier = Modifier.padding(top = 4.dp))
+    } else if (request.pending || request.state == "failed" || closing) {
         Gap(12.dp)
         val enabled = live && !busy && closable
         ActionButton(if (closing) "Closing request…" else "Close request", enabled = enabled, wrap = true) { if (enabled) close() }
@@ -723,9 +767,6 @@ internal fun PolicyCloseControl(request: PolicyRequest, operation: PolicyRequest
             else -> null
         }
         unavailable?.let { Text(it, style = Type.small, color = p.textFaint, modifier = Modifier.padding(top = 4.dp)) }
-    } else if (busy && !live) {
-        Gap(12.dp)
-        Text("Reconnect to ${request.host} and sync to check the decision.", style = Type.small, color = p.textFaint)
     }
 }
 
