@@ -280,8 +280,15 @@ internal class FakeBridge(
     private val script: BridgeScript,
     /** How long [close] waits for the bridge's threads to end, in all. */
     private val closeWithinMillis: Long = 5_000,
+    /** A test control for failing either constructor stage. */
+    beforeStartupStep: (String) -> Unit = {},
 ) : Closeable {
-    private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    private val server = try {
+        beforeStartupStep("listener bind")
+        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+    } catch (t: Throwable) {
+        throw startupFailure("listener bind", t)
+    }
     val url: String get() = "http://127.0.0.1:${server.localPort}"
     private val authenticated = LinkedBlockingQueue<Session>()
     val sessions = CopyOnWriteArrayList<Session>()
@@ -313,13 +320,20 @@ internal class FakeBridge(
 
     init {
         acceptor = try {
+            beforeStartupStep("accept thread start")
             thread(name = "fake-bridge-$name", isDaemon = true, start = false) { acceptLoop() }.also(Thread::start)
         } catch (t: Throwable) {
             // Not made: nothing holds the server socket but this.
-            runCatching { server.close() }.onFailure(t::addSuppressed)
-            throw t
+            val failure = startupFailure("accept thread start", t)
+            runCatching { server.close() }.onFailure { failure.addSuppressed(startupFailure("listener close", it)) }
+            throw failure
         }
     }
+
+    // The run records this failure even when the fixture never receives a bridge.
+    // Keep platform exception messages and causes out of the evidence.
+    private fun startupFailure(stage: String, failure: Throwable) =
+        IllegalStateException("bridge $name $stage failed (${failure.javaClass.simpleName})")
 
     private fun acceptLoop() {
         while (true) {
@@ -467,8 +481,9 @@ internal class FakeBridge(
                 writeFrame(2, reply)
                 phase = "auth"
                 val auth = JSONObject(String(transport.decrypt(readBinary() ?: return), Charsets.UTF_8))
-                if (auth.optString("type") != "auth" || auth.optString("device") != deviceId || !signed(auth.getString("sig"), session.handshakeHash)) {
-                    problems += "$name: first message not a valid auth for $deviceId: type ${auth.optString("type")}"
+                val rejection = authRejection(auth, deviceId) { signed(auth.getString("sig"), session.handshakeHash) }
+                if (rejection != null) {
+                    problems += "$name: $rejection"
                     return
                 }
                 synchronized(this@FakeBridge) {
@@ -650,4 +665,13 @@ internal class FakeBridge(
             output.flush()
         }
     }
+}
+
+/** The checks run in protocol order. A null result for a stage means it was skipped. */
+internal fun authRejection(auth: JSONObject, deviceId: String, signed: () -> Boolean): String? {
+    val type = auth.optString("type") == "auth"
+    val device = if (type) auth.optString("device") == deviceId else null
+    val signature = if (device == true) signed() else null
+    if (signature == true) return null
+    return "auth rejected: type=$type device=${device ?: "skipped"} signature=${signature ?: "skipped"}"
 }

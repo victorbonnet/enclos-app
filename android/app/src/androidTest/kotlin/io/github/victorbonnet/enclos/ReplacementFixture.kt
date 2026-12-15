@@ -230,7 +230,9 @@ internal class ReplacementFixture(
         val device = generateNoiseKeypair()
         val bridgeKeys = generateNoiseKeypair()
         beforeStep("bridge $name")
-        val bridge = FakeBridge(name, bridgeKeys.privateKey, device.publicKey, "d-$name", alias, script)
+        val bridge = FakeBridge(name, bridgeKeys.privateKey, device.publicKey, "d-$name", alias, script) { stage ->
+            beforeStep("bridge $name $stage")
+        }
         bridges += bridge
         beforeStep("host $name")
         val host = Host(

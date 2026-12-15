@@ -211,6 +211,24 @@ class TimeoutDiagnosticTest {
         }
     }
 
+    @Test
+    fun auth_rejection_distinguishes_failed_checks_from_skipped_checks() {
+        val auth = JSONObject().put("type", "synthetic-wrong-type").put("device", "synthetic-wrong-device")
+        val unexpectedSignature = { throw AssertionError("signature check should have been skipped") }
+        assertEquals(
+            "auth rejected: type=false device=skipped signature=skipped",
+            authRejection(auth, "synthetic-device", unexpectedSignature),
+        )
+        auth.put("type", "auth")
+        assertEquals(
+            "auth rejected: type=true device=false signature=skipped",
+            authRejection(auth, "synthetic-device", unexpectedSignature),
+        )
+        auth.put("device", "synthetic-device")
+        assertEquals("auth rejected: type=true device=true signature=false", authRejection(auth, "synthetic-device") { false })
+        assertNull(authRejection(auth, "synthetic-device") { true })
+    }
+
     private fun acceptedSnapshot(bridge: FakeBridge, limit: Int): String =
         bridge.diagnostic(limit).substringAfter("; accepted ").substringBefore("; authenticated ")
 
