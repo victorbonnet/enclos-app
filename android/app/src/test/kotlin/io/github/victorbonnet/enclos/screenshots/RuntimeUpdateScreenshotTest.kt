@@ -5,28 +5,28 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import io.github.victorbonnet.enclos.ui.ActionButton
-import io.github.victorbonnet.enclos.ui.Gap
-import io.github.victorbonnet.enclos.ui.PrimaryButton
-import io.github.victorbonnet.enclos.ui.Shapes
+import io.github.victorbonnet.enclos.ListHeading
+import io.github.victorbonnet.enclos.RuntimeRelease
+import io.github.victorbonnet.enclos.RuntimeUpdate
+import io.github.victorbonnet.enclos.RuntimeUpdateSection
+import io.github.victorbonnet.enclos.Sandbox
+import io.github.victorbonnet.enclos.UpdateActions
+import io.github.victorbonnet.enclos.UpdateFailure
+import io.github.victorbonnet.enclos.UpdatePreview
+import io.github.victorbonnet.enclos.UpdatedServices
+import io.github.victorbonnet.enclos.releaseLine
+import io.github.victorbonnet.enclos.runtimeLine
 import io.github.victorbonnet.enclos.ui.Type
 import io.github.victorbonnet.enclos.ui.palette
 import org.junit.Rule
@@ -36,122 +36,56 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/**
- * Renders the approved runtime-update frames from synthetic, in-memory states.
- * Each test selects its state directly. The controls and dialog callbacks are inert.
- */
+/** Draws a sandbox page's runtime update in each state, from synthetic values: the section is the app's own. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = Application::class)
 class RuntimeUpdateScreenshotTest {
     @get:Rule val compose = createComposeRule()
 
-    private enum class State { Available, ConfirmKnown, ConfirmZero, ConfirmUnknown, Progress, Submitting, Success, Failure, UnknownOutcome, Unsupported, Current, NoLatest, Unauthorized, PreviewChanged }
+    private enum class State(val update: RuntimeUpdate? = null, val supported: Boolean? = true, val outdated: Boolean? = true) {
+        Available,
+        ConfirmKnown(RuntimeUpdate.Confirm(preview(2))),
+        ConfirmZero(RuntimeUpdate.Confirm(preview(0))),
+        ConfirmUnknown(RuntimeUpdate.Confirm(preview(null, "github.com"))),
+        Reading(RuntimeUpdate.Reading("r")),
+        Progress(RuntimeUpdate.Running("o")),
+        Submitting(RuntimeUpdate.Submitting("o")),
+        Success(RuntimeUpdate.Finished("0.23.2", UpdatedServices.Running, recorded = true), outdated = false),
+        SuccessServicesUnknown(RuntimeUpdate.Finished("0.23.2", UpdatedServices.Unknown, recorded = false), outdated = false),
+        Failure(RuntimeUpdate.Failed(UpdateFailure.UpdaterFailed, UpdatedServices.Unknown)),
+        Cancelled(RuntimeUpdate.Cancelled(UpdatedServices.None)),
+        UnknownOutcome(RuntimeUpdate.Unknown("o", asked = false), supported = null),
+        UnknownHost(RuntimeUpdate.Unknown("o", asked = true)),
+        Unsupported(supported = false),
+        Current(outdated = false),
+        NoLatest(outdated = null),
+        NoPreview(RuntimeUpdate.NoPreview("A policy change waits in sandbox workshop. Apply or discard it on the host, then try again.")),
+        NotStarted(RuntimeUpdate.NotStarted(null)),
+        PreviewChanged(RuntimeUpdate.PreviewChanged),
+    }
 
     @Composable private fun Screen(state: State) {
         val p = palette
-        Column(Modifier.fillMaxSize().background(p.bg).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
-            Text("‹  workshop", style = Type.label, color = p.accent)
-            Gap(20.dp)
-            Text("workshop", style = Type.titleLarge, color = p.text)
-            Text(if (state == State.Success) "Hermes 0.23.2 · studio" else "Hermes 0.23.1 · studio", style = Type.code, color = p.textFaint)
-            Gap(22.dp)
-            if (state != State.ConfirmUnknown && state != State.ConfirmKnown && state != State.ConfirmZero) {
-                SectionLabel("Agents · 2")
-                Text("No agent activity shown here", style = Type.small, color = p.textMuted)
-                Gap(22.dp)
-            }
-            SectionLabel("Runs on")
-            InfoLine("Runtime", if (state == State.Success) "Hermes 0.23.2" else "Hermes 0.23.1")
-            InfoLine("Latest", when (state) {
-                State.Unsupported -> "Not available from this host"
-                State.NoLatest -> "Latest version not available"
-                State.Current -> "0.23.1 · current"
-                State.Success -> "Update result shown below"
-                else -> "0.23.2 available · not checked with this host's enclos yet"
-            })
-            if (state == State.Available || state == State.ConfirmUnknown || state == State.ConfirmKnown || state == State.ConfirmZero) {
-                Gap(14.dp)
-                PrimaryButton("Update", onClick = {})
-            }
-            if (state == State.Progress || state == State.Submitting) {
-                Gap(16.dp)
-                StatusCard(if (state == State.Submitting) "Waiting for host…" else "Updating runtime…", if (state == State.Submitting) "The host has not confirmed that the update started." else "The host accepted the update. The runtime update is in progress.", busy = true)
-            }
-            if (state == State.Success) {
-                Gap(16.dp)
-                StatusCard("Update finished", "Installed version: 0.23.2\nRuntime services running")
-            }
-            if (state == State.Failure) {
-                Gap(16.dp)
-                StatusCard("Update failed", "The updater failed. Runtime service state is unknown. Check the sandbox on the host.")
-                ActionButton("Check on host: enclos logs workshop", Modifier.fillMaxWidth(), wrap = true, onClick = {})
-            }
-            if (state == State.UnknownOutcome) {
-                Gap(16.dp)
-                StatusCard("Outcome unknown", "The host did not confirm the result. It may still be updating. Reconnect and check with the host. A missing result does not mean the update did not start.")
-                ActionButton("Reconnect and check", Modifier.fillMaxWidth(), wrap = true, onClick = {})
-            }
-            if (state == State.Unsupported || state == State.NoLatest) {
-                Gap(16.dp)
-                Text(if (state == State.Unsupported) "This host does not support runtime updates from the app." else "Latest version unavailable. Update status is unknown.", style = Type.small, color = p.textMuted)
-            }
-            if (state == State.Unauthorized) {
-                Gap(16.dp)
-                Text("Only the host's person can update this runtime from a paired device.", style = Type.small, color = p.textMuted)
-            }
-            if (state == State.PreviewChanged) {
-                Gap(16.dp)
-                StatusCard("Preview changed", "The sandbox changed since this preview. Nothing was updated. Review a new preview before confirming.")
-                ActionButton("Review update", Modifier.fillMaxWidth(), wrap = true, onClick = {})
-            }
-            Gap(20.dp)
-            SectionLabel("Policy")
-            InfoLine("Active", "Assistant")
-            Spacer(Modifier.height(18.dp))
-        }
-        if (state in setOf(State.ConfirmUnknown, State.ConfirmKnown, State.ConfirmZero)) {
-            AlertDialog(
-                onDismissRequest = {},
-                title = { Text("Update Hermes?", style = Type.name) },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("Host-reported activity entries: ${when (state) { State.ConfirmKnown -> "2"; State.ConfirmZero -> "0"; else -> "unknown" }}", style = Type.code)
-                        if (state == State.ConfirmUnknown) Text("The number of running tasks could not be determined.", style = Type.small)
-                        else if (state == State.ConfirmZero) Text("No active tasks were reported.", style = Type.small)
-                        else Text("This count is a snapshot of activity entries, not all sessions.", style = Type.small)
-                        Text("Running turns and tasks will be interrupted; they are not drained or awaited.", style = Type.small)
-                        Text("Runtime services stop and all open sessions end, even if no tasks are reported.", style = Type.small)
-                        Text("Installed: 0.23.1 → Available: 0.23.2", style = Type.code)
-                    }
-                },
-                confirmButton = { PrimaryButton("Update", onClick = {}) },
-                dismissButton = { ActionButton("Cancel", onClick = {}) },
-                shape = Shapes.bubble,
-                containerColor = p.surface,
-                titleContentColor = p.text,
-                textContentColor = p.textMuted,
-            )
+        val sandbox = Sandbox(
+            "studio", "workshop", "hermes", "running",
+            runtimeVersion = if (state.outdated == false) "0.23.2" else "0.23.1",
+            release = RuntimeRelease("0.23.2", checked = false).takeIf { state.outdated != null },
+            outdated = state.outdated,
+        )
+        Column(Modifier.fillMaxSize().background(p.bg).verticalScroll(rememberScrollState()).padding(vertical = 12.dp)) {
+            ListHeading("Runs on")
+            InfoLine("Runtime", runtimeLine(sandbox).orEmpty())
+            releaseLine(sandbox)?.let { InfoLine("Latest", it) }
+            RuntimeUpdateSection(sandbox, state.supported, state.update, UpdateActions())
+            InfoLine("Host", "studio")
         }
     }
 
-    @Composable private fun SectionLabel(text: String) {
-        Text(text.uppercase(), style = Type.meta, color = palette.textFaint, modifier = Modifier.padding(vertical = 8.dp))
-    }
     @Composable private fun InfoLine(label: String, value: String) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Text(label, style = Type.small, color = palette.textMuted, modifier = Modifier.weight(0.35f))
-            Text(value, style = Type.small, color = palette.text, modifier = Modifier.weight(0.65f))
-        }
-    }
-    @Composable private fun StatusCard(title: String, body: String, busy: Boolean = false) {
-        val p = palette
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(p.surface).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (busy) CircularProgressIndicator(modifier = Modifier.height(22.dp), strokeWidth = 2.dp, color = p.accent)
-                Text(title, style = Type.name.copy(fontWeight = FontWeight.SemiBold), color = p.text)
-            }
-            Text(body, style = Type.small, color = p.textMuted)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 7.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label, style = Type.small, color = palette.textMuted, modifier = Modifier.width(80.dp))
+            Text(value, style = Type.small, color = palette.text, modifier = Modifier.weight(1f))
         }
     }
 
@@ -172,7 +106,12 @@ class RuntimeUpdateScreenshotTest {
     @Test fun failureLightLarge() = draw(State.Failure, Look(Phone.Large, false))
     @Test fun currentSmall() = draw(State.Current, Look(Phone.Small, false))
     @Test fun noLatestSmall() = draw(State.NoLatest, Look(Phone.Small, true))
-    @Test fun unauthorizedSmall() = draw(State.Unauthorized, Look(Phone.Small, false))
+    @Test fun readingSmall() = draw(State.Reading, Look(Phone.Small, false))
+    @Test fun noPreviewSmall() = draw(State.NoPreview, Look(Phone.Small, false))
+    @Test fun notStartedSmall() = draw(State.NotStarted, Look(Phone.Small, true))
+    @Test fun cancelledSmall() = draw(State.Cancelled, Look(Phone.Small, false))
+    @Test fun successServicesUnknownSmall() = draw(State.SuccessServicesUnknown, Look(Phone.Small, false))
+    @Test fun outcomeUnknownOnHostSmall() = draw(State.UnknownHost, Look(Phone.Small, true))
     @Test fun previewChangedSmall() = draw(State.PreviewChanged, Look(Phone.Small, true))
     @Test fun failureDarkLarge() = draw(State.Failure, Look(Phone.Large, true))
     @Test fun outcomeUnknownLightSmall() = draw(State.UnknownOutcome, Look(Phone.Small, false))
@@ -180,3 +119,6 @@ class RuntimeUpdateScreenshotTest {
     @Test fun unsupportedLightSmall() = draw(State.Unsupported, Look(Phone.Small, false))
     @Test fun unsupportedDarkSmall() = draw(State.Unsupported, Look(Phone.Small, true))
 }
+
+private fun preview(activity: Int?, vararg missing: String) =
+    UpdatePreview("token", "hermes", "0.23.1", "0.23.2", activity, missing.toList())

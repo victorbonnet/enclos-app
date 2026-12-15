@@ -408,6 +408,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         send = { host, command -> connections[host]?.send(command) == true },
         agents = { host -> agents.filter { it.host == host } },
     )
+    internal val runtimeUpdates = RuntimeUpdates(
+        connected = ::connected,
+        send = { host, command -> connections[host]?.send(command) == true },
+        receipts = object : UpdateReceipts {
+            private val prefs = application.getSharedPreferences("runtime-updates", Context.MODE_PRIVATE)
+            override fun all() = prefs.all.mapNotNull { (address, operation) -> (operation as? String)?.let { address to it } }.toMap()
+            // Written before the confirmation is sent, so a process that ends right after still knows of it.
+            override fun keep(address: String, operation: String) = prefs.edit(commit = true) { putString(address, operation) }
+            override fun drop(address: String) = prefs.edit { remove(address) }
+        },
+    )
     internal val pause = PauseClient(
         connected = ::connected,
         send = { host, command -> connections[host]?.send(command) == true },
@@ -1374,6 +1385,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         auditEnded(host)
         usageEnded(host)
         provisioningEnded(host)
+        runtimeUpdates.ended(host)
         pause.ended(host)
         deletion.ended(host)
         forgetting.ended(host)
@@ -1469,6 +1481,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private fun received(host: Host, m: JSONObject) {
         if (taskBoard.received(host.name, m)) return
+        if (runtimeUpdates.received(host.name, m)) return
         if (provisioningClient.received(host.name, m)) return
         if (pause.received(host.name, m)) return
         if (deletion.received(host.name, m)) return
@@ -1558,6 +1571,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 failures.remove(host.name)
                 links[host.name] = HostLink.Connected(m.optString("person"))
                 provisioningClient.authenticated(host.name, hostCapabilitiesIn(m))
+                runtimeUpdates.authenticated(host.name, hostCapabilitiesIn(m))
                 pause.authenticated(host.name, hostCapabilitiesIn(m))
                 connections[host.name]?.send(message("agents"))
                 // The sync sends every task the bridge keeps for this person: those it does not are dropped at `synced`.
@@ -2756,6 +2770,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Forgets what [host] sent, on screen and on the phone. */
     private fun forget(host: String) {
         provisioningEnded(host)
+        runtimeUpdates.forget(host)
         pause.forget(host)
         taskBoard.ended(host)
         goals.forget(host)
