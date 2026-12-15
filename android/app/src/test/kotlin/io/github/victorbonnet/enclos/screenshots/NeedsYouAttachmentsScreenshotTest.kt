@@ -87,9 +87,10 @@ class NeedsYouAttachmentsScreenshotTest {
                         Text(if (state == State.ImageDecision) "Choose the review direction" else "Choose how to proceed", style = Type.heading, color = p.text)
                         Text("The review is waiting on this decision.", style = Type.body, color = p.text)
                     }
-                    AttachmentPreview(state != State.FileDecision)
                     if (state == State.FileDecision) {
                         FileRow("review-notes.pdf", "PDF · 248 KB")
+                    } else {
+                        AttachmentPreview()
                     }
                     if (state != State.HistoricalEvidence) {
                         Choice("Approve the update", true)
@@ -131,7 +132,7 @@ class NeedsYouAttachmentsScreenshotTest {
         }
     }
 
-    @Composable private fun AttachmentPreview(image: Boolean) {
+    @Composable private fun AttachmentPreview(image: Boolean = true) {
         val p = palette
         Column(Modifier.fillMaxWidth().clip(Shapes.bubble).background(p.surface).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             // Neutral fixture illustration; no real attachment bytes or producer/transport are implied.
