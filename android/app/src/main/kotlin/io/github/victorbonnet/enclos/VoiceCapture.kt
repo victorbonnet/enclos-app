@@ -28,6 +28,13 @@ internal class VoiceCapture(
     context: Context,
     /** Whether the phone is playing a reply or a cue now, which the microphone may hear. */
     private val playing: () -> Boolean,
+    /**
+     * Whether the phone's own speaker plays a reply now. The microphone hears it as loudly as it
+     * hears the person, and the phone's echo canceller does not take it out: sent as a turn, the
+     * agent would be answering itself. Nothing is detected meanwhile; a tap interrupts the reply.
+     * Through headphones the microphone hears none of it, and speaking interrupts.
+     */
+    private val echoing: () -> Boolean,
     private val onEvent: (TurnEvent) -> Unit,
     private val onPaused: (Boolean) -> Unit,
     /** The microphone could not be opened, or stopped giving sound. */
@@ -87,6 +94,7 @@ internal class VoiceCapture(
             var paused = false
             var frames = 0
             var peak = 0.0
+            var deaf = false
             while (running) {
                 val frame = ShortArray(samples)
                 var got = 0
@@ -109,6 +117,17 @@ internal class VoiceCapture(
                     level = 0f
                     continue
                 }
+                if (echoing()) {
+                    // The agent's own voice from the speaker: not the person's turn, and not their level.
+                    if (!deaf) {
+                        deaf = true
+                        detector.reset()
+                        android.util.Log.i("enclos", "voice: closed to the reply on the speaker")
+                    }
+                    level = 0f
+                    continue
+                }
+                deaf = false
                 val loud = rms(frame)
                 // Speech near the phone is a few thousand; the square root keeps quiet speech visible.
                 level = kotlin.math.sqrt(loud / 4_000.0).coerceIn(0.0, 1.0).toFloat()

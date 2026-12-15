@@ -58,7 +58,7 @@ import kotlin.math.sin
 /** What the voice view says of each phase, and what its centre is called. */
 internal fun voicePhaseLabel(state: VoiceState, muted: Boolean = false): String = when {
     state.paused -> "Paused while another app uses the audio"
-    state.phase == VoicePhase.Speaking -> "Speaking · tap or speak to interrupt"
+    state.phase == VoicePhase.Speaking -> "Speaking · tap to interrupt"
     state.phase == VoicePhase.Working -> "Thinking"
     muted -> "Microphone off"
     state.phase == VoicePhase.Hearing -> "Hearing you"

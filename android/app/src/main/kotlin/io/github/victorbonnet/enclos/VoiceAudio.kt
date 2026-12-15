@@ -35,8 +35,13 @@ internal class VoiceAudio(context: Context) {
     @Volatile private var cueUntil = 0L
     private val tones = mutableMapOf<VoiceCue, ShortArray>()
 
+    @Volatile private var replyUntil = 0L
+
     /** Whether a reply or a cue sounds now: the microphone may hear it. Read from the capture's thread. */
-    val loud: Boolean get() = speaking || SystemClock.elapsedRealtime() < cueUntil
+    val loud: Boolean get() = replying || SystemClock.elapsedRealtime() < cueUntil
+
+    /** Whether a reply sounds now, or stopped a moment ago and still rings in the room. Read from the capture's thread. */
+    val replying: Boolean get() = speaking || SystemClock.elapsedRealtime() < replyUntil
 
     private fun attributes(content: Int) = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANT).setContentType(content).build()
 
@@ -90,6 +95,7 @@ internal class VoiceAudio(context: Context) {
     /** Stops the reply being played, if any, without calling its `done`. */
     fun stop() {
         current = null
+        if (speaking) replyUntil = SystemClock.elapsedRealtime() + REPLY_TAIL_MS
         speaking = false
         player?.let { runCatching { it.release() } }
         player = null
@@ -121,5 +127,7 @@ internal class VoiceAudio(context: Context) {
 
     private companion object {
         const val CUE_RATE = 44_100
+        /** How long after a reply stops the microphone still hears it in the room. */
+        const val REPLY_TAIL_MS = 400L
     }
 }

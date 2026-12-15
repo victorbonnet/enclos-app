@@ -53,10 +53,32 @@ internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
     @Suppress("MissingPermission") // [VoiceSession.start] opens it only once [microphoneGranted].
     override fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit) {
         capture?.stop()
-        capture = VoiceCapture(app, playing = { audio.loud }, onEvent = onEvent, onPaused = onPaused, onFailed = onFailed).also { it.start() }
+        capture = VoiceCapture(app, playing = { audio.loud }, echoing = { audio.replying && !private() }, onEvent = onEvent, onPaused = onPaused, onFailed = onFailed).also { it.start() }
     }
 
     override val level: Float get() = capture?.level ?: 0f
+
+    @Volatile private var privateAt = 0L
+    @Volatile private var privateNow = false
+
+    /** Whether sound goes to the person's ears alone (headphones, a headset, a hearing aid), so that the microphone hears none of it. Looked up at most twice a second. */
+    private fun private(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - privateAt < 500) return privateNow
+        privateAt = now
+        val outputs = app.getSystemService(android.media.AudioManager::class.java)?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+        privateNow = outputs.any { it.type in PRIVATE_OUTPUTS }
+        return privateNow
+    }
+
+    private companion object {
+        val PRIVATE_OUTPUTS = setOf(
+            android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+            android.media.AudioDeviceInfo.TYPE_HEARING_AID,
+        )
+    }
 
     override fun stopListening() {
         capture?.stop()
