@@ -36,6 +36,10 @@ internal class VoiceCapture(
     private val audio = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var running = false
+
+    /** How loud the microphone's last frame was, from 0 (silence) to 1 (loud speech): what the voice view moves with. Never its sound. */
+    @Volatile var level = 0f
+        private set
     private var thread: Thread? = null
 
     /** Opens the microphone. The person granted it before ([Manifest.permission.RECORD_AUDIO]). */
@@ -49,6 +53,7 @@ internal class VoiceCapture(
     /** Closes the microphone; what was being said is dropped. */
     fun stop() {
         running = false
+        level = 0f
         thread?.interrupt()
         thread = null
     }
@@ -81,6 +86,7 @@ internal class VoiceCapture(
             val detector = TurnDetector(settings)
             var paused = false
             var frames = 0
+            var peak = 0.0
             while (running) {
                 val frame = ShortArray(samples)
                 var got = 0
@@ -99,8 +105,27 @@ internal class VoiceCapture(
                         tell { onPaused(now) }
                     }
                 }
-                if (paused) continue
-                detector.feed(frame, playing())?.let { event -> tell { onEvent(event) } }
+                if (paused) {
+                    level = 0f
+                    continue
+                }
+                val loud = rms(frame)
+                // Speech near the phone is a few thousand; the square root keeps quiet speech visible.
+                level = kotlin.math.sqrt(loud / 4_000.0).coerceIn(0.0, 1.0).toFloat()
+                peak = maxOf(peak, loud)
+                // Every five seconds, levels only: whether the microphone gives sound, and the room it is compared with.
+                if (frames % 250 == 0) {
+                    android.util.Log.i("enclos", "voice: microphone peak ${peak.toInt()} over 5 s, room ${detector.noise.toInt()}")
+                    peak = 0.0
+                }
+                detector.feed(frame, playing())?.let { event ->
+                    android.util.Log.i("enclos", "voice: " + when (event) {
+                        TurnEvent.Started -> "speech started"
+                        TurnEvent.Dropped -> "speech dropped, too short"
+                        is TurnEvent.Turn -> "turn recorded, ${event.pcm.size / settings.sampleRate} s"
+                    })
+                    tell { onEvent(event) }
+                }
             }
         } catch (e: IllegalStateException) {
             tell(onFailed)

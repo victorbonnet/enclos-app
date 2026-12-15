@@ -27,6 +27,8 @@ internal interface VoicePhone {
     fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit)
     /** Closes the microphone; what was being said is dropped. */
     fun stopListening()
+    /** How loud the microphone hears now, from 0 to 1; 0 while it is closed. */
+    val level: Float get() = 0f
 
     /** Plays [file], then calls [done] once: whether it played, or could not be. */
     fun play(file: File, done: (played: Boolean) -> Unit)
@@ -53,6 +55,8 @@ internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
         capture?.stop()
         capture = VoiceCapture(app, playing = { audio.loud }, onEvent = onEvent, onPaused = onPaused, onFailed = onFailed).also { it.start() }
     }
+
+    override val level: Float get() = capture?.level ?: 0f
 
     override fun stopListening() {
         capture?.stop()

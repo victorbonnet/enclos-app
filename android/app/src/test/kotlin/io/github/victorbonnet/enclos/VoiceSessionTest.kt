@@ -189,6 +189,25 @@ class VoiceSessionTest {
         assertEquals(key, session.active)
     }
 
+    @Test fun the_microphone_turned_off_hears_nothing_until_it_is_turned_on_and_voice_mode_opens_with_it_on() {
+        open()
+        session.mute(true)
+        assertTrue(session.muted)
+        assertFalse("the microphone is closed, not only ignored", phone.listening)
+        assertEquals(key, session.active)
+        assertEquals(VoicePhase.Listening, session.state.phase)
+        session.mute(false)
+        assertFalse(session.muted)
+        assertTrue(phone.listening)
+        phone.say(1_600)
+        assertEquals("a turn said once it is on again goes", 1, host.clips.size)
+        session.mute(true)
+        session.stop()
+        assertNull(session.start(c))
+        assertFalse("a new voice conversation starts with the microphone on", session.muted)
+        assertTrue(phone.listening)
+    }
+
     @Test fun a_second_tap_on_the_voice_button_leaves_voice_mode_as_it_is() {
         assertNull(session.start(c))
         phone.say(1_600)

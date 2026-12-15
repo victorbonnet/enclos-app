@@ -107,6 +107,40 @@ internal class VoiceSession(
     /** Turns recorded while a message with files was going to the bridge, oldest first: each goes in its turn. */
     private val turns = ArrayDeque<ByteArray>()
 
+    /** The person closed the microphone for a while: nothing is heard until they open it again. Replies still play. */
+    var muted by mutableStateOf(false)
+        private set
+
+    /** How loud the microphone hears now, from 0 to 1: what the voice view moves with. */
+    val level: Float get() = if (muted) 0f else phone.level
+
+    /** Closes the microphone ([on]) or opens it again; what was being said when it closes is dropped. */
+    fun mute(on: Boolean) {
+        if (mode == null || on == muted) return
+        muted = on
+        if (on) {
+            phone.stopListening()
+            step { speechDropped() }
+        } else listen()
+    }
+
+    private fun listen() {
+        phone.listen(
+            onEvent = { event ->
+                when (event) {
+                    TurnEvent.Started -> step { speechStarted() }
+                    TurnEvent.Dropped -> step { speechDropped() }
+                    is TurnEvent.Turn -> {
+                        val room = turns.size < MOST_WAITING
+                        step { turnRecorded(wav(event.pcm), room) }
+                    }
+                }
+            },
+            onPaused = ::paused,
+            onFailed = { step { failed(MICROPHONE_FAILED) } },
+        )
+    }
+
     private fun conversation(): Conversation? = active?.let(host::conversation)
 
     /**
@@ -134,20 +168,7 @@ internal class VoiceSession(
         val machine = VoiceMode(phone.catchUp, phone.stopWords)
         mode = machine
         active = key
-        phone.listen(
-            onEvent = { event ->
-                when (event) {
-                    TurnEvent.Started -> step { speechStarted() }
-                    TurnEvent.Dropped -> step { speechDropped() }
-                    is TurnEvent.Turn -> {
-                        val room = turns.size < MOST_WAITING
-                        step { turnRecorded(wav(event.pcm), room) }
-                    }
-                }
-            },
-            onPaused = ::paused,
-            onFailed = { step { failed(MICROPHONE_FAILED) } },
-        )
+        listen()
         step { opened() }
         if (mode !== machine) return null
         // Started once it is held: on the main thread its first lines run at once, and may end voice mode.
@@ -198,6 +219,7 @@ internal class VoiceSession(
         own.clear()
         unclaimed.clear()
         missed = null
+        muted = false
         state = VoiceState()
         if (!closing && was != null) host.closed(was.host)
     }
