@@ -54,8 +54,9 @@ class PolicyRequestLayoutDeviceTest {
                     val page = nodes.single { it.config.getOrNull(SemanticsProperties.TestTag) == PolicyRequestTags.PAGE }
                     val back = nodes.single { it.config.getOrNull(SemanticsProperties.ContentDescription) == listOf("Back") }
                     assertTrue(back.boundsInRoot.height > 0)
-                    assertTrue(nodes.any { it.hasText(POLICY_TALLER_NOTICE) })
-                    // Approve and Deny are not composed while the consent and decisions cannot fit whole.
+                    // The earlier page keeps its look (no notice); at no scroll offset are Approve or Deny composed while
+                    // the consent and the decisions cannot fit the viewport at once, unscrolled.
+                    assertFalse(nodes.any { it.hasText(POLICY_TALLER_NOTICE) })
                     listOf("Approve", "Approve & restart", "Deny").forEach { label -> assertFalse(nodes.any { it.hasText(label) }) }
                     val close = root.control("Close request")
                     assertFalse(close.config.contains(SemanticsProperties.Disabled))

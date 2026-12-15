@@ -55,7 +55,6 @@ class PolicyRequestProbeActivity : ComponentActivity() {
                         .then(if (height > 0) Modifier.wrapContentHeight(Alignment.Bottom).height(height.dp) else Modifier)) {
                         PolicyRequestLayout(back = { tapped += "Back" },
                             consentKey = policyConsentKey(request, "Worker"),
-                            decidable = policyDecisionEnabled(request, operation = null, live = state != "offline"),
                             decisions = { reviewed, answerable ->
                                 PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
                                     consentReviewed = reviewed, answerable = answerable,

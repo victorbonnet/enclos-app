@@ -67,9 +67,10 @@ class PolicyRequestDetailsTest {
         val asked = mutableListOf<String>()
         val opened = mutableListOf<String>()
         screen(request, asked = asked, opened = opened) {
-            compose.onNodeWithText("Requested by Worker").assertExists()
-            compose.onNode(hasText("Ask Worker why →") and hasClickAction()).performScrollTo().performClick()
-            compose.onNode(hasText("Open conversation →") and hasClickAction()).performScrollTo().performClick()
+            compose.onNodeWithText("Worker · lab sandbox · test-host").assertExists()
+            compose.onNodeWithText(POLICY_ASK_NOTE).assertExists()
+            compose.onNode(hasText("Ask Worker why") and hasClickAction()).performScrollTo().performClick()
+            compose.onNode(hasText("Open conversation") and hasClickAction()).performScrollTo().performClick()
             compose.waitForIdle()
             assertEquals(listOf("test-host/lab/worker"), asked)
             assertEquals(listOf("c1"), opened)
@@ -78,15 +79,15 @@ class PolicyRequestDetailsTest {
 
     @Test fun no_conversation_link_when_the_phone_does_not_hold_it() {
         screen(request, holds = false, asked = mutableListOf(), opened = mutableListOf()) {
-            compose.onNodeWithText("Ask Worker why →").assertExists()
-            compose.onNodeWithText("Open conversation →").assertDoesNotExist()
+            compose.onNodeWithText("Ask Worker why").assertExists()
+            compose.onNodeWithText("Open conversation").assertDoesNotExist()
         }
     }
 
     @Test fun an_agent_the_phone_does_not_list_is_named_and_not_asked() {
         screen(request, listed = false, holds = false, asked = mutableListOf(), opened = mutableListOf()) {
             compose.onNodeWithText("why, this phone needs to list it: it was removed, or its host has not listed it yet.", substring = true).assertExists()
-            compose.onNode(hasText("why →", substring = true) and hasClickAction()).assertDoesNotExist()
+            compose.onNode(hasText("why", substring = true) and hasClickAction()).assertDoesNotExist()
         }
     }
 
@@ -95,7 +96,7 @@ class PolicyRequestDetailsTest {
         screen(request.copy(agent = "", conversation = null), holds = false, asked = asked, opened = mutableListOf()) {
             compose.onNodeWithText("The proxy records this for the sandbox; it cannot identify which agent tried it.").assertExists()
             compose.onNodeWithText("No agent of lab has a message here yet: this asks the first listed; you can pick another before sending.").assertExists()
-            compose.onNode(hasText("Ask Worker why →") and hasClickAction()).performScrollTo().performClick()
+            compose.onNode(hasText("Ask Worker why") and hasClickAction()).performScrollTo().performClick()
             compose.waitForIdle()
             assertEquals(listOf("test-host/lab/worker"), asked)
         }
@@ -106,7 +107,7 @@ class PolicyRequestDetailsTest {
             compose.onNode(hasText("why", substring = true) and hasClickAction()).assertDoesNotExist()
             compose.onNodeWithText("To ask", substring = true).assertDoesNotExist()
             compose.onNodeWithText("Decision needs review on the host").assertExists()
-            compose.onNodeWithText("Open conversation →").assertExists()
+            compose.onNodeWithText("Open conversation").assertExists()
         }
     }
 
