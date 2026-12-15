@@ -73,10 +73,65 @@ class RuntimeUpdatesTest {
         f.told(operation, """"state":"finished"""", host = "pi")
         assertEquals(RuntimeUpdate.Running(operation), f.state)
         f.told(operation, """"state":"finished","version_after":"0.23.2","services":"running","audit_recorded":true""")
-        assertEquals(RuntimeUpdate.Finished("0.23.2", UpdatedServices.Running, true), f.state)
-        assertTrue(f.receipts.all().isEmpty())
+        val finished = RuntimeUpdate.Finished("0.23.2", UpdatedServices.Running, true)
+        assertEquals(finished, f.state)
+        // A late word of the same update, and a new connection, leave the result as it is.
+        f.told(operation, """"state":"running"""")
+        f.updates.ended("mac"); f.ready()
+        assertEquals(finished, f.state)
         assertEquals(listOf("runtime.update.preview", "runtime.update"), f.types())
         f.updates.dismiss("mac/home")
+        assertNull(f.state)
+        assertTrue(f.receipts.all().isEmpty())
+    }
+
+    @Test fun a_result_not_read_is_asked_for_again_by_a_restarted_app() {
+        val before = Fixture().ready()
+        val operation = before.confirmed()
+        before.told(operation, """"state":"cancelled","services":"none"""")
+        val after = Fixture(before.receipts).ready()
+        after.told(operation, """"state":"cancelled","services":"none"""", of = after.sent.last().getString("id"))
+        assertEquals(RuntimeUpdate.Cancelled(UpdatedServices.None), after.state)
+    }
+
+    @Test fun an_earlier_outcome_not_known_comes_back_after_a_review_that_came_to_nothing() {
+        val f = Fixture().ready()
+        val operation = f.confirmed()
+        f.told(operation, """"state":"unknown"""")
+        val unknown = RuntimeUpdate.Unknown(operation, asked = true)
+        f.updates.received("mac", f.previewed())
+        f.updates.dismiss("mac/home")
+        assertEquals("cancelled in the dialog", unknown, f.state)
+        f.previewed()
+        f.updates.received("mac", JSONObject("""{"type":"error","of":"${f.sent.last().getString("id")}","code":"operation_failed","message":"An update did not end."}"""))
+        f.updates.dismiss("mac/home")
+        assertEquals("refused by the host", unknown, f.state)
+        f.updates.received("mac", f.previewed()); f.updates.ended("mac")
+        assertEquals("the connection ended", unknown, f.state)
+        f.updates.dismiss("mac/home")
+        assertNull(f.state)
+        assertTrue(f.receipts.all().isEmpty())
+    }
+
+    @Test fun a_host_that_no_longer_updates_runtimes_leaves_a_way_on() {
+        val before = Fixture().ready()
+        val operation = before.confirmed()
+        val f = Fixture(before.receipts)
+        f.updates.authenticated("mac", setOf("sandboxes"))
+        assertTrue(f.sent.isEmpty())
+        assertEquals(RuntimeUpdate.Unknown(operation, asked = true), f.state)
+        f.updates.dismiss("mac/home")
+        assertNull(f.state)
+    }
+
+    @Test fun a_preview_not_waited_for_is_put_away_with_its_late_answer() {
+        val f = Fixture().ready()
+        val late = f.previewed()
+        f.updates.dismiss("mac/home")
+        assertNull(f.state)
+        f.updates.received("mac", late)
+        assertNull(f.state)
+        assertTrue(f.updates.received("mac", JSONObject("""{"type":"error","of":"${late.getString("of")}","code":"operation_failed","message":"x"}""")))
         assertNull(f.state)
     }
 
@@ -115,12 +170,18 @@ class RuntimeUpdatesTest {
         assertTrue(f.updates.preview("mac/home"))
     }
 
-    @Test fun a_status_not_answered_changes_nothing() {
+    @Test fun a_status_the_host_refuses_leaves_it_unknown_and_lets_the_person_move_on() {
         val f = Fixture().ready()
         val operation = f.confirmed()
         f.updates.ended("mac"); f.ready()
         assertTrue(f.updates.received("mac", JSONObject("""{"type":"error","of":"${f.sent.last().getString("id")}","code":"internal","message":"Try again later."}""")))
-        assertEquals(RuntimeUpdate.Unknown(operation, asked = false), f.state)
+        assertEquals(RuntimeUpdate.Unknown(operation, asked = true), f.state)
+    }
+
+    @Test fun the_host_command_offered_is_the_one_that_says_more() {
+        assertEquals("enclos app log", hostCommand(RuntimeUpdate.Failed(UpdateFailure.NotCompleted, UpdatedServices.Unknown), "home"))
+        assertEquals("enclos logs home", hostCommand(RuntimeUpdate.Failed(UpdateFailure.UpdaterFailed, UpdatedServices.Running), "home"))
+        assertNull(hostCommand(RuntimeUpdate.Finished("1", UpdatedServices.Running, true), "home"))
     }
 
     @Test fun each_refusal_says_that_nothing_started() {
@@ -128,11 +189,11 @@ class RuntimeUpdatesTest {
             "preview_changed" to RuntimeUpdate.PreviewChanged,
             "preview_expired" to RuntimeUpdate.PreviewChanged,
             "not_started" to RuntimeUpdate.NotStarted(null),
+            "new_reason" to RuntimeUpdate.NotStarted("The host gave a reason this app does not know."),
         )) {
             val f = Fixture().ready()
             f.told(f.confirmed(), """"state":"refused","reason":"$reason"""")
             assertEquals(state, f.state)
-            assertTrue(f.receipts.all().isEmpty())
         }
         val f = Fixture().ready()
         val operation = f.confirmed()

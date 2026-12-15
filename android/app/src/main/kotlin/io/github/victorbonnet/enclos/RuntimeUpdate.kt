@@ -59,7 +59,15 @@ sealed interface RuntimeUpdate {
     data class Unknown(val operation: String, val asked: Boolean) : RuntimeUpdate
 }
 
-/** Where the ids of the updates this phone confirmed are kept until their end is known, by `host/sandbox`. */
+/** Whether the host told how it ended: nothing it says later of the same update changes that. */
+internal val RuntimeUpdate.ended: Boolean
+    get() = this is RuntimeUpdate.Finished || this is RuntimeUpdate.Failed || this is RuntimeUpdate.Cancelled ||
+        this is RuntimeUpdate.PreviewChanged || this is RuntimeUpdate.NotStarted
+
+/**
+ * Where the id of the update last confirmed for each `host/sandbox` is kept, until the person
+ * puts its result away: an app that ends before they read it asks the host again.
+ */
 internal interface UpdateReceipts {
     fun all(): Map<String, String>
     fun keep(address: String, operation: String)
@@ -88,6 +96,8 @@ internal class RuntimeUpdates(
     private val hostCapabilities = mutableStateMapOf<String, Set<String>>()
     /** The status requests sent on the current connections, with the address each asks of. */
     private val asked = mutableMapOf<String, String>()
+    /** Previews the person did not wait for: their late answers are nobody else's. */
+    private val abandoned = mutableSetOf<String>()
 
     init {
         receipts.all().forEach { (address, operation) -> states[address] = RuntimeUpdate.Unknown(operation, asked = false) }
@@ -100,16 +110,21 @@ internal class RuntimeUpdates(
     fun authenticated(host: String, capabilities: Set<String>) {
         ended(host)
         hostCapabilities[host] = capabilities
-        receipts.all().keys.filter { hostOf(it) == host }.forEach(::check)
+        receipts.all().filterKeys { hostOf(it) == host }.forEach { (address, operation) ->
+            if (states[address]?.ended == true) return@forEach
+            // A host that no longer runs updates for this device cannot say how one ended.
+            if (!check(address) && supported(host) == false) states[address] = RuntimeUpdate.Unknown(operation, asked = true)
+        }
     }
 
     /** The connection to [host] ended: a preview goes with it, and an update on its way is not known to have ended. */
     fun ended(host: String) {
         hostCapabilities.remove(host)
+        abandoned.clear()
         asked.entries.removeAll { hostOf(it.value) == host }
         states.filterKeys { hostOf(it) == host }.forEach { (address, state) ->
             when (state) {
-                is RuntimeUpdate.Reading, is RuntimeUpdate.Confirm -> states.remove(address)
+                is RuntimeUpdate.Reading, is RuntimeUpdate.Confirm -> putAway(address)
                 is RuntimeUpdate.Submitting -> states[address] = RuntimeUpdate.Unknown(state.operation, asked = false)
                 is RuntimeUpdate.Running -> states[address] = RuntimeUpdate.Unknown(state.operation, asked = false)
                 else -> {}
@@ -130,6 +145,8 @@ internal class RuntimeUpdates(
         val busy = state is RuntimeUpdate.Reading || state is RuntimeUpdate.Submitting || state is RuntimeUpdate.Running ||
             (state is RuntimeUpdate.Unknown && !state.asked)
         if (busy || supported(hostOf(address)) != true) return false
+        // Moving on from a result puts it away; an outcome not known stays kept until another update is confirmed.
+        if (state?.ended == true) receipts.drop(address)
         val request = message("runtime.update.preview", "sandbox" to sandboxOf(address))
         states[address] = RuntimeUpdate.Reading(request.getString("id"))
         if (send(hostOf(address), request)) return true
@@ -155,10 +172,24 @@ internal class RuntimeUpdates(
         when (val state = states[address]) {
             is RuntimeUpdate.Submitting, is RuntimeUpdate.Running -> return
             is RuntimeUpdate.Unknown -> if (!state.asked) return
+            is RuntimeUpdate.Reading -> { abandoned += state.request; return putAway(address) }
+            is RuntimeUpdate.Confirm, is RuntimeUpdate.NoPreview -> return putAway(address)
             else -> {}
         }
         states.remove(address)
         receipts.drop(address)
+    }
+
+    /** Ends a preview that came to nothing: an earlier update whose outcome is not known shows again. */
+    private fun putAway(address: String) {
+        val earlier = receipts.all()[address]
+        if (earlier == null) {
+            states.remove(address)
+            return
+        }
+        states[address] = RuntimeUpdate.Unknown(earlier, asked = true)
+        // Its end may have been told while the preview was in front.
+        check(address)
     }
 
     /** Asks the host what became of the update kept for [address], starting nothing. */
@@ -209,7 +240,9 @@ internal class RuntimeUpdates(
     private fun state(address: String, m: JSONObject) {
         val operation = m.optString("operation")
         // Only of the update kept: an earlier one's says nothing of it.
-        if (receipts.all()[address] != operation) return
+        if (receipts.all()[address] != operation || states[address]?.ended == true) return
+        // Nor over a new preview the person is reading.
+        if (states[address] is RuntimeUpdate.Reading || states[address] is RuntimeUpdate.Confirm || states[address] is RuntimeUpdate.NoPreview) return
         val services = when (m.text("services")) {
             "running" -> UpdatedServices.Running
             "paused" -> UpdatedServices.Paused
@@ -231,20 +264,25 @@ internal class RuntimeUpdates(
             "cancelled" -> RuntimeUpdate.Cancelled(services)
             "refused" -> when (m.text("reason")) {
                 "preview_changed", "preview_expired" -> RuntimeUpdate.PreviewChanged
-                else -> RuntimeUpdate.NotStarted(null)
+                "not_started" -> RuntimeUpdate.NotStarted(null)
+                else -> RuntimeUpdate.NotStarted("The host gave a reason this app does not know.")
             }
             // A state this app does not know is no end it can tell.
             else -> RuntimeUpdate.Unknown(operation, asked = true)
         }
         states[address] = next
-        if (next !is RuntimeUpdate.Running && next !is RuntimeUpdate.Unknown) receipts.drop(address)
     }
 
     private fun refused(host: String, m: JSONObject): Boolean {
         val of = m.text("of") ?: return false
         val why = m.text("message")
-        // A status the host did not answer leaves the update as unknown as it was.
-        asked.remove(of)?.let { return true }
+        if (abandoned.remove(of)) return true
+        // A status the host refuses: it cannot say, and the person can move on.
+        asked.remove(of)?.let { address ->
+            val state = states[address]
+            if (state is RuntimeUpdate.Unknown) states[address] = state.copy(asked = true)
+            return true
+        }
         val (address, state) = states.entries.firstOrNull { (address, state) ->
             hostOf(address) == host && when (state) {
                 is RuntimeUpdate.Reading -> state.request == of
