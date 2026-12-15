@@ -481,7 +481,7 @@ internal class FakeBridge(
                 writeFrame(2, reply)
                 phase = "auth"
                 val auth = JSONObject(String(transport.decrypt(readBinary() ?: return), Charsets.UTF_8))
-                val rejection = authRejection(auth, deviceId) { signed(auth.getString("sig"), session.handshakeHash) }
+                val rejection = authRejection(auth, deviceId) { sig -> signed(sig, session.handshakeHash) }
                 if (rejection != null) {
                     problems += "$name: $rejection"
                     return
@@ -667,11 +667,15 @@ internal class FakeBridge(
     }
 }
 
-/** The checks run in protocol order. A null result for a stage means it was skipped. */
-internal fun authRejection(auth: JSONObject, deviceId: String, signed: () -> Boolean): String? {
+/**
+ * The checks run in protocol order. A null result for a stage means it was
+ * skipped. A `sig` that is missing or not a string fails the signature stage
+ * without calling [signed] (#201).
+ */
+internal fun authRejection(auth: JSONObject, deviceId: String, signed: (sig: String) -> Boolean): String? {
     val type = auth.optString("type") == "auth"
     val device = if (type) auth.optString("device") == deviceId else null
-    val signature = if (device == true) signed() else null
+    val signature = if (device == true) (auth.opt("sig") as? String)?.let(signed) ?: false else null
     if (signature == true) return null
     return "auth rejected: type=$type device=${device ?: "skipped"} signature=${signature ?: "skipped"}"
 }
