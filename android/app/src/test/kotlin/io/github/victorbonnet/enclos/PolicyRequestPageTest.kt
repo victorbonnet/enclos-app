@@ -494,6 +494,10 @@ class PolicyRequestPageTest {
         assertTrue(scrolled > 0f)
         compose.runOnIdle { request = request.copy(conversation = "another-conversation") }
         assertEquals(scrolled, scrollRange().value(), 0f)
+        compose.runOnIdle { request = request.copy(state = "applying") }
+        assertTrue(scrollRange().value() > 0f)
+        compose.runOnIdle { request = request.copy(state = "pending") }
+        assertTrue(scrollRange().value() > 0f)
         compose.runOnIdle { requester = "Writer" }
         assertEquals(0f, scrollRange().value(), 0f)
         action("Open conversation").performScrollTo()
@@ -725,6 +729,41 @@ class PolicyRequestPageTest {
                 assertTrue(model.outgoing.unsent.isEmpty())
                 assertTrue(calls.isEmpty())
             }
+        }
+    }
+
+    @Test fun state_update_keeps_long_request_position_and_shows_terminal_outcome() {
+        height = 460.dp
+        production(long) { model, _ ->
+            // Start at the end of the long request so a terminal result remains visible after the host update.
+            scroll(1_000_000f)
+            val before = scrollRange().value()
+            assertTrue(before > 0f)
+            compose.runOnIdle {
+                model.approvals[long.key] = long.copy(state = "applying")
+                request = long.copy(state = "applying")
+            }
+            compose.waitForIdle()
+            assertTrue(scrollRange().value() > 0f)
+            assertEquals("applying keeps the view at the end after controls leave", scrollRange().maxValue(), scrollRange().value(), 0f)
+            compose.onNodeWithText("Saving decision…").assertIsDisplayed()
+            compose.runOnIdle {
+                model.approvals[long.key] = long.copy(state = "approved")
+                request = long.copy(state = "approved")
+            }
+            compose.waitForIdle()
+            assertTrue(scrollRange().value() > 0f)
+            assertEquals("approved keeps the view at the end after controls leave", scrollRange().maxValue(), scrollRange().value(), 0f)
+            compose.onNodeWithText("Approved · policy updated").assertIsDisplayed()
+            // State updates preserve the viewport only; changed consent resets the scroll position and key.
+            assertEquals(policyConsentKey(long, requester), policyConsentKey(long.copy(state = "approved"), requester))
+            assertTrue(policyConsentKey(long, requester) != policyConsentKey(long.copy(reason = "Changed consent"), requester))
+            compose.runOnIdle {
+                model.approvals[long.key] = long.copy(reason = "Changed consent")
+                request = long.copy(reason = "Changed consent")
+            }
+            compose.waitForIdle()
+            assertEquals("consent content change resets to the top", 0f, scrollRange().value(), 0f)
         }
     }
 

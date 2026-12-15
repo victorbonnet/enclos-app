@@ -402,7 +402,9 @@ internal fun policyStatus(request: PolicyRequest, operation: PolicyRequestAction
 
 /** A conversation link is supplemental. The rendered requester label is part of consent. */
 internal fun policyConsentKey(request: PolicyRequest, requesterLabel: String?) =
-    request.copy(conversation = null) to requesterLabel
+    // Host status is not consent content. Keep the viewport's scroll position when it changes, while
+    // all fields that describe the decision still invalidate consent review and restart at the top.
+    request.copy(conversation = null, state = "pending") to requesterLabel
 
 @Composable
 fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat: (String) -> Unit, ask: (agent: String) -> Unit = {},
