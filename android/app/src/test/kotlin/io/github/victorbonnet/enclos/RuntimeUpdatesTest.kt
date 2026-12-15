@@ -11,6 +11,11 @@ class RuntimeUpdatesTest {
         val sent = mutableListOf<JSONObject>()
         val updates = RuntimeUpdates({ connected }, { _, request -> sent += request; sending }, receipts)
         val state get() = updates.states["mac/home"]
+        /** As the app reads a bridge's message: one of a type it does not know never reaches [updates]. */
+        fun received(host: String, m: JSONObject): Boolean {
+            val read = inbound(JSONObject(m.toString()).put("v", PROTOCOL_VERSION).toString())
+            return read is Inbound.Use && updates.received(host, read.message)
+        }
         fun ready() = apply { updates.authenticated("mac", setOf("sandboxes", "runtime.update")) }
         fun types() = sent.map { it.getString("type") }
         fun previewed(activity: String = "2"): JSONObject {
@@ -23,12 +28,12 @@ class RuntimeUpdatesTest {
             )
         }
         fun confirmed(): String {
-            assertTrue(updates.received("mac", previewed()))
+            assertTrue(received("mac", previewed()))
             assertTrue(updates.confirm("mac/home"))
             return sent.last().getString("id")
         }
         fun told(operation: String, rest: String, of: String = operation, host: String = "mac", sandbox: String = "home") =
-            updates.received(host, JSONObject("""{"type":"runtime.update.state","of":"$of","operation":"$operation","sandbox":"$sandbox",$rest}"""))
+            received(host, JSONObject("""{"type":"runtime.update.state","of":"$of","operation":"$operation","sandbox":"$sandbox",$rest}"""))
     }
 
     @Test fun nothing_starts_before_the_person_confirms_what_the_host_previewed() {
@@ -38,7 +43,7 @@ class RuntimeUpdatesTest {
         assertTrue(f.state is RuntimeUpdate.Reading)
         assertFalse("one at a time", f.updates.preview("mac/home"))
         assertFalse(f.updates.confirm("mac/home"))
-        f.updates.received("mac", answer)
+        f.received("mac", answer)
         val shown = (f.state as RuntimeUpdate.Confirm).preview
         assertEquals(UpdatePreview("p-1", "hermes", "0.23.1", "0.23.2", 2, listOf("github.com")), shown)
         assertEquals(listOf("runtime.update.preview"), f.types())
@@ -51,7 +56,7 @@ class RuntimeUpdatesTest {
     @Test fun activity_the_host_cannot_tell_is_unknown_and_never_zero() {
         for ((sent, shown) in listOf("null" to null, "\"2\"" to null, "-1" to null, "0" to 0)) {
             val f = Fixture().ready()
-            f.updates.received("mac", f.previewed(sent))
+            f.received("mac", f.previewed(sent))
             assertEquals(sent, shown, (f.state as RuntimeUpdate.Confirm).preview.activity)
         }
     }
@@ -99,14 +104,14 @@ class RuntimeUpdatesTest {
         val operation = f.confirmed()
         f.told(operation, """"state":"unknown"""")
         val unknown = RuntimeUpdate.Unknown(operation, asked = true)
-        f.updates.received("mac", f.previewed())
+        f.received("mac", f.previewed())
         f.updates.dismiss("mac/home")
         assertEquals("cancelled in the dialog", unknown, f.state)
         f.previewed()
-        f.updates.received("mac", JSONObject("""{"type":"error","of":"${f.sent.last().getString("id")}","code":"operation_failed","message":"An update did not end."}"""))
+        f.received("mac", JSONObject("""{"type":"error","of":"${f.sent.last().getString("id")}","code":"operation_failed","message":"An update did not end."}"""))
         f.updates.dismiss("mac/home")
         assertEquals("refused by the host", unknown, f.state)
-        f.updates.received("mac", f.previewed()); f.updates.ended("mac")
+        f.received("mac", f.previewed()); f.updates.ended("mac")
         assertEquals("the connection ended", unknown, f.state)
         f.updates.dismiss("mac/home")
         assertNull(f.state)
@@ -129,9 +134,9 @@ class RuntimeUpdatesTest {
         val late = f.previewed()
         f.updates.dismiss("mac/home")
         assertNull(f.state)
-        f.updates.received("mac", late)
+        f.received("mac", late)
         assertNull(f.state)
-        assertTrue(f.updates.received("mac", JSONObject("""{"type":"error","of":"${late.getString("of")}","code":"operation_failed","message":"x"}""")))
+        assertTrue(f.received("mac", JSONObject("""{"type":"error","of":"${late.getString("of")}","code":"operation_failed","message":"x"}""")))
         assertNull(f.state)
     }
 
@@ -174,7 +179,7 @@ class RuntimeUpdatesTest {
         val f = Fixture().ready()
         val operation = f.confirmed()
         f.updates.ended("mac"); f.ready()
-        assertTrue(f.updates.received("mac", JSONObject("""{"type":"error","of":"${f.sent.last().getString("id")}","code":"internal","message":"Try again later."}""")))
+        assertTrue(f.received("mac", JSONObject("""{"type":"error","of":"${f.sent.last().getString("id")}","code":"internal","message":"Try again later."}""")))
         assertEquals(RuntimeUpdate.Unknown(operation, asked = true), f.state)
     }
 
@@ -197,7 +202,7 @@ class RuntimeUpdatesTest {
         }
         val f = Fixture().ready()
         val operation = f.confirmed()
-        assertTrue(f.updates.received("mac", JSONObject("""{"type":"error","of":"$operation","code":"busy","message":"busy now"}""")))
+        assertTrue(f.received("mac", JSONObject("""{"type":"error","of":"$operation","code":"busy","message":"busy now"}""")))
         assertEquals(RuntimeUpdate.NotStarted("busy now"), f.state)
         assertTrue(f.receipts.all().isEmpty())
     }
@@ -216,9 +221,9 @@ class RuntimeUpdatesTest {
     @Test fun another_requests_error_is_left_to_its_handler() {
         val f = Fixture().ready()
         f.previewed()
-        assertFalse(f.updates.received("mac", JSONObject("""{"type":"error","of":"another","code":"internal","message":"x"}""")))
+        assertFalse(f.received("mac", JSONObject("""{"type":"error","of":"another","code":"internal","message":"x"}""")))
         val asked = f.sent.last().getString("id")
-        assertTrue(f.updates.received("mac", JSONObject("""{"type":"error","of":"$asked","code":"operation_failed","message":"A policy change waits."}""")))
+        assertTrue(f.received("mac", JSONObject("""{"type":"error","of":"$asked","code":"operation_failed","message":"A policy change waits."}""")))
         assertEquals(RuntimeUpdate.NoPreview("A policy change waits."), f.state)
     }
 
