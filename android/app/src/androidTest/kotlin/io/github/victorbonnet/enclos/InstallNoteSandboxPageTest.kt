@@ -52,12 +52,13 @@ import java.util.UUID
  * to the app's external files folder, so a run in each navigation mode keeps its own.
  *
  * Runs only on a disposable empty emulator (no preferences file left from a cut-short write,
- * no paired host, no device key, push off, no live model; the probe also refuses any
- * preference entry or database row); it removes what it seeded, finishes the Activity and
- * waits for its model to clear. `a0_refuses_cut_short_preferences`, `a_refuses_corrupt_database`,
- * `refuses_kept_preference` and `refuses_kept_database` seed data the former guards let through,
- * check that they refuse before loading it or making a model and leave the data in place, then
- * clean up.
+ * no paired host, no device key, no database file, push off, no live model; the probe also
+ * refuses any preference entry or database file); it removes what it seeded, finishes the
+ * Activity, waits for its model to clear, then deletes the database that model made, so each
+ * later test of the class (in name order) starts from a reset target. `a0_refuses_cut_short_preferences`,
+ * `a_refuses_corrupt_database`, `refuses_kept_preference` and `refuses_kept_database` seed data
+ * the former guards let through, check that they refuse before loading it or making a model
+ * and leave the data in place, then clean up.
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
@@ -73,6 +74,9 @@ class InstallNoteSandboxPageTest {
         val theme = InstrumentationRegistry.getArguments().getString("installNoteTheme")
         require(theme == null || theme == "light" || theme == "dark") { "installNoteTheme is light or dark, not $theme" }
         emptyTarget(context)
+        // The probe refuses a kept database too; checked here so the cleanup below only ever
+        // deletes the one this capture's model made.
+        absentDatabase(context)
 
         val intent = probeIntent(context)
         if (theme != null) intent.putExtra("dark", theme == "dark")
@@ -160,9 +164,29 @@ class InstallNoteSandboxPageTest {
                 until("the probe was not destroyed") { onMain { probe.isDestroyed } }
                 // Its model cleared (onCleared drops the push-token listener): none outlives the test.
                 until("the probe's model was not cleared") { onMain { PushTokens.changed == null } }
+                // The model's start made conversations.db (none was there before: checked above).
+                // Once its writers have stopped and its Store is closed, delete it, so the class's
+                // later tests start from a reset target again.
+                probe.model?.let(::release)
+                context.deleteDatabase(STORE)
+                absentDatabase(context)
             }
             runner.waitForIdleSync()
         }
+    }
+
+    /**
+     * Stops a cleared [model]'s use of its database: its executors (shut down by onCleared,
+     * which lets queued writes finish) have terminated, then its [Store] is closed. Reached as
+     * [sandboxes] reaches its fields.
+     */
+    private fun release(model: AppModel) {
+        fun field(name: String): Any = AppModel::class.java.getDeclaredField(name).apply { isAccessible = true }.get(model)!!
+        listOf("disk", "work", "saving").forEach { name ->
+            val executor = field(name) as java.util.concurrent.ExecutorService
+            assertTrue("the model's $name executor was still running", executor.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        (field("store") as Store).close()
     }
 
     /**
@@ -218,9 +242,10 @@ class InstallNoteSandboxPageTest {
     }
 
     /**
-     * A corrupt database the old guard did not inspect: Android's default corruption handler
-     * could delete it while the probe's read-only check ran. Run first on a reset disposable
-     * emulator, then leave no fixture behind for the later capture tests. The row fixture's
+     * A corrupt database: opening it, even read only, could hand it to Android's default
+     * corruption handler, which may delete it. The probe refuses on its file alone, opens
+     * nothing, and the bytes stay as seeded. Run first on a reset disposable emulator, then
+     * leave no fixture behind for the later tests. The capture's and the row fixture's
      * precondition ([absentDatabase]) refuses it too, so [Store] never opens it.
      */
     @Test fun a_refuses_corrupt_database() {
@@ -231,7 +256,7 @@ class InstallNoteSandboxPageTest {
         assertTrue(database.parentFile!!.mkdirs() || database.parentFile!!.isDirectory)
         database.writeBytes(bytes)
         try {
-            refusal(context, "the database conversations.db could not be read:")
+            refusal(context, "the database file conversations.db exists")
             val refused = runCatching { absentDatabase(context) }.exceptionOrNull()
             assertTrue("the row fixture's precondition let a kept database through: $refused", refused is IllegalStateException)
             assertTrue("the probe changed the corrupt database", database.exists())
@@ -242,10 +267,11 @@ class InstallNoteSandboxPageTest {
     }
 
     /**
-     * A database row the old guard let through: an unreadable open item that [Store.recent]
-     * deletes during model startup. The probe refuses before it makes a model, and the row stays.
-     * No database may be there before: [Store] makes this one (it never opens, so never upgrades,
-     * one it did not make), and the test deletes it after.
+     * A database with a row: an unreadable open item that [Store.recent] deletes during model
+     * startup. The probe refuses on the file alone (any kept database, rows or not), before it
+     * makes a model, and the row stays. No database may be there before: the capture tests,
+     * which run earlier by name, delete the one their model made. [Store] makes this one (it
+     * never opens, so never upgrades, one it did not make), and the test deletes it after.
      */
     @Test fun refuses_kept_database() {
         val context = runner.targetContext
@@ -258,7 +284,7 @@ class InstallNoteSandboxPageTest {
             store.writableDatabase.insertOrThrow("open_items", null, ContentValues().apply {
                 put("host", HOST); put("item_key", id); put("info", "not JSON")
             })
-            refusal(context, "the database conversations.db keeps rows in open_items")
+            refusal(context, "the database file conversations.db exists")
             assertEquals(1L, DatabaseUtils.queryNumEntries(store.readableDatabase, "open_items", "host = ? AND item_key = ?", where))
         } finally {
             try {
