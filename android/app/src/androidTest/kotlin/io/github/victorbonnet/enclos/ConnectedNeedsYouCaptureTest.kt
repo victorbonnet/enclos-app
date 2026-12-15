@@ -660,6 +660,34 @@ class ConnectedNeedsYouCaptureTest {
         assertGivenBack(owner, fixture, hooks, listOf(s.h1, s.h2), run, bridges = 1)
     }
 
+    @Test
+    fun a_listener_bind_failure_reaches_the_transcript() = assertStartupFailure("listener bind")
+
+    @Test
+    fun an_accept_thread_start_failure_reaches_the_transcript() = assertStartupFailure("accept thread start")
+
+    private fun assertStartupFailure(stage: String) {
+        val run = start("bridge-startup")
+        val hooks = Hooks.now()
+        refuseOccupied(AppStores(target), run)
+        val s = Synthetic(run.nonce)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = false)
+        val marker = "synthetic-startup-detail"
+        fixture.beforeStep = { if (it == "bridge ${s.h1} $stage") throw Injected(marker) }
+        val owner = ActivityOwner(fixture, run)
+        val thrown = runCatching {
+            owner.around {
+                fixture.acquire()
+                fixture.pair(s.h1, scripts(s).first)
+            }
+        }.exceptionOrNull()
+        assertTrue("construction should fail", thrown != null)
+        assertGivenBack(owner, fixture, hooks, listOf(s.h1), run, bridges = 0)
+        val transcript = File(run.dir, "transcript.txt").readText()
+        assertTrue("missing sanitized startup evidence for $stage", "bridge ${s.h1} $stage failed (Injected)" in transcript)
+        assertFalse("raw startup failure detail reached the transcript", marker in transcript)
+    }
+
     /**
      * The model's cleanup failing on every attempt of the owner (injected,
      * before the Activity is finished): the bridges are closed and the hook
