@@ -1,5 +1,7 @@
 package io.github.victorbonnet.enclos
 
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -23,6 +25,7 @@ import androidx.lifecycle.ViewModelProvider
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import io.github.victorbonnet.enclos.ui.LocalAgentPictures
 import io.github.victorbonnet.enclos.ui.palette
+import java.io.File
 
 /**
  * Debug-only instrumentation surface: the production [SandboxScreen] alone, with this
@@ -40,8 +43,11 @@ import io.github.victorbonnet.enclos.ui.palette
  * `GlassScaffold` takes the status-bar and navigation-bar insets itself.
  *
  * It refuses (renders nothing, makes no model) unless the app's data is a disposable empty
- * target: no paired host, no device signing key (the model's start deletes those no host
- * names), push not configured in this build and no other model live in the process.
+ * target: push not configured in this build, no other model live in the process, no device
+ * signing key (the model's start deletes those no host names), no preference entry in any
+ * preferences file (a paired host's included; the start removes obsolete ones), and no
+ * database but [Store]'s own, at its current version and with no row (the start would make,
+ * upgrade or prune it). It checks all of that read only, before it makes the model.
  */
 class SandboxPageProbeActivity : ComponentActivity() {
     /** Why it refused to make a model, or null once it made one. */
@@ -122,9 +128,50 @@ class SandboxPageProbeActivity : ComponentActivity() {
     private fun occupied(): String? {
         if (PushSetup.configured) return "push is configured in this build"
         if (PushTokens.changed != null) return "another AppModel is live in this process"
-        if (getSharedPreferences("hosts", MODE_PRIVATE).getString("hosts", "[]") != "[]") return "a host is paired"
         val keys = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (keys.aliases().toList().any { it.startsWith(DEVICE_KEY_PREFIX) }) return "a device signing key exists"
-        return null
+        // The folders are listed, not asked of the Context, which would make a missing one.
+        val data = File(applicationInfo.dataDir)
+        val preferences = File(data, "shared_prefs").listFiles().orEmpty().sortedBy { it.name }
+        // Listed before any is loaded: loading one whose write was cut short restores its backup, a write.
+        preferences.firstOrNull { !it.name.endsWith(".xml") }?.let { return "the preferences file ${it.name} is left from a cut-short write" }
+        // Any entry at all, a paired host's included: the model's start reads them and may change them.
+        preferences.map { it.name.removeSuffix(".xml") }.firstOrNull { getSharedPreferences(it, MODE_PRIVATE).all.isNotEmpty() }
+            ?.let { return "the preferences $it hold data" }
+        return keptDatabase(File(data, "databases"))
+    }
+
+    /**
+     * Why [folder] holds a database the model's start would make, upgrade or change, read only;
+     * null when it holds none, or only [Store]'s own at [STORE_VERSION] with no row. That one is
+     * opened read only, so SQLite neither creates, upgrades nor rolls it back, nor adds Android's
+     * locale table; its side files (the log and its index) stay as SQLite keeps them.
+     */
+    private fun keptDatabase(folder: File): String? {
+        val store = File(folder, STORE)
+        val own = setOf(STORE, "$STORE-journal", "$STORE-wal", "$STORE-shm")
+        folder.list().orEmpty().sorted().firstOrNull { it !in own }?.let { return "the database file $it exists" }
+        if (!store.exists()) return null
+        // A rollback journal left by a cut-short write would be played back on open, a write.
+        if (File(folder, "$STORE-journal").length() > 0) return "the database $STORE has a cut-short write"
+        return try {
+            SQLiteDatabase.openDatabase(store.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS).use { db ->
+                if (db.version != STORE_VERSION) return "the database $STORE is at version ${db.version}, not $STORE_VERSION"
+                val tables = db.rawQuery("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'", null)
+                    .use { c -> generateSequence { if (c.moveToNext()) c.getString(0) else null }.toList() }
+                tables.sorted().firstOrNull { table ->
+                    // android_metadata holds the locale Android's own open writes, not the app's data.
+                    table != "android_metadata" &&
+                        db.rawQuery("SELECT EXISTS (SELECT 1 FROM \"${table.replace("\"", "\"\"")}\")", null).use { c -> c.moveToFirst() && c.getInt(0) != 0 }
+                }?.let { "the database $STORE keeps rows in $it" }
+            }
+        } catch (e: SQLiteException) {
+            "the database $STORE could not be read: ${e.javaClass.simpleName}"
+        }
+    }
+
+    private companion object {
+        /** [Store]'s file, the app's only database. */
+        const val STORE = "conversations.db"
     }
 }

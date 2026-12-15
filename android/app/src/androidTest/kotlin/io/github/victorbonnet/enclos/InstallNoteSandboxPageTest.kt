@@ -1,7 +1,9 @@
 package io.github.victorbonnet.enclos
 
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.database.DatabaseUtils
 import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.View
@@ -10,6 +12,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -41,10 +44,14 @@ import java.util.UUID
  * Select a case with `-e class io.github.victorbonnet.enclos.InstallNoteSandboxPageTest#note_present`
  * (or `#note_absent`); `-e installNoteTheme light|dark` forces a theme, else the production
  * rule (the person's choice, or the system's) applies. Each run writes one screenshot,
- * `install-note-<present|absent>-<light|dark|system>.png`, to the app's external files folder.
+ * `install-note-<present|absent>-<light|dark|system>-<gesture|buttons|no-navigation-bar>.png`,
+ * to the app's external files folder, so a run in each navigation mode keeps its own.
  *
  * Runs only on a disposable empty emulator (no paired host, no device key, push off, no live
- * model); it removes what it seeded, finishes the Activity and waits for its model to clear.
+ * model; the probe also refuses any preference entry or database row); it removes what it
+ * seeded, finishes the Activity and waits for its model to clear. `#refuses_kept_preference`
+ * and `#refuses_kept_database` seed one entry or row the probe's former guard let through,
+ * check that it refuses before making a model and leaves it in place, then remove it.
  */
 @RunWith(AndroidJUnit4::class)
 class InstallNoteSandboxPageTest {
@@ -60,8 +67,7 @@ class InstallNoteSandboxPageTest {
         require(theme == null || theme == "light" || theme == "dark") { "installNoteTheme is light or dark, not $theme" }
         emptyTarget(context)
 
-        val intent = Intent().setClassName(context, "io.github.victorbonnet.enclos.SandboxPageProbeActivity")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = probeIntent(context)
         if (theme != null) intent.putExtra("dark", theme == "dark")
         val address = "$HOST/$SANDBOX"
         val request = "fixture-install-${UUID.randomUUID()}"
@@ -121,10 +127,11 @@ class InstallNoteSandboxPageTest {
                 assertTrue("Back at ${back.boundsInWindow.top}, status bar to $statusTop", back.boundsInWindow.top >= statusTop)
             }
 
+            val navigation = onMain { navigation(probe) }
             val image = runner.uiAutomation.takeScreenshot()
             assertNotNull(image)
             try {
-                val file = File(context.getExternalFilesDir(null), "install-note-$case-${theme ?: "system"}.png")
+                val file = File(context.getExternalFilesDir(null), "install-note-$case-${theme ?: "system"}-$navigation.png")
                 file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
             } finally {
                 image.recycle()
@@ -148,6 +155,80 @@ class InstallNoteSandboxPageTest {
                 until("the probe's model was not cleared") { onMain { PushTokens.changed == null } }
             }
             runner.waitForIdleSync()
+        }
+    }
+
+    /**
+     * A preference entry the old guard (paired hosts only) let through: the obsolete
+     * `inbox.grouped` setting, which [AppModel]'s construction removes. The probe refuses
+     * before it makes a model, and the entry is still there.
+     */
+    @Test fun refuses_kept_preference() {
+        val context = runner.targetContext
+        emptyTarget(context)
+        val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        check(!settings.contains(OBSOLETE)) { "Use an empty disposable emulator: $OBSOLETE is set." }
+        assertTrue(settings.edit().putBoolean(OBSOLETE, true).commit())
+        try {
+            refusal(context, "the preferences settings hold data")
+            assertTrue("the probe's start removed $OBSOLETE", settings.getBoolean(OBSOLETE, false))
+        } finally {
+            assertTrue(settings.edit().remove(OBSOLETE).commit())
+        }
+    }
+
+    /**
+     * A database row the old guard let through: a conversation deletion record, kept by
+     * [Store]. The probe refuses before it makes a model, and the row is still there.
+     */
+    @Test fun refuses_kept_database() {
+        val context = runner.targetContext
+        emptyTarget(context)
+        val store = Store(context)
+        val id = "fixture-deleted-${UUID.randomUUID()}"
+        val where = arrayOf(HOST, id)
+        try {
+            store.writableDatabase.insertOrThrow("conversation_deletions", null, ContentValues().apply { put("host", HOST); put("id", id) })
+            refusal(context, "the database conversations.db keeps rows in conversation_deletions")
+            assertEquals(1L, DatabaseUtils.queryNumEntries(store.readableDatabase, "conversation_deletions", "host = ? AND id = ?", where))
+        } finally {
+            try {
+                store.writableDatabase.delete("conversation_deletions", "host = ? AND id = ?", where)
+            } finally {
+                store.close()
+            }
+        }
+    }
+
+    /** Starts the probe on what was seeded: it refuses for [why], having made no model. */
+    private fun refusal(context: Context, why: String) {
+        val probe = runner.startActivitySync(probeIntent(context)) as SandboxPageProbeActivity
+        try {
+            assertEquals(why, onMain { probe.refused })
+            assertNull("the probe made a model", onMain { probe.model })
+            assertNull("a model started in this process", onMain { PushTokens.changed })
+        } finally {
+            onMain { probe.finish() }
+            until("the probe was not destroyed") { onMain { probe.isDestroyed } }
+        }
+    }
+
+    private fun probeIntent(context: Context) =
+        Intent().setClassName(context, "io.github.victorbonnet.enclos.SandboxPageProbeActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /**
+     * The system navigation the capture shows, from the window's insets: `gesture` (a bar with
+     * nothing to tap), `buttons` (a bar of buttons, 2 or 3), or `no-navigation-bar`.
+     */
+    private fun navigation(activity: SandboxPageProbeActivity): String {
+        val insets = ViewCompat.getRootWindowInsets(activity.window.decorView)!!
+        val bar = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+        // The status bar is tappable too: only the navigation bar's sides count.
+        val tappable = insets.getInsets(WindowInsetsCompat.Type.tappableElement())
+        return when {
+            bar == Insets.NONE -> "no-navigation-bar"
+            tappable.bottom == 0 && tappable.left == 0 && tappable.right == 0 -> "gesture"
+            else -> "buttons"
         }
     }
 
@@ -207,6 +288,8 @@ class InstallNoteSandboxPageTest {
         const val HOST = "fixture-host"
         const val SANDBOX = "fixture-sandbox"
         const val SUCCESS = "OpenClaw installed."
+        /** A setting [AppModel]'s construction removes (the inbox's former grouping choice). */
+        const val OBSOLETE = "inbox.grouped"
         /** Synthetic: shaped like the host's note (backticks included), not its wording. */
         const val NOTE = "Synthetic fixture note: a first-install setting no longer holds its default. See `enclos audit`."
     }
