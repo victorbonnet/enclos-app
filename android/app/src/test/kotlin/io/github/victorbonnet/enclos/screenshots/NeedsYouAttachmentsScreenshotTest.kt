@@ -16,8 +16,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.ActionButton
 import io.github.victorbonnet.enclos.ui.Gap
@@ -67,16 +73,21 @@ class NeedsYouAttachmentsScreenshotTest {
                     if (state == State.AskFailed) {
                         Text("The host did not take this answer, so nothing was sent.", style = Type.small, color = p.textMuted)
                         PrimaryButton("Ask the agent to look into this", onClick = {})
+                        Text("Sends a message and marks this task answered. It does not resume the task.", style = Type.small, color = p.textMuted)
                     } else {
                         Text("The host could not confirm the answer outcome. It may have reached the agent. Refresh before trying again.", style = Type.small, color = p.textMuted)
                         ActionButton("Refresh", Modifier.fillMaxWidth(), onClick = {})
                     }
                 }
                 State.ImageDecision, State.FileDecision, State.HistoricalEvidence -> {
-                    if (state == State.HistoricalEvidence) Notice("Past decision · read only", "This evidence belongs to an earlier decision. It cannot be used to answer the current task.")
-                    Text(if (state == State.ImageDecision) "Choose the review direction" else "Choose how to proceed", style = Type.heading, color = p.text)
-                    Text("The review is waiting on this decision.", style = Type.body, color = p.text)
-                    AttachmentPreview(state == State.ImageDecision)
+                    if (state == State.HistoricalEvidence) {
+                        Text("Earlier task · completed", style = Type.heading, color = p.text)
+                        Text("This task was decided previously. The evidence is kept for reference only.", style = Type.body, color = p.textMuted)
+                    } else {
+                        Text(if (state == State.ImageDecision) "Choose the review direction" else "Choose how to proceed", style = Type.heading, color = p.text)
+                        Text("The review is waiting on this decision.", style = Type.body, color = p.text)
+                    }
+                    AttachmentPreview(state != State.FileDecision)
                     if (state == State.FileDecision) {
                         FileRow("review-notes.pdf", "PDF · 248 KB")
                     }
@@ -126,8 +137,8 @@ class NeedsYouAttachmentsScreenshotTest {
             // Neutral fixture illustration; no real attachment bytes or producer/transport are implied.
             Text("Proposed · sample only · not a received file", style = Type.meta, color = p.textMuted)
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(p.bg).padding(24.dp)) {
-                Text(if (image) "REVIEW\nDIAGRAM" else "", style = Type.heading, color = p.text)
-            }
+            Text(if (image) "┌──────────────┐\n│  REVIEW FLOW │\n│  Start → End │\n└──────────────┘" else "", style = Type.heading, color = p.text)
+        }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ActionButton("Previous", Modifier.weight(1f), onClick = {})
                 Text("Image 1 of 2", style = Type.small, color = p.text, modifier = Modifier.weight(1f).semantics { contentDescription = "Image 1 of 2" })
@@ -165,9 +176,24 @@ class NeedsYouAttachmentsScreenshotTest {
     }
     @Composable private fun Choice(label: String, recommended: Boolean, enabled: Boolean = true) {
         val p = palette
-        Column(Modifier.fillMaxWidth().clip(Shapes.control).background(if (recommended && enabled) p.buttonBg else p.surface).border(1.dp, p.line, Shapes.control).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val background = if (recommended) p.buttonBg else p.surface
+        val foreground = if (recommended) p.buttonText else p.text
+        Column(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                .clip(Shapes.control)
+                .background(background)
+                .border(1.dp, p.line, Shapes.control)
+                .clickable(enabled = enabled, role = Role.Button, onClick = {})
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    if (!enabled) disabled()
+                    onClick(label = if (enabled) "Select $label" else "$label unavailable") { enabled }
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
             if (recommended) Text("Recommended", style = Type.small, color = p.buttonText)
-            Text(if (recommended && enabled) label else label, style = Type.label, color = if (enabled) p.buttonText else p.textFaint)
+            Text(label, style = Type.label, color = if (enabled) foreground else p.textFaint)
         }
     }
     private fun draw(state: State, look: Look) { compose.drawn("needs-you-${state.name.lowercase()}", look) { Screen(state) } }
