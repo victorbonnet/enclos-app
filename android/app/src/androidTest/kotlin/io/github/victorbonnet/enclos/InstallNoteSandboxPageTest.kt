@@ -192,19 +192,29 @@ class InstallNoteSandboxPageTest {
     /**
      * A preference entry the old guard (paired hosts only) let through: the obsolete
      * `inbox.grouped` setting, which [AppModel]'s construction removes. The probe refuses
-     * before it makes a model, and the entry is still there.
+     * before it makes a model, and the entry is still there. The test makes the `settings`
+     * preferences itself: it refuses, on the file system alone and before loading them, if
+     * their file is there already, so it never writes to or deletes preferences it did not make.
      */
     @Test fun refuses_kept_preference() {
         val context = runner.targetContext
         emptyTarget(context)
+        val folder = File(context.applicationInfo.dataDir, "shared_prefs")
+        listOf("settings.xml", "settings.xml.bak").firstOrNull { File(folder, it).exists() }?.let {
+            error("Run this class on a reset disposable emulator: the preferences file $it already exists.")
+        }
         val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        check(!settings.contains(OBSOLETE)) { "Use an empty disposable emulator: $OBSOLETE is set." }
-        assertTrue(settings.edit().putBoolean(OBSOLETE, true).commit())
         try {
+            assertTrue(settings.edit().putBoolean(OBSOLETE, true).commit())
             refusal(context, "the preferences settings hold data")
             assertTrue("the probe's start removed $OBSOLETE", settings.getBoolean(OBSOLETE, false))
         } finally {
-            assertTrue(settings.edit().remove(OBSOLETE).commit())
+            try {
+                assertTrue(settings.edit().remove(OBSOLETE).commit())
+            } finally {
+                // This test made them: none were there before, and none stay.
+                assertTrue(context.deleteSharedPreferences("settings"))
+            }
         }
     }
 
