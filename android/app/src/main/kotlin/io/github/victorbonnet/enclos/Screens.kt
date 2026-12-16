@@ -418,15 +418,12 @@ fun InboxScreen(
     // Groups have their own section; the agents' trees hold one-to-one conversations.
     val groupsFound = found.filter { it.conversation.group }
     val direct = sorted.filter { !it.group }
-    val raised = if (query.isNotBlank()) Raised.None else raisedBy(direct.map { "${it.host}/${it.agent}" }.distinct(), model::raisingTasks)
     val agents = byAgent(
         direct,
         found.filter { !it.conversation.group },
         model.unfolded.toSet(),
         model::unread,
         narrowed,
-        raised = raised,
-        lastAt = { model.lines[it.id]?.lastOrNull()?.time ?: 0L },
     )
     // A section folded away stays so, except under a search: that shows all it finds.
     val shown = { s: InboxSection -> query.isNotBlank() || s.name !in model.folded }
@@ -506,7 +503,6 @@ fun InboxScreen(
                         if (agentsShown) agents.forEach { entry ->
                             val expanded = entry.address in model.unfolded
                             val rows = entry.under
-                            val task = if (!narrowed) model.activeTask(entry.address) else null
                             // Searching shows everything found: no "more" then.
                             val hidden = entry.others - rows.size
                             val more = !narrowed && (hidden > 0 || (expanded && entry.others > RECENT))
@@ -520,8 +516,7 @@ fun InboxScreen(
                                         query,
                                         now,
                                         archivedOnly,
-                                        branches = task != null || rows.isNotEmpty() || more,
-                                        taskShown = task != null,
+                                        branches = rows.isNotEmpty() || more,
                                         menu = AgentMenu(
                                             start = agent?.let { { start(it) } },
                                             all = if (more) toggle else null,
@@ -532,13 +527,6 @@ fun InboxScreen(
                                         ),
                                         onOpen = entry.home?.let { home -> { open(home.id) } } ?: if (more) toggle else null,
                                     )
-                                }
-                            }
-                            if (task != null) {
-                                item(key = "active-task:${entry.address}") {
-                                    Arriving {
-                                        TaskBranch(task, now, last = rows.isEmpty() && !more) { model.taskDetails.show(task.key) }
-                                    }
                                 }
                             }
                             items(rows.size, key = { rows[it].conversation.id }) { i ->
@@ -630,12 +618,12 @@ private fun Modifier.branch(color: Color, last: Boolean) = drawBehind {
  * An agent in the inbox: its initial (pulsing while it works), its name,
  * then working (the wave) or how long ago it last said something, and a
  * chevron; under the name, its Home's last message on one line (or, while
- * it works, what it does unless its task has a branch), and Home's unread
+ * it works, what it does), and Home's unread
  * count. Tapping it opens its Home; a long press opens its [menu]. With
  * conversations under it, the tree's trunk starts below the initial.
  */
 @Composable
-private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, branches: Boolean, taskShown: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
+private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, branches: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
     val p = palette
     val name = model.agentLabel(entry.address)
     val haptics = LocalHapticFeedback.current
@@ -696,7 +684,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                 val shown = entry.homeMatch ?: last
                 val text = when {
                     at != null && entry.homeMatch == null -> model.doing(at.id) ?: "working"
-                    activity != null && entry.homeMatch == null && !taskShown -> activity.label ?: "working"
+                    activity != null && entry.homeMatch == null -> activity.label ?: "working"
                     shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
                     else -> "You: ${shown.text}"
@@ -921,13 +909,14 @@ private fun TreeRow(model: AppModel, c: Conversation, match: Line?, query: Strin
     }
 }
 
-/** The task the agent is working on, as a branch before its conversations; tapping opens its sheet. */
+/** A current task under an Agents row; tapping opens its sheet. */
 @Composable
-private fun TaskBranch(task: AgentTask, now: Long, last: Boolean, open: () -> Unit) {
+private fun TaskBranch(task: AgentTask, last: Boolean, open: () -> Unit) {
     val p = palette
     Row(
         Modifier.fillMaxWidth()
-            .clickable(onClickLabel = "Open task: ${task.title}", role = Role.Button, onClick = open)
+            .heightIn(min = 48.dp)
+            .clickable(onClickLabel = "Open task: ${task.title}, ${task.state.wire}", role = Role.Button, onClick = open)
             .branch(p.lineStrong, last)
             .padding(start = 60.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -937,11 +926,9 @@ private fun TaskBranch(task: AgentTask, now: Long, last: Boolean, open: () -> Un
             task.title,
             style = Type.name.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal),
             color = p.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Text("Task · ${taskStatus(task, now)}", style = Type.small, color = p.accent, maxLines = 1)
+        Text(task.state.wire, style = Type.small, color = p.accent, maxLines = 1)
         Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
     }
 }
@@ -1267,6 +1254,15 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
         canManage = model::canManageSandboxes,
         working = model::showsWorking,
     )
+    val expandedTasks = remember(model) { mutableStateMapOf<String, Unit>() }
+    val currentTasks = view.hosts.filter { it.open }.flatMap { host ->
+        host.sandboxes.flatMap { (_, agents) -> agents }
+    }.mapNotNull { agent ->
+        val tasks = model.currentTasks(agent)
+        if (tasks.isEmpty() || model.agentRowOverride(agent) != null) null else agent.address to tasks
+    }.toMap()
+    SideEffect { expandedTasks.keys.retainAll(currentTasks.keys) }
+
     // Show all agents goes with Working only: focus goes back to the switch, now off.
     val toggleFocus = remember { FocusRequester() }
     var refocus by remember { mutableStateOf(false) }
@@ -1323,7 +1319,22 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
                     }
                 }
                 items(agents, key = { "agent-${it.address}" }) { agent ->
-                    Arriving { AgentListRow(model, agent, now) { openAgent(agent.address) } }
+                    val tasks = currentTasks[agent.address].orEmpty()
+                    val expanded = tasks.isNotEmpty() && agent.address in expandedTasks
+                    val toggle: (() -> Unit)? = if (tasks.isEmpty()) null else {
+                        {
+                            if (expanded) expandedTasks.remove(agent.address)
+                            else expandedTasks[agent.address] = Unit
+                        }
+                    }
+                    Arriving {
+                        Column {
+                            AgentListRow(model, agent, now, expanded, toggle) { openAgent(agent.address) }
+                            if (expanded) tasks.forEachIndexed { index, task ->
+                                TaskBranch(task, last = index == tasks.lastIndex) { model.taskDetails.show(task.key) }
+                            }
+                        }
+                    }
                 }
             }
             item(key = "$key-gap") { Gap(8.dp) }
@@ -1533,11 +1544,22 @@ internal fun RecentUsageRefresh(model: AppModel, hosts: List<String>) {
     }
 }
 
+private fun AppModel.agentRowOverride(agent: Agent): String? {
+    val listedState = sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
+    return sandboxAgentRowStatus(pause.states[agent.host], listedState, agent.sandbox, connected(agent.host))
+}
+
 /** The Agents list and sandbox pages share current activity, attention and usage. */
 @Composable
-internal fun AgentListRow(model: AppModel, agent: Agent, now: Long, onClick: () -> Unit) {
-    val listedState = model.sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
-    val sandboxOverride = sandboxAgentRowStatus(model.pause.states[agent.host], listedState, agent.sandbox, model.connected(agent.host))
+internal fun AgentListRow(
+    model: AppModel,
+    agent: Agent,
+    now: Long,
+    tasksExpanded: Boolean = false,
+    toggleTasks: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val sandboxOverride = model.agentRowOverride(agent)
     if (sandboxOverride != null) {
         AgentListRow(
             agent = agent,
@@ -1556,10 +1578,13 @@ internal fun AgentListRow(model: AppModel, agent: Agent, now: Long, onClick: () 
     val last = model.lastActive(agent)
     AgentListRow(
         agent = agent, busy = busy,
-        status = if (busy) working.firstOrNull()?.let { model.doing(it.id) } ?: activity?.label ?: "working"
+        status = if (toggleTasks != null) "working on a task"
+            else if (busy) working.firstOrNull()?.let { model.doing(it.id) } ?: activity?.label ?: "working"
             else if (last != null) "active ${Times.ago(last, now)}" else "no message yet",
         usage = model.recentUsage[agent.host]?.of(agent.name)?.total?.let(::recentUsageText),
         needsYou = model.attentionCount(agent.address),
+        tasksExpanded = tasksExpanded,
+        toggleTasks = toggleTasks,
         onClick = onClick,
     )
 }
