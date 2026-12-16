@@ -23,24 +23,27 @@ import org.robolectric.annotation.Config
 class AgentSurfacesAfterGoalRemovalTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun ordinaryAgentTasksAttentionAndRoutinesRemainReachable() {
-        val application = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
-        val host = fixtureHost("mac")
-        // Recreate a valid, already-due phone goal from an earlier app version.
-        // On the base revision this makes the conditional goal review and
-        // routine-template affordances visible; the new startup cleanup must
-        // discard it before those screens are reached.
+    private fun seedLegacyGoal(application: Application, host: Host, address: String, complete: Boolean = false) {
         Hosts(application).add(host)
         application.getSharedPreferences("agent-goals", android.content.Context.MODE_PRIVATE).edit()
-            .putString("mac/lab/coder", JSONObject()
+            .putString(address, JSONObject()
                 .put("objective", "Legacy objective")
                 .put("done", "Legacy condition")
                 .put("hours", 1)
                 .put("checked", 1)
-                .put("progress", "")
-                .put("complete", false)
+                .put("progress", if (complete) "Finished" else "")
+                .put("complete", complete)
                 .toString())
             .commit()
+    }
+
+    @Test fun ordinaryAgentTasksAttentionAndRoutinesRemainReachable() {
+        val application = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val host = fixtureHost("mac")
+        // Recreate a valid, already-due phone goal from an earlier app version.
+        // On the base revision this makes the conditional goal review visible;
+        // the new startup cleanup must discard it before these screens appear.
+        seedLegacyGoal(application, host, "mac/lab/coder")
         val model = fixtureModel()
         val agent = Agent("mac", "lab/coder", "hermes", listOf("tasks", "routines"), canManageRoutines = true)
         val bridge = FakeBridge()
@@ -102,12 +105,68 @@ class AgentSurfacesAfterGoalRemovalTest {
             compose.onNodeWithText("Edit").assertIsEnabled()
             compose.onNodeWithContentDescription("New routine").performClick()
             compose.onNodeWithText("What should it do?").assertExists()
-            compose.onNodeWithText("Use goal review", substring = true).assertDoesNotExist()
             compose.runOnIdle {
                 val cached = model.routines.lists.getValue(agent.address).items.single()
                 assertEquals(RoutineSummary.from(existing), cached)
                 assertEquals(listOf("list"), bridge.ofType("routine.request").map { it.getString("action") })
             }
+        } finally {
+            model.endFixture()
+            Hosts(application).remove(host.name)
+            application.deleteSharedPreferences("agent-goals")
+        }
+    }
+
+    @Test fun activeLegacyGoalDoesNotOfferTheRemovedRoutineTemplate() {
+        val application = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val host = fixtureHost("mac")
+        seedLegacyGoal(application, host, "mac/lab/coder")
+        val model = fixtureModel()
+        val agent = Agent("mac", "lab/coder", "hermes", listOf("routines"), canManageRoutines = true)
+        try {
+            model.agents.add(agent)
+            model.conversations.add(Conversation(agent.host, agent.name, "home", home = true))
+            val bridge = FakeBridge()
+            bridge.attach(model, agent.host, files = false)
+            compose.setContent {
+                EnclosTheme(dark = false) { RoutinesScreen(model, agent.address, {}) }
+            }
+            compose.waitForIdle()
+            val request = bridge.ofType("routine.request").single()
+            compose.runOnIdle {
+                model.receive(agent.host, message(
+                    "routine.response", "of" to request.getString("id"), "agent" to agent.name, "result" to "list",
+                    "routines" to JSONArray(),
+                    "options" to JSONObject().put("timezone", "UTC"),
+                    "deliveries" to JSONArray(listOf(JSONObject().put("id", "home").put("label", "Home"))),
+                ))
+            }
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription("New routine").performClick()
+            compose.onNodeWithText("What should it do?").assertExists()
+            compose.onNodeWithText("Use goal review", substring = true).assertDoesNotExist()
+        } finally {
+            model.endFixture()
+            Hosts(application).remove(host.name)
+            application.deleteSharedPreferences("agent-goals")
+        }
+    }
+
+    @Test fun completedLegacyGoalDoesNotRestoreNameBasedRoutineHint() {
+        val application = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val host = fixtureHost("mac")
+        seedLegacyGoal(application, host, "mac/lab/coder", complete = true)
+        val model = fixtureModel()
+        val agent = Agent("mac", "lab/coder", "hermes", listOf("routines"), canManageRoutines = true)
+        try {
+            model.agents.add(agent)
+            model.routines.lists[agent.address] = RoutineList(items = listOf(
+                RoutineSummary("r-1", "1", "Goal review", RoutineSchedule.Interval(60), true, "Existing report", "Home", true, null, null, null),
+            ))
+            compose.setContent {
+                EnclosTheme(dark = false) { AgentScreen(model, agent.address, {}, {}, {}, {}, {}) }
+            }
+            compose.onNodeWithText("Goal review is still enabled", substring = true).assertDoesNotExist()
         } finally {
             model.endFixture()
             Hosts(application).remove(host.name)
