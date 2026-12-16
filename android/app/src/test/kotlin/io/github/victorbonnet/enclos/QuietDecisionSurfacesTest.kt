@@ -246,6 +246,26 @@ class QuietDecisionSurfacesTest {
         compose.onNodeWithText("Refresh").assertDoesNotExist()
     }
 
+    @Test fun a_hold_of_unknown_owner_keeps_view_task_and_dismiss_in_view() {
+        // Nothing to answer or resume: the person can still look at it or set it aside (enclos ADR 0095).
+        connect()
+        assertTrue(model.heldTasks.merge(card.copy(ask = null, revision = 4)))
+        row(1, "current", cardRevision = 4, owner = WaitsOn.Unknown)
+        showSheet()
+        compose.runOnIdle { status("current") }
+        compose.onNodeWithText("No answer or Resume is available.").assertExists()
+        compose.onNodeWithText("View task").assertExists()
+        compose.onNodeWithText("Dismiss reminder").assertExists()
+
+        // A person's hold keeps them under Details, below its answer.
+        compose.runOnIdle { row(2, "current", cardRevision = 4) }
+        compose.onNodeWithText("View task").assertDoesNotExist()
+        compose.onNodeWithText("Dismiss reminder").assertDoesNotExist()
+        compose.onNodeWithText("Details").performScrollTo().performClick()
+        compose.onNodeWithText("View task").assertExists()
+        compose.onNodeWithText("Dismiss reminder").assertExists()
+    }
+
     @Test fun unknown_availability_on_a_stale_index_offers_live_recovery_without_a_card() {
         connect()
         model.heldTasks.cards.remove(card.key)

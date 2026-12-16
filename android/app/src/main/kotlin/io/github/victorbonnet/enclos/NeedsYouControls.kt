@@ -136,12 +136,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                     if (card == null) {
                         if (!unknownOwner) Text(current.summary, style = Type.small, color = palette.text)
                     } else if (answerLayout) {
-                        HeldTaskAnswerPanel(
-                            model.heldTasks, card, lastChecked = current.observedAt, showQuietReason = false,
-                            showTaskTitle = !unknownOwner,
-                            lastKnownPerson = current.availability != null && current.waitsOn == WaitsOn.Person &&
-                                current.version == "held:${card.revision}",
-                        ) {
+                        val actions: @Composable ColumnScope.() -> Unit = {
                             RequestSecondaryButton("View task") {
                                 model.focusedRequest = null
                                 model.taskDetails.showHeld(card)
@@ -149,6 +144,16 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                             if (card.state == HeldTaskState.Held && !card.resumable) TaskBoardAction(model, card)
                             RequestFooter(model, current, openChat)
                         }
+                        // With no answer and no Resume, its actions stay in view rather than
+                        // under Details, so the person can always look or set it aside (enclos ADR 0095).
+                        HeldTaskAnswerPanel(
+                            model.heldTasks, card, lastChecked = current.observedAt, showQuietReason = false,
+                            showTaskTitle = !unknownOwner,
+                            lastKnownPerson = current.availability != null && current.waitsOn == WaitsOn.Person &&
+                                current.version == "held:${card.revision}",
+                            actions = actions.takeIf { unknownOwner },
+                            details = if (unknownOwner) ({}) else actions,
+                        )
                     } else {
                         if (!unknownOwner) Text(card.title, style = Type.name, color = palette.text)
                         if (model.heldTasks.showsNoQuestion(card)) {
@@ -186,7 +191,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                     }
                 }
             }
-            // The answer layout keeps these under its Details.
+            // The answer layout keeps these under its Details, or above it for an unknown owner.
             if (!(current.kind == "held_task" && answerLayout)) RequestFooter(model, current, openChat)
         }
     }
