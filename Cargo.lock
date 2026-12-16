@@ -426,7 +426,7 @@ dependencies = [
 [[package]]
 name = "enclos-protocol"
 version = "0.1.0"
-source = "git+https://github.com/victorbonnet/enclos?rev=04735f7ee9962eaf8fd91010faf098cb6224fcf7#04735f7ee9962eaf8fd91010faf098cb6224fcf7"
+source = "git+https://github.com/victorbonnet/enclos?rev=911e3fa7d0d44da3df75aa95d3405eae113d8f94#911e3fa7d0d44da3df75aa95d3405eae113d8f94"
 dependencies = [
  "base64",
  "chacha20poly1305",
