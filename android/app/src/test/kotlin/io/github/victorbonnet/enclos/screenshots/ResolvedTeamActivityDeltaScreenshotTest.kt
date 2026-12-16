@@ -1,6 +1,7 @@
 package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
@@ -22,6 +23,7 @@ import io.github.victorbonnet.enclos.endFixture
 import io.github.victorbonnet.enclos.fixtureHost
 import io.github.victorbonnet.enclos.fixtureModel
 import io.github.victorbonnet.enclos.ui.EnclosTheme
+import io.github.victorbonnet.enclos.ui.palette
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -64,11 +66,10 @@ class ResolvedTeamActivityDeltaScreenshotTest {
             Line(3, "agent", question, "reply", now - 3_900, question = "q_211"),
         )
         if (classification == Classification.VerifiedTeamEpisode) {
-            history[1] = intro.copy(
-                text = "",
-                taskEvent = event.copy(event = if (resolution == Resolution.Done) TaskEventKind.Done else TaskEventKind.Changed,
-                    state = if (resolution == Resolution.Done) TaskState.Done else TaskState.Queued),
-            )
+            history.add(2, Line(4, "agent", "", "task_event", now - 6_800, taskEvent = event.copy(
+                event = if (resolution == Resolution.Done) TaskEventKind.Done else TaskEventKind.Changed,
+                state = if (resolution == Resolution.Done) TaskState.Done else TaskState.Queued,
+            )))
             model.tasks.received(if (resolution == Resolution.Done) task.copy(state = TaskState.Done, summary = "Notes updated.") else task)
         }
         model.lines["home.lab.lead"] = history
@@ -78,7 +79,7 @@ class ResolvedTeamActivityDeltaScreenshotTest {
         val model = fixture(classification, resolution)
         try {
             compose.drawn("resolved-team-$name", look) {
-                Box(Modifier.fillMaxSize()) { ConversationScreen(model, "home.lab.lead") {} }
+                Box(Modifier.fillMaxSize().background(palette.bg)) { ConversationScreen(model, "home.lab.lead") {} }
             }
         } finally { model.endFixture() }
     }
@@ -111,6 +112,8 @@ class ResolvedTeamActivityDeltaScreenshotTest {
             compose.onNodeWithText("I also sent the release notes.", substring = true).assertExists()
             compose.onNodeWithText("release-notes.txt", substring = true).assertExists()
             compose.onNodeWithText(question).assertExists()
+            compose.onNodeWithText("changed → queued").assertDoesNotExist()
+            compose.onNodeWithText("Open task").assertDoesNotExist()
         } finally { model.endFixture() }
     }
 }
