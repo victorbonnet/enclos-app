@@ -28,13 +28,21 @@ internal const val MAX_HELD_CHOICE_CHARS = 80
 internal const val MAX_HELD_ANSWER_CHARS = 200
 internal const val MAX_HELD_ANSWER_TEXT_CHARS = 2_000
 
+/** Held file limits and stored metadata format at bridge intake (enclos ADR 0094). */
+private const val MAX_HELD_ATTACHMENTS = 4
+private const val MAX_HELD_ATTACHMENT_BYTES = 25L * 1024 * 1024
+private const val MAX_HELD_ATTACHMENT_NAME_CHARS = 120
+private const val MAX_HELD_ATTACHMENT_MIME_BYTES = 255
+private val heldAttachmentId = Regex("held-[A-Za-z0-9_-]+")
+private val heldAttachmentMime = Regex("[a-z0-9.+-]+/[a-z0-9/.+-]+")
+
 /** The bridge's capability for a person's answer to a held card (enclos ADR 0073). */
 internal const val HELD_TASK_ANSWER = "held_task.answer"
 
 /**
  * The bridge's complete held-card snapshot transaction (`held_tasks.sync.begin`, `.item`, `.end`)
  * for the authenticated host person, in `authenticated` only when this device named it in `auth`.
- * Not in [DEVICE_CAPABILITIES] yet: the enclos-protocol commit core-ffi pins does not know the name.
+ * The app does not advertise this in [DEVICE_CAPABILITIES].
  */
 internal const val HELD_TASKS_SYNC_V1 = "held_tasks.sync.v1"
 
@@ -76,17 +84,24 @@ enum class HeldTaskState(val wire: String) {
  * up to four answers, each saying what happens, or none for a free answer; [recommended], the
  * index of the choice the agent recommends. A choice is answered by its index, the bridge's,
  * so the app never drops or reorders one: it only changes the order they are shown in.
+ * [attachments] holds the bridge's file metadata in the order received.
  */
 data class HeldTaskAsk(
     val decision: String,
     val blocked: String,
     val choices: List<String> = emptyList(),
     val recommended: Int? = null,
+    val attachments: List<Attachment> = emptyList(),
 ) {
     /** The ask as the bridge writes it, for the cache. */
     fun json(): JSONObject = JSONObject().put("decision", decision).put("blocked", blocked)
         .apply { if (choices.isNotEmpty()) put("choices", JSONArray(choices)) }
         .apply { recommended?.let { put("recommended", it) } }
+        .apply {
+            if (attachments.isNotEmpty()) put("attachments", JSONArray(attachments.map {
+                JSONObject().put("id", it.id).put("mime", it.mime).put("name", it.name).put("size", it.size)
+            }))
+        }
 
     /** The choices in the order the card shows them, each with its index: the recommended one first. */
     fun shown(): List<Pair<Int, String>> {
@@ -117,6 +132,7 @@ data class HeldTaskAsk(
                     is Long -> -1
                     else -> throw IllegalArgumentException("Invalid ask recommended")
                 }
+            val attachments = readAttachments(json)
             val shownDecision = heldCut(heldOneLine(decision), MAX_HELD_DECISION_CHARS)
             val shownChoices = choices.map { heldCut(heldOneLine(it), MAX_HELD_CHOICE_CHARS) }
             if (shownDecision.isEmpty() || shownChoices.size > MAX_HELD_CHOICES || shownChoices.any { it.isEmpty() }) return null
@@ -125,7 +141,36 @@ data class HeldTaskAsk(
                 blocked = heldCut(Visible.stripped(blocked, lines = true), MAX_HELD_BLOCKED_CHARS),
                 choices = shownChoices,
                 recommended = recommended?.takeIf { it in shownChoices.indices },
+                attachments = attachments,
             )
+        }
+
+        private fun readAttachments(ask: JSONObject): List<Attachment> {
+            if (!ask.has("attachments")) return emptyList()
+            val array = ask.opt("attachments") as? JSONArray
+                ?: throw IllegalArgumentException("Invalid ask attachments")
+            require(array.length() <= MAX_HELD_ATTACHMENTS) { "Too many ask attachments" }
+            val ids = mutableSetOf<String>()
+            return List(array.length()) { index ->
+                val entry = array.optJSONObject(index) ?: throw IllegalArgumentException("Invalid ask attachment")
+                val id = entry.opt("id") as? String ?: throw IllegalArgumentException("Invalid ask attachment id")
+                val mime = entry.opt("mime") as? String ?: throw IllegalArgumentException("Invalid ask attachment MIME type")
+                val name = entry.opt("name") as? String ?: throw IllegalArgumentException("Invalid ask attachment name")
+                val size = when (val value = entry.opt("size")) {
+                    is Int -> value.toLong()
+                    is Long -> value
+                    else -> throw IllegalArgumentException("Invalid ask attachment size")
+                }
+                require(id.length <= 128 && heldAttachmentId.matches(id) && ids.add(id)) { "Invalid ask attachment id" }
+                require(mime.length <= MAX_HELD_ATTACHMENT_MIME_BYTES && heldAttachmentMime.matches(mime)) {
+                    "Invalid ask attachment MIME type"
+                }
+                require(name.isNotEmpty() && name.codePointCount(0, name.length) <= MAX_HELD_ATTACHMENT_NAME_CHARS &&
+                    '/' !in name && '\\' !in name && !Visible.hasHidden(name) &&
+                    name.codePoints().noneMatch { it in 0xD800..0xDFFF }) { "Invalid ask attachment name" }
+                require(size in 0L..MAX_HELD_ATTACHMENT_BYTES) { "Invalid ask attachment size" }
+                Attachment(id, mime, name, size)
+            }
         }
     }
 }
