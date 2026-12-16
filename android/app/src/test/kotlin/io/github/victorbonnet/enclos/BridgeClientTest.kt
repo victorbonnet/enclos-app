@@ -32,17 +32,19 @@ class BridgeClientTest {
     }
 
     @Test
-    fun a_persisted_ipv6_literal_url_is_refused_before_a_socket_is_opened() {
-        val stored = Host(
-            name = "old-host", url = "https://[::1]:8443", bridgeKey = ByteArray(32),
-            deviceId = "device", noiseKeyWrapped = byteArrayOf(1), keyAlias = "alias", pushKeyWrapped = byteArrayOf(2),
-        )
-        val (restored, migrated) = decodeHosts(encodeHosts(listOf(stored))) { error("not migrating") }
-        assertFalse(migrated)
-        assertEquals(stored.url, restored.single().url)
-        var reason: String? = null
-        BridgeConnection(restored.single().url, restored.single().bridgeKey, { error("no socket") }, { error("unused") }, {}, {}, { reason = it }).open()
-        assertEquals(OFF_TAILNET, reason)
+    fun persisted_off_tailnet_literals_are_refused_before_a_socket_is_opened() {
+        for (address in listOf("[::1]", "127.0.0.1", "192.168.1.10", "203.0.113.7")) {
+            val stored = Host(
+                name = "old-host", url = "https://$address:8443", bridgeKey = ByteArray(32),
+                deviceId = "device", noiseKeyWrapped = byteArrayOf(1), keyAlias = "alias", pushKeyWrapped = byteArrayOf(2),
+            )
+            val (restored, migrated) = decodeHosts(encodeHosts(listOf(stored))) { error("not migrating") }
+            assertFalse(migrated)
+            assertEquals(stored.url, restored.single().url)
+            var reason: String? = null
+            BridgeConnection(restored.single().url, restored.single().bridgeKey, { error("no socket") }, { error("unused") }, {}, {}, { reason = it }).open()
+            assertEquals(address, OFF_TAILNET, reason)
+        }
     }
 
     @Test

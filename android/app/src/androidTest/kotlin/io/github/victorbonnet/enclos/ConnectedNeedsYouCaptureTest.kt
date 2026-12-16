@@ -72,6 +72,11 @@ import java.util.concurrent.TimeUnit
  */
 @RunWith(AndroidJUnit4::class)
 class ConnectedNeedsYouCaptureTest {
+    private companion object {
+        // Provisioned on the disposable emulator's loopback interface. See androidTest/README.md.
+        const val FAKE_BRIDGE_ADDRESS = "100.127.255.254"
+    }
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val target: Context = instrumentation.targetContext
 
@@ -159,7 +164,7 @@ class ConnectedNeedsYouCaptureTest {
         // Refused before anything is taken: read only.
         refuseOccupied(AppStores(target), run)
         run.metadata(instrumentation, "held_task_sheet_exact_conversation_return", s.nonce, listOf(s.h1, s.h2))
-        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true, bridgeAddress = FAKE_BRIDGE_ADDRESS)
         val owner = ActivityOwner(fixture, run)
         val native = Native(instrumentation.uiAutomation, target.packageName, run)
         withNative(native, run) { owner.around { scenario(fixture, owner, native, run, s) } }
@@ -272,6 +277,11 @@ class ConnectedNeedsYouCaptureTest {
         val (script1, script2) = scripts(s)
         val b1 = fixture.pair(s.h1, script1)
         val b2 = fixture.pair(s.h2, script2)
+        assertTrue(literalOnTailnet(FAKE_BRIDGE_ADDRESS))
+        assertEquals(
+            listOf(FAKE_BRIDGE_ADDRESS),
+            BridgeConnection.client.dns.lookup(FAKE_BRIDGE_ADDRESS).map { it.hostAddress },
+        )
         fixture.beforeModel()
         // Registered before the Activity exists: whatever stops the launch, the owner finishes it.
         fixture.holdModel(owner::endActivity)
@@ -704,7 +714,7 @@ class ConnectedNeedsYouCaptureTest {
         val hooks = Hooks.now()
         refuseOccupied(AppStores(target), run)
         val s = Synthetic(run.nonce)
-        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true, bridgeAddress = FAKE_BRIDGE_ADDRESS)
         val owner = ActivityOwner(fixture, run)
         val attempts = mutableListOf<String>()
         var failing = true
@@ -833,7 +843,7 @@ class ConnectedNeedsYouCaptureTest {
         refuseOccupied(AppStores(target), run)
         val s = Synthetic(run.nonce)
         val blocked = blockedRun(run)
-        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true, bridgeAddress = FAKE_BRIDGE_ADDRESS)
         val owner = ActivityOwner(fixture, blocked)
         val attempts = mutableListOf<String>()
         val injected = mutableListOf<Throwable>()
