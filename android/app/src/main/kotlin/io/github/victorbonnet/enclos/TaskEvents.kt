@@ -99,15 +99,19 @@ val Line.taskLine: Boolean get() = taskEvent != null
 val Line.quiet: Boolean get() = status || taskLine
 
 /**
- * A task line's words, without its time: the task's id and title, its
- * assignee as the app names it ([assignee]; none when the event names none),
- * what happened, and where the task is now when that says more
- * (`t_a09759c7 S2a · Reviewer · sent to triage`, `… · Engineer · changed → running`).
+ * A task line's words, without its time: the task's name (its title, never
+ * its id), its assignee as the app names it ([assignee]; none when the event
+ * names none), what happened, and where the task is now when that says more
+ * (`Fix login · Reviewer · sent to triage`, `… · Engineer · changed → running`).
  */
 fun taskEventText(event: TaskEvent, assignee: String?): String = "${taskEventSubject(event)} · ${taskEventWhat(event, assignee)}"
 
-/** The task a task line is about: its id and title (`t_a09759c7 S2a`). */
-fun taskEventSubject(event: TaskEvent): String = "${event.task} ${event.title}"
+/**
+ * The task a task line is about, by its name: its cleaned title alone
+ * (`Fix login`), never the runtime's id, which a person does not read. A
+ * task event without a title the app can read is no task line ([TaskEvent.from]).
+ */
+fun taskEventSubject(event: TaskEvent): String = event.title
 
 /**
  * What a task line says happened: its assignee when it has one, the event,
