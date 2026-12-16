@@ -1,0 +1,1 @@
+{"v":1,"id":"m-9","type":"message","conversation":"home.enclos-org.runtimes","agent":"enclos-org/runtimes","from":"agent","text":"OpenClaw 2026.12.12 failed its runtime check because enclos still expects 2026.12.10.","kind":"notify","time":1765866791,"seq":51,"routine":{"id":"86bd7f8a34da","name":"runtime-daily-check"}}

@@ -54,7 +54,12 @@ class StoreTest {
 
     @Test
     fun version_11_gets_each_messages_task_event() {
-        assertEquals(listOf("ALTER TABLE messages ADD COLUMN task_event TEXT"), upgrades(11))
+        assertEquals("ALTER TABLE messages ADD COLUMN task_event TEXT", upgrades(11).first())
+    }
+
+    @Test
+    fun version_12_gets_each_messages_routine() {
+        assertEquals(listOf("ALTER TABLE messages ADD COLUMN routine TEXT"), upgrades(12))
     }
 
     @Test
