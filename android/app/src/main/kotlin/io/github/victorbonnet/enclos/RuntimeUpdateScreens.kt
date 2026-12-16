@@ -68,7 +68,7 @@ internal fun RuntimeUpdateSection(sandbox: Sandbox, supported: Boolean?, update:
             }
         }
     }
-    if (update is RuntimeUpdate.Confirm) ConfirmUpdate(update.preview, actions)
+    if (update is RuntimeUpdate.Confirm) ConfirmUpdate(update.preview, update.error, actions)
 }
 
 @Composable
@@ -103,7 +103,11 @@ internal fun updateCard(update: RuntimeUpdate): UpdateCard? = when (update) {
         listOfNotNull(
             "Installed version: ${update.version ?: "not known"}",
             servicesLine(update.services),
-            "The host could not record the update's end in its audit log.".takeIf { !update.recorded },
+            when (update.recorded) {
+                true -> null
+                false -> "The host could not record the update's end in its audit log."
+                null -> "The host did not confirm whether the update's end was recorded in its audit log."
+            },
         ).joinToString("\n"),
     )
     is RuntimeUpdate.Failed -> UpdateCard(
@@ -144,7 +148,7 @@ internal fun hostCommand(update: RuntimeUpdate, sandbox: String): String? = when
 
 /** What the update interrupts, and the person's yes: nothing is sent before it. */
 @Composable
-private fun ConfirmUpdate(preview: UpdatePreview, actions: UpdateActions) {
+private fun ConfirmUpdate(preview: UpdatePreview, error: String?, actions: UpdateActions) {
     val p = palette
     AlertDialog(
         onDismissRequest = actions.dismiss,
@@ -166,6 +170,9 @@ private fun ConfirmUpdate(preview: UpdatePreview, actions: UpdateActions) {
                     Text("This sandbox's policy does not allow ${preview.policyMissing.joinToString(", ")}, which the runtime uses. The update may fail.", style = Type.small)
                 }
                 Text("Installed: ${preview.installed ?: "unknown"} → Available: ${preview.available ?: "unknown"}", style = Type.code)
+                if (error != null) {
+                    Text(error, style = Type.small, color = p.text)
+                }
             }
         },
         confirmButton = { PrimaryButton("Update", onClick = actions.confirm) },

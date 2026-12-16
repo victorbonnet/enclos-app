@@ -234,4 +234,113 @@ class RuntimeUpdatesTest {
         assertNull(f.state)
         assertTrue(f.receipts.all().isEmpty())
     }
+
+    @Test fun finished_audit_recorded_distinguishes_true_false_and_unknown() {
+        val cases = listOf(
+            "missing" to ("" to null),
+            "null" to (""","audit_recorded":null""" to null),
+            "string true" to (""","audit_recorded":"true"""" to null),
+            "string false" to (""","audit_recorded":"false"""" to null),
+            "number 1" to (""","audit_recorded":1""" to null),
+            "number 0" to (""","audit_recorded":0""" to null),
+            "object" to (""","audit_recorded":{}""" to null),
+            "array" to (""","audit_recorded":[]""" to null),
+            "false" to (""","audit_recorded":false""" to false),
+            "true" to (""","audit_recorded":true""" to true),
+        )
+        for ((label, spec) in cases) {
+            val (extra, expected) = spec
+            val f = Fixture().ready()
+            val operation = f.confirmed()
+            f.told(operation, """"state":"finished","version_after":"0.23.2","services":"running"$extra""")
+            val finished = f.state as RuntimeUpdate.Finished
+            assertEquals(label, expected, finished.recorded)
+            val body = updateCard(finished)!!.body
+            when (expected) {
+                true -> assertFalse(label, body.contains("audit log"))
+                false -> assertTrue(label, body.contains("The host could not record the update's end in its audit log."))
+                null -> assertTrue(label, body.contains("The host did not confirm whether the update's end was recorded in its audit log."))
+            }
+        }
+    }
+
+    private class ControlledReceipts(var allowKeep: Boolean = true) : UpdateReceipts {
+        private val kept = mutableMapOf<String, String>()
+        override fun all() = kept.toMap()
+        override fun keep(address: String, operation: String): Boolean {
+            return saveUpdateReceipt(operation, kept[address]) { value ->
+                // SharedPreferences mutates its in-memory map before commit() reports disk failure.
+                if (value == null) kept.remove(address) else kept[address] = value
+                allowKeep
+            }
+        }
+        override fun drop(address: String) { kept.remove(address) }
+    }
+
+    @Test fun failed_receipt_commit_restores_the_prior_in_memory_value() {
+        val memory = mutableMapOf("mac/home" to "earlier-operation")
+        val saved = saveUpdateReceipt("unsent-operation", memory["mac/home"]) { value ->
+            if (value == null) memory.remove("mac/home") else memory["mac/home"] = value
+            value == "earlier-operation"
+        }
+
+        assertFalse(saved)
+        assertEquals(mapOf("mac/home" to "earlier-operation"), memory)
+    }
+
+    @Test fun receipt_save_failure_blocks_send_retains_confirm_and_allows_retry() {
+        val receipts = ControlledReceipts(allowKeep = false)
+        val f = Fixture(receipts).ready()
+        assertTrue(f.received("mac", f.previewed()))
+        val preview = (f.state as RuntimeUpdate.Confirm).preview
+
+        assertFalse(f.updates.confirm("mac/home"))
+        assertEquals(listOf("runtime.update.preview"), f.types())
+        assertTrue(receipts.all().isEmpty())
+        val retained = f.state as RuntimeUpdate.Confirm
+        assertEquals(preview, retained.preview)
+        assertNotNull(retained.error)
+        assertTrue(retained.error!!.isNotBlank())
+
+        // A restarted app sees no unsent receipt and asks nothing.
+        val restartedAfterFail = Fixture(receipts).ready()
+        assertNull(restartedAfterFail.state)
+        assertTrue(restartedAfterFail.sent.isEmpty())
+
+        // Once durable persistence succeeds, retrying from the retained confirmation sends once.
+        receipts.allowKeep = true
+        assertTrue(f.updates.confirm("mac/home"))
+        val operation = f.sent.last().getString("id")
+        assertEquals(listOf("runtime.update.preview", "runtime.update"), f.types())
+        assertEquals("p-1", f.sent.last().getString("preview"))
+        assertEquals(mapOf("mac/home" to operation), receipts.all())
+        assertEquals(RuntimeUpdate.Submitting(operation), f.state)
+
+        // A restarted app after durable save checks status and never resends runtime.update.
+        val restartedAfterSave = Fixture(receipts)
+        assertEquals(RuntimeUpdate.Unknown(operation, asked = false), restartedAfterSave.state)
+        restartedAfterSave.ready()
+        assertEquals(listOf("runtime.update.status"), restartedAfterSave.types())
+        assertEquals(operation, restartedAfterSave.sent.last().getString("operation"))
+    }
+
+    @Test fun receipt_save_failure_preserves_earlier_receipt_when_dismissed() {
+        val receipts = ControlledReceipts(allowKeep = true)
+        val f = Fixture(receipts).ready()
+        val earlier = f.confirmed()
+        f.told(earlier, """"state":"unknown"""")
+        assertEquals(RuntimeUpdate.Unknown(earlier, asked = true), f.state)
+
+        assertTrue(f.received("mac", f.previewed()))
+        receipts.allowKeep = false
+        assertFalse(f.updates.confirm("mac/home"))
+        assertEquals(1, f.types().count { it == "runtime.update" })
+        assertEquals(mapOf("mac/home" to earlier), receipts.all())
+        assertTrue((f.state as RuntimeUpdate.Confirm).error != null)
+
+        f.updates.dismiss("mac/home")
+        assertEquals(RuntimeUpdate.Unknown(earlier, asked = true), f.state)
+        assertEquals("runtime.update.status", f.sent.last().getString("type"))
+        assertEquals(earlier, f.sent.last().getString("operation"))
+    }
 }
