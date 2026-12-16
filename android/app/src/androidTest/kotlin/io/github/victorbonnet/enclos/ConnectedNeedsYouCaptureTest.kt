@@ -450,10 +450,10 @@ class ConnectedNeedsYouCaptureTest {
         run.note("same pid ${Process.myPid()}, activity ${owner.activityId}, model ${owner.modelId}")
     }
 
-    /** A Needs you row: its click label, and its host's line naming [host] then [summary], as the Inbox writes it. */
+    /** A Needs you row: its click label, and its host's line naming [host], the request kind, then [summary], as the Inbox writes it. */
     private fun row(host: String, summary: String, offline: Boolean = false): (Node) -> Boolean = { n ->
         n.clickable && n.clickLabel?.startsWith("Review request from ") == true &&
-            n.texts.any { it == "$host · " + (if (offline) "Offline, cached request · " else "") + summary }
+            n.texts.any { it == listOfNotNull(host, "Offline, cached request".takeIf { offline }, "Held task", summary).joinToString(" · ") }
     }
 
     /** One choice button of the sheet in [window]: the control naming [label], not a container that also names [other]. */
@@ -544,6 +544,30 @@ class ConnectedNeedsYouCaptureTest {
     }
 
     // ---- focused safety controls -----------------------------------------------------------------
+
+    /** The Inbox row selector matches NeedsYouRow's held-task line online and offline, and rejects the outdated pre-kind format. */
+    @Test
+    fun row_selector_matches_online_and_offline_held_task_lines() {
+        fun node(line: String, clickable: Boolean = true, clickLabel: String? = "Review request from Synthetic lead") = Node(
+            text = null, desc = null, state = null, className = null,
+            checkable = false, checked = false, clickable = clickable, enabled = true, heading = false, editable = false,
+            answerField = false, visible = true, clickLabel = clickLabel, bounds = Rect(0, 0, 100, 48), depth = 1, window = 1,
+            texts = listOf("Synthetic lead", line, "Waiting on you"),
+        )
+        val online = node("h1 · Held task · Synthetic decision")
+        val offline = node("h1 · Offline, cached request · Held task · Synthetic decision")
+        val outdatedOnline = node("h1 · Synthetic decision")
+        val outdatedOffline = node("h1 · Offline, cached request · Synthetic decision")
+        assertTrue(row("h1", "Synthetic decision")(online))
+        assertFalse(row("h1", "Synthetic decision", offline = true)(online))
+        assertTrue(row("h1", "Synthetic decision", offline = true)(offline))
+        assertFalse(row("h1", "Synthetic decision")(offline))
+        assertFalse(row("h1", "Synthetic decision")(outdatedOnline))
+        assertFalse(row("h1", "Synthetic decision", offline = true)(outdatedOffline))
+        assertFalse(row("h2", "Synthetic decision")(online))
+        assertFalse(row("h1", "Synthetic decision")(node("h1 · Held task · Synthetic decision", clickable = false)))
+        assertFalse(row("h1", "Synthetic decision")(node("h1 · Held task · Synthetic decision", clickLabel = "Open chat")))
+    }
 
     /**
      * Every store path, one at a time, then each process hook a run sets: an

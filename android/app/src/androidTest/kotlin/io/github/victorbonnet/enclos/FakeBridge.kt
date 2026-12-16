@@ -334,7 +334,13 @@ internal class FakeBridge(
     // The run records this failure even when the fixture never receives a bridge.
     // Keep platform exception messages and causes out of the evidence.
     private fun startupFailure(stage: String, failure: Throwable) =
-        IllegalStateException("bridge $name $stage failed (${failure.javaClass.simpleName})")
+        IllegalStateException(
+            if (stage == "listener bind" && listenAddress == "100.127.255.254" && failure is java.net.BindException) {
+                "bridge $name $stage failed (${failure.javaClass.simpleName}); add 100.127.255.254/32 to lo after boot, see androidTest/README.md"
+            } else {
+                "bridge $name $stage failed (${failure.javaClass.simpleName})"
+            },
+        )
 
     private fun acceptLoop() {
         while (true) {

@@ -55,6 +55,7 @@ class MessageKeyboardEditorInfoTest {
         }
         var activity: MainActivity? = null
         var model: AppModel? = null
+        val cleanup = OwnedMainActivityCleanup.captureBeforeLaunch(runner)
         val host = "fixture-keyboard"
         val conversation = Conversation(host, "box/agent", "keyboard-${UUID.randomUUID()}")
         val connection = BridgeConnection(
@@ -66,10 +67,9 @@ class MessageKeyboardEditorInfoTest {
             {},
             {},
         )
+        var primaryFailure: Throwable? = null
         try {
-            activity = runner.startActivitySync(
-                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            ) as MainActivity
+            activity = cleanup.launch()
             runner.runOnMainSync { model = ViewModelProvider(activity!!)[AppModel::class.java] }
             until("model cache did not load") { model!!.ready }
             val m = model!!
@@ -120,18 +120,33 @@ class MessageKeyboardEditorInfoTest {
             assertEquals(0x42000000, editor.imeOptions)
             assertEquals(EditorInfo.IME_ACTION_UNSPECIFIED, editor.imeOptions and EditorInfo.IME_MASK_ACTION)
             assertNotEquals(EditorInfo.IME_ACTION_SEND, editor.imeOptions and EditorInfo.IME_MASK_ACTION)
+        } catch (t: Throwable) {
+            primaryFailure = t
+            throw t
         } finally {
-            runner.runOnMainSync {
-                model?.let { m ->
-                    m.conversations.removeAll { it.id == conversation.id }
-                    m.agents.removeAll { it.host == conversation.host }
-                    m.links.remove(conversation.host)
-                    field<MutableMap<String, BridgeConnection>>(m, "connections").remove(conversation.host)
+            var cleanupFailure: Throwable? = null
+            fun runCleanup(action: () -> Unit) {
+                try {
+                    action()
+                } catch (t: Throwable) {
+                    if (cleanupFailure == null) cleanupFailure = t else cleanupFailure.addSuppressed(t)
                 }
-                activity?.finish()
             }
-            connection.close()
-            runner.waitForIdleSync()
+            runCleanup {
+                runner.runOnMainSync {
+                    model?.let { m ->
+                        m.conversations.removeAll { it.id == conversation.id }
+                        m.agents.removeAll { it.host == conversation.host }
+                        m.links.remove(conversation.host)
+                        field<MutableMap<String, BridgeConnection>>(m, "connections").remove(conversation.host)
+                    }
+                }
+            }
+            runCleanup { cleanup.finishAndRelease(activity, model) }
+            runCleanup { connection.close() }
+            cleanupFailure?.let { failure ->
+                if (primaryFailure != null) primaryFailure.addSuppressed(failure) else throw failure
+            }
         }
     }
 }
