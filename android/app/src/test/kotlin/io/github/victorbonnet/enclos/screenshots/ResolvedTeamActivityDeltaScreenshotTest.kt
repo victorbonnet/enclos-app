@@ -113,6 +113,8 @@ class ResolvedTeamActivityDeltaScreenshotTest {
             compose.onNodeWithText("I also sent the release notes.", substring = true).assertExists()
             compose.onNodeWithText("release-notes.txt", substring = true).assertExists()
             compose.onNodeWithText(agentReply).assertExists()
+            compose.onNodeWithText("changed → queued").assertDoesNotExist()
+            compose.onNodeWithText("Open task").assertDoesNotExist()
         } finally { model.endFixture() }
     }
 }
