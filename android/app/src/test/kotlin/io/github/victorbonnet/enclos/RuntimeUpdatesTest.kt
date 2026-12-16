@@ -268,11 +268,24 @@ class RuntimeUpdatesTest {
         private val kept = mutableMapOf<String, String>()
         override fun all() = kept.toMap()
         override fun keep(address: String, operation: String): Boolean {
-            if (!allowKeep) return false
-            kept[address] = operation
-            return true
+            return saveUpdateReceipt(operation, kept[address]) { value ->
+                // SharedPreferences mutates its in-memory map before commit() reports disk failure.
+                if (value == null) kept.remove(address) else kept[address] = value
+                allowKeep
+            }
         }
         override fun drop(address: String) { kept.remove(address) }
+    }
+
+    @Test fun failed_receipt_commit_restores_the_prior_in_memory_value() {
+        val memory = mutableMapOf("mac/home" to "earlier-operation")
+        val saved = saveUpdateReceipt("unsent-operation", memory["mac/home"]) { value ->
+            if (value == null) memory.remove("mac/home") else memory["mac/home"] = value
+            value == "earlier-operation"
+        }
+
+        assertFalse(saved)
+        assertEquals(mapOf("mac/home" to "earlier-operation"), memory)
     }
 
     @Test fun receipt_save_failure_blocks_send_retains_confirm_and_allows_retry() {

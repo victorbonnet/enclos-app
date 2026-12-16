@@ -86,6 +86,14 @@ internal interface UpdateReceipts {
     }
 }
 
+/** SharedPreferences.commit updates its in-memory map even when its disk write fails. Restore the
+ * previous receipt in memory before reporting failure, so an unsent operation cannot replace it. */
+internal fun saveUpdateReceipt(operation: String, previous: String?, write: (String?) -> Boolean): Boolean {
+    if (write(operation)) return true
+    write(previous)
+    return false
+}
+
 /**
  * Runtime updates asked from this phone: a preview, the person's confirmation,
  * and what the host says became of it. A confirmation is sent once and never
