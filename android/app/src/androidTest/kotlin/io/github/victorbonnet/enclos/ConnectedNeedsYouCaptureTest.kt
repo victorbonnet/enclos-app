@@ -394,7 +394,7 @@ class ConnectedNeedsYouCaptureTest {
         native.clickUnique("H1's no-ask row") { row(s.h1, s.summaryNoAsk)(it) }
         val noAsk = native.waitNode("the no-ask heading") { it.text == s.titleNoAsk && it.visible }.window
         assertEquals("C82 FAIL: the no-ask sheet is another request", s.key(s.h1, s.noAsk), onMain { model.focusedRequest?.key })
-        native.waitNode("Ask the agent for choices") { it.window == noAsk && it.clickable && "Ask the agent for choices" in it.texts }
+        native.waitNode("Ask the agent to look into this") { it.window == noAsk && it.clickable && "Ask the agent to look into this" in it.texts }
         assertFalse("C82 FAIL: a choice on a card no agent wrote", native.nodes().any { it.window == noAsk && s.choiceNow in it.texts })
         native.capture("no-ask")
         closeSheet(native, model, s.titleNoAsk)

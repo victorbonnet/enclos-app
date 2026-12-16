@@ -87,7 +87,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
             }
         }
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Needs you", style = Type.label, color = palette.accent)
                 if (current.kind == "held_task") heldSheetTag(model.heldTasks, heldCard, current)?.let { (tag, emphasized) -> StatusTag(tag, emphasized) }
             }
@@ -103,6 +103,9 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
             // Keep the explanation and action next to each other in both layouts.
             if (reason != null && (live || !answerLayout || current.waitsOn == WaitsOn.Unknown)) {
                 Text(reason, style = Type.small, color = palette.textMuted)
+                if (current.waitsOn == WaitsOn.Unknown) {
+                    Text("No answer or Resume is available.", style = Type.small, color = palette.textMuted)
+                }
             }
             if (refresh) {
                 val asking = agentKey?.let { model.quietDecisions.asking[it] } == true
@@ -130,6 +133,9 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                         }
                     } else {
                         Text(card.title, style = Type.name, color = palette.text)
+                        if (model.heldTasks.showsNoQuestion(card)) {
+                            Text(HELD_NO_QUESTION, style = Type.body, color = palette.text)
+                        }
                         Text(card.reason, style = Type.small, color = palette.text, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         if (model.heldTasks.offersResume(card)) {
                             PrimaryButton("Resume task", enabled = model.heldTasks.canResume(card)) { model.heldTasks.resume(card) }
