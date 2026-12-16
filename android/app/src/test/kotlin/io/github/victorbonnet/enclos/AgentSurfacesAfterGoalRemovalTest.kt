@@ -24,13 +24,29 @@ class AgentSurfacesAfterGoalRemovalTest {
     @get:Rule val compose = createComposeRule()
 
     @Test fun ordinaryAgentTasksAttentionAndRoutinesRemainReachable() {
+        val application = androidx.test.core.app.ApplicationProvider.getApplicationContext<Application>()
+        val host = fixtureHost("mac")
+        // Recreate a valid, already-due phone goal from an earlier app version.
+        // On the base revision this makes the conditional goal review and
+        // routine-template affordances visible; the new startup cleanup must
+        // discard it before those screens are reached.
+        Hosts(application).add(host)
+        application.getSharedPreferences("agent-goals", android.content.Context.MODE_PRIVATE).edit()
+            .putString("mac/lab/coder", JSONObject()
+                .put("objective", "Legacy objective")
+                .put("done", "Legacy condition")
+                .put("hours", 1)
+                .put("checked", 1)
+                .put("progress", "")
+                .put("complete", false)
+                .toString())
+            .commit()
         val model = fixtureModel()
         val agent = Agent("mac", "lab/coder", "hermes", listOf("tasks", "routines"), canManageRoutines = true)
         val bridge = FakeBridge()
         val task = AgentTask(agent.host, "t-1", "Ordinary task", agent.name, null, "home", TaskState.Running, 1, null)
         val routes = mutableStateOf("agents")
         try {
-            model.paired.add(fixtureHost(agent.host))
             model.agents.add(agent)
             model.conversations.add(Conversation(agent.host, agent.name, "home", home = true))
             model.tasks.load(listOf(task))
@@ -94,6 +110,8 @@ class AgentSurfacesAfterGoalRemovalTest {
             }
         } finally {
             model.endFixture()
+            Hosts(application).remove(host.name)
+            application.deleteSharedPreferences("agent-goals")
         }
     }
 }
