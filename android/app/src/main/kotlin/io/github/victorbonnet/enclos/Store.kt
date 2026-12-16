@@ -147,6 +147,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             heldTask = c.getStringOrNull(10),
             suggestedReplies = c.getStringOrNull(11)?.let { runCatching { suggestedReplies(JSONArray(it)) }.getOrDefault(emptyList()) }.orEmpty(),
             taskEvent = taskEvent,
+            routine = if (kind == "notify") c.getStringOrNull(13)?.let { runCatching { RoutineRef.from(JSONObject(it)) }.getOrNull() } else null,
         )
     }
 
@@ -221,6 +222,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             put("held_task", line.heldTask)
             put("suggested_replies", JSONArray(line.suggestedReplies).toString())
             put("task_event", line.taskEvent?.json()?.toString())
+            put("routine", line.routine?.json()?.toString())
         }
         writableDatabase.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_IGNORE)
     }
@@ -360,7 +362,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
 
     private companion object {
         /** A message's columns, its conversation first, as [line] reads them. */
-        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event"
+        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, routine"
     }
 
     private fun android.database.Cursor.getStringOrNull(i: Int) = if (isNull(i)) null else getString(i)
@@ -433,7 +435,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
 }
 
 /** The database's version: [upgrades] brings an older one to it. */
-internal const val STORE_VERSION = 12
+internal const val STORE_VERSION = 13
 
 /** A new database, at [STORE_VERSION]. */
 internal val CREATE = listOf(
@@ -441,7 +443,7 @@ internal val CREATE = listOf(
         "home INTEGER NOT NULL DEFAULT 0, members TEXT, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0)",
     // `seq` is the bridge's, increasing per host.
     "CREATE TABLE messages (host TEXT NOT NULL, seq INTEGER NOT NULL, conversation TEXT NOT NULL, sender TEXT NOT NULL, " +
-        "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, " +
+        "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, routine TEXT, " +
         "PRIMARY KEY (host, seq))",
     "CREATE INDEX messages_of ON messages (conversation, seq)",
     "CREATE TABLE agents (host TEXT NOT NULL, name TEXT NOT NULL, runtime TEXT NOT NULL, capabilities TEXT NOT NULL, " +
@@ -506,5 +508,6 @@ internal fun upgrades(old: Int): List<String> = buildList {
     if (old < 11) add("ALTER TABLE open_item_hosts ADD COLUMN policy_coverage TEXT")
     // 12: a task line's task and what happened to it (enclos ADR 0071).
     if (old < 12) add("ALTER TABLE messages ADD COLUMN task_event TEXT")
+    if (old < 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
 
 }

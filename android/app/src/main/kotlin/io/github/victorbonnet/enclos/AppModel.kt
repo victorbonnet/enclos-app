@@ -86,6 +86,8 @@ data class Line(
     val suggestedReplies: List<String> = emptyList(),
     /** With `kind: task_event`, the task and what happened to it: drawn as a task line, never as a bubble. */
     val taskEvent: TaskEvent? = null,
+    /** With `kind: notify`, the routine it is the result of, when the runtime says which. */
+    val routine: RoutineRef? = null,
 )
 
 /** A file of a message, fetched from the bridge when it is shown. */
@@ -2921,6 +2923,8 @@ fun lineIn(m: JSONObject): Line {
         // A task line offers none: it is not the agent talking.
         suggestedReplies = if (taskEvent != null) emptyList() else suggestedReplies(m.opt("suggested_replies")),
         taskEvent = taskEvent,
+        // Only a message the agent sent on its own is a routine's result.
+        routine = if (kind == "notify") RoutineRef.from(m.opt("routine")) else null,
     )
 }
 
