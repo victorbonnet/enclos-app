@@ -18,6 +18,9 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.TaskEventLine
@@ -29,9 +32,11 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.GraphicsMode
 
-/** A task line (enclos ADR 0071), in Compose on Robolectric: one quiet line, and Open task only when the phone keeps the task. */
+/** A task line (enclos ADR 0071), in Compose on Robolectric: quiet history read as one, and Open task only when the phone keeps the task. */
 @RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE) // real text measurement, so a long title wraps as on a phone
 class TaskEventLineTest {
     @get:Rule
     val compose = createComposeRule()
@@ -102,35 +107,71 @@ class TaskEventLineTest {
         assertNull(opened)
     }
 
-    @Test
-    fun a_long_title_on_a_narrow_phone_with_large_text_keeps_open_task_whole_and_its_name_readable() {
-        val title = "Update the runtime compatibility notes for every supported host and its sandboxes"
-        val long = event.copy(task = "t_3f9a12bc", title = title)
-        var opened = 0
+    private val longTitle = "Update the runtime compatibility notes for every supported host and its sandboxes"
+    private val longWhat = "Reviewer · sent to triage · 14:02"
+
+    /** A task line with [longTitle], in [width] at [fontScale]; counts Open task's clicks in [opened]. */
+    private fun drawLong(width: Int, fontScale: Float, opened: IntArray) {
+        val long = event.copy(task = "t_3f9a12bc", title = longTitle)
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
-                Box(Modifier.width(280.dp)) {
-                    TaskEventLine(taskEventSubject(long), taskEventWhat(long, "Reviewer"), "14:02") { opened++ }
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                Box(Modifier.width(width.dp)) {
+                    TaskEventLine(taskEventSubject(long), taskEventWhat(long, "Reviewer"), "14:02") { opened[0]++ }
                 }
             }
         }
-        // The title gives way on screen, but the line still reads in full as one node, without the id.
-        val line = compose.onNodeWithText(title, substring = true)
+    }
+
+    /** The line reads in full as one node, without the id, and Open task is shown whole inside [width], a button, and the one action. */
+    private fun assertReadInFullAndOpenTaskWhole(width: Int, opened: IntArray) {
+        val line = compose.onNodeWithText(longTitle, substring = true)
         line.assertExists()
-        val read = line.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString("") { it.text }
-        assertTrue(read, read.startsWith(title))
-        assertTrue(read, read.endsWith("Reviewer · sent to triage · 14:02"))
+        val read = line.fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }
+        assertEquals(listOf(longTitle, longWhat), read)
         compose.onNodeWithText("t_3f9a12bc", substring = true).assertDoesNotExist()
-        // Open task stays on its own line: shown whole, inside the width, a button, and the one action.
         val link = compose.onNodeWithText("Open task")
         link.assertIsDisplayed().assertHasClickAction()
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button))
             .assertHeightIsAtLeast(44.dp)
         val box = link.fetchSemanticsNode().boundsInRoot
-        val width = with(compose.density) { 280.dp.toPx() }
-        assertTrue("$box in $width", box.left >= 0f && box.right <= width && box.width > 0f)
+        val px = with(compose.density) { width.dp.toPx() }
+        assertTrue("$box in $px", box.left >= 0f && box.right <= px && box.width > 0f)
         assertEquals(1, compose.onAllNodes(clickable).fetchSemanticsNodes().size)
         link.performClick()
-        assertEquals(1, opened)
+        assertEquals(1, opened[0])
+    }
+
+    /** The text layout drawn for the unmerged text node [text]. */
+    private fun layoutOf(text: String): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        compose.onNodeWithText(text, useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { assertTrue(it(results)) }
+        return results.single()
+    }
+
+    @Test
+    fun a_long_title_on_a_narrow_phone_with_large_text_keeps_open_task_whole_and_its_name_readable() {
+        val opened = intArrayOf(0)
+        drawLong(280, 2f, opened)
+        // The title gives way on screen, but the line still reads in full; Open task stays on its own line.
+        assertReadInFullAndOpenTaskWhole(280, opened)
+    }
+
+    @Test
+    fun a_long_title_at_360_dp_and_1_3_text_takes_two_centred_lines_above_its_whole_metadata() {
+        val opened = intArrayOf(0)
+        drawLong(360, 1.3f, opened)
+        // The title: two centred lines, then cut short.
+        val title = layoutOf(longTitle)
+        assertEquals(2, title.lineCount)
+        assertTrue("the title is cut short after two lines", title.isLineEllipsized(1))
+        assertEquals(TextAlign.Center, title.layoutInput.style.textAlign)
+        // Its assignee, what happened and the time below it, whole on one line, with no leading separator.
+        val what = layoutOf(longWhat)
+        assertEquals(1, what.lineCount)
+        assertTrue("the time is shown whole: ${what.size}", !what.isLineEllipsized(0))
+        val titleBox = compose.onNodeWithText(longTitle, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val whatBox = compose.onNodeWithText(longWhat, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        assertTrue("$whatBox under $titleBox", whatBox.top >= titleBox.bottom)
+        assertReadInFullAndOpenTaskWhole(360, opened)
     }
 }

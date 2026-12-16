@@ -117,8 +117,8 @@ class QuietTaskHistoryScreenshotTest {
     @Test fun unreadableDarkSmallLargeText() = draw("unreadable", Details.Unreadable, Look(Phone.Small, true, 1.3f))
 
     @Test fun the_task_line_names_the_task_by_its_title_and_never_its_id() = shown(Details.Readable) {
-        // One node read as one: the title, then the rest of the line.
-        compose.onNode(hasText(title) and hasText(" · writer · changed → queued", substring = true)).assertExists()
+        // One node read as one: the title, then the line under it.
+        compose.onNode(hasText(title) and hasText("writer · changed → queued", substring = true)).assertExists()
         compose.onNodeWithText(id, substring = true).assertDoesNotExist()
         compose.onNodeWithText(runtimeText, substring = true).assertDoesNotExist()
     }
