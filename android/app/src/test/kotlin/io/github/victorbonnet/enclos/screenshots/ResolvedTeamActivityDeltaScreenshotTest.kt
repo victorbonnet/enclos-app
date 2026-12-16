@@ -63,10 +63,10 @@ class ResolvedTeamActivityDeltaScreenshotTest {
         val history = mutableListOf(
             Line(1, "person", "How is the runtime guide going?", "reply", now - 7_400),
             intro,
-            Line(3, "agent", question, "reply", now - 3_900, question = "q_211"),
+            Line(4, "agent", question, "reply", now - 3_900),
         )
         if (classification == Classification.VerifiedTeamEpisode) {
-            history.add(2, Line(4, "agent", "", "task_event", now - 6_800, taskEvent = event.copy(
+            history.add(2, Line(3, "agent", "", "task_event", now - 6_800, taskEvent = event.copy(
                 event = if (resolution == Resolution.Done) TaskEventKind.Done else TaskEventKind.Changed,
                 state = if (resolution == Resolution.Done) TaskState.Done else TaskState.Queued,
             )))
