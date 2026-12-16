@@ -2086,7 +2086,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** By host and attachment id: on the phone, being fetched, or failed; none until it is asked for. */
     val files = mutableStateMapOf<AttachmentKey, FileState>()
     /** A file being fetched: from [host], [at] bytes of it written so far. */
-    private class Fetch(val host: String, val a: Attachment, val at: Long)
+    private data class Fetch(val host: String, val a: Attachment, val at: Long, val card: HeldTask?)
 
     /** By host and attachment id: the file being fetched. */
     private val fetching = mutableMapOf<AttachmentKey, Fetch>()
@@ -2106,8 +2106,37 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun attachmentFolder(host: String, id: String) =
         if (attachmentFolderName(id)) java.io.File(java.io.File(java.io.File(getApplication<Application>().cacheDir, "attachments"), Attachments.hostFolder(host)), id) else null
 
+    fun canFetchHeldAttachments(card: HeldTask): Boolean =
+        connected(card.host) && hostSupports(card.host, HELD_TASK_ATTACHMENTS) &&
+            heldTasks.verified(card) && card.key !in heldTasks.gone && card.key !in heldTasks.unreadable
+
+    /** Bind a gallery request to the exact held card and one of its bridge-provided IDs. */
+    fun fetchHeldAttachment(card: HeldTask, a: Attachment, replaceCached: Boolean) {
+        if ((card.host to a.id) in retiredFiles) return
+        if (heldTasks.cards[card.key] != card || card.state != HeldTaskState.Held ||
+            card.ask?.attachments?.contains(a) != true
+        ) return
+        val live = canFetchHeldAttachments(card)
+        val key = AttachmentKey(card.host, a.id)
+        if (live) {
+            fetch(card.host, a, replaceCached = replaceCached && files[key] is FileState.Ready, card = card)
+        } else if (files[key] == null) {
+            // Recover a kept copy offline, including after process restart. A miss sends nothing.
+            disk.execute {
+                val cached = fileOf(card.host, a).takeIf { it.isFile } ?: return@execute
+                ui {
+                    if ((card.host to a.id) !in retiredFiles && files[key] == null && heldTasks.cards[card.key] == card) {
+                        files[key] = FileState.Ready(cached)
+                    }
+                }
+            }
+        }
+    }
+
     /** Fetches [a] from [host]'s bridge, or finds it on the phone; again after a failure. */
-    fun fetch(host: String, a: Attachment) {
+    fun fetch(host: String, a: Attachment) = fetch(host, a, replaceCached = false)
+
+    private fun fetch(host: String, a: Attachment, replaceCached: Boolean, card: HeldTask? = null) {
         if ((host to a.id) in retiredFiles) return
         val key = AttachmentKey(host, a.id)
         if (key in fetching) return
@@ -2120,6 +2149,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // What a broken fetch left is kept: it goes on from there.
         disk.execute {
             val done = fileOf(host, a)
+            if (replaceCached && done.isFile && !done.delete()) {
+                ui {
+                    if ((host to a.id) !in retiredFiles && key !in fetching) {
+                        files[key] = FileState.Failed("the cached copy could not be replaced")
+                    }
+                }
+                return@execute
+            }
             val found = try {
                 if (done.isFile) done else null.also { folderOf(host, a).mkdirs() }
             } catch (e: Exception) {
@@ -2138,7 +2175,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     }
                     else -> {
                         files[key] = FileState.Loading(have, a.size)
-                        fetching[key] = Fetch(host, a, have)
+                        fetching[key] = Fetch(host, a, have, card)
                         ask(key, have)
                     }
                 }
@@ -2147,6 +2184,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun ask(key: AttachmentKey, offset: Long) {
+        val card = fetching[key]?.card
+        if (card != null && !canFetchHeldAttachments(card)) return failed(key, "the question is no longer current")
         val get = message("attachment.get", "attachment" to key.id, "offset" to offset)
         asked.values.removeAll { it == key }
         asked[get.getString("id")] = key
@@ -2164,6 +2203,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // Only the host the file was asked of sends its parts.
         val id = AttachmentKey(host.name, attachment)
         val f = fetching[id] ?: return
+        if (f.card != null && !canFetchHeldAttachments(f.card)) return failed(id, "the question is no longer current")
         val bytes = try {
             decodeBytes(data)
         } catch (e: Exception) {
@@ -2179,7 +2219,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             }
             is Part.Write -> {
                 // Taken as written: a part repeated meanwhile is stale, not written twice.
-                fetching[id] = Fetch(f.host, f.a, next.at)
+                fetching[id] = f.copy(at = next.at)
                 asked.values.removeAll { it == id }
                 disk.execute {
                     val outcome = try {

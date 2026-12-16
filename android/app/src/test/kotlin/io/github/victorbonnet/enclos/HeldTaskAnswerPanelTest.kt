@@ -90,6 +90,25 @@ class HeldTaskAnswerPanelTest {
     }
 
     @Test
+    @Config(qualifiers = "w360dp-h640dp")
+    fun question_files_are_named_and_replaced_with_the_ask() {
+        val file = Attachment("held-first", "application/pdf", "review-notes.pdf", 1024)
+        val card = written.copy(ask = written.ask!!.copy(attachments = listOf(file)))
+        val client = client(card)
+        show(client, card, fontScale = 1.3f)
+        compose.onNodeWithText("review-notes.pdf").assertExists()
+        compose.onNodeWithText("Keep #346 paused").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { client.merge(written.copy(revision = 2)) }
+        compose.onNodeWithText("review-notes.pdf").assertDoesNotExist()
+        compose.onNodeWithText("Keep #346 paused").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun auth_advertises_the_question_attachment_capability() {
+        assertTrue("held_task_attachments.v1" in DEVICE_CAPABILITIES)
+    }
+
+    @Test
     fun an_offline_person_snapshot_keeps_its_choices_visible_and_disabled() {
         online = false
         val client = client(written) { QuietGate(answer = false, resume = false, why = "Checking this hold with mac…") }

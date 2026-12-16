@@ -55,7 +55,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,6 +78,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.roundToInt
 
 /** A file opened from a message: in the image viewer, or else by its type. */
 private data class Opened(val attachment: Attachment, val file: File, val asImage: Boolean)
@@ -147,7 +151,7 @@ private fun ImageFile(
             val decoded by produceState<Decoded?>(null, state.file) {
                 value = withContext(Dispatchers.IO) {
                     if (!state.file.isFile) Decoded.Missing
-                    else runCatching { decode(state.file, 1080) }.getOrNull()?.let { Decoded.Drawn(it) } ?: Decoded.Undecodable
+                    else runCatching { decodeAttachmentImage(state.file, 1080) }.getOrNull()?.let { Decoded.Drawn(it) } ?: Decoded.Undecodable
                 }
             }
             when (val d = decoded) {
@@ -289,7 +293,7 @@ internal fun OtherFile(
  * a large file then waits for a tap rather than coming unasked.
  */
 @Composable
-private fun rememberMetered(): Boolean {
+internal fun rememberMetered(): Boolean {
     val context = LocalContext.current
     val connectivity = remember(context) { context.getSystemService(ConnectivityManager::class.java) }
     var metered by remember { mutableStateOf(connectivity?.isActiveNetworkMetered ?: true) }
@@ -326,11 +330,11 @@ private val ViewerText = Color(0xFFF2F2EF)
  * zoomed, double-tap to zoom on a point or back to the whole image.
  */
 @Composable
-internal fun Viewer(a: Attachment, file: File, close: () -> Unit) {
+internal fun Viewer(a: Attachment, file: File, preview: Bitmap? = null, close: () -> Unit) {
     val context = LocalContext.current
     val download = rememberDownload(a)
     // Decoded larger than in the bubble, to stay sharp when zoomed.
-    val bitmap by produceState<Bitmap?>(null, file) { value = decode(file, 4096) }
+    val bitmap by produceState(preview, file) { value = decodeAttachmentImage(file, 4096) ?: preview }
     var chrome by remember { mutableStateOf(true) }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         // The dialog's own window: light status bar icons over the dark ground.
@@ -342,7 +346,7 @@ internal fun Viewer(a: Attachment, file: File, close: () -> Unit) {
             }
         }
         Box(Modifier.fillMaxSize().background(ViewerGround)) {
-            bitmap?.let { Zoomable(it, a.shownName) { chrome = !chrome } }
+            bitmap?.let { Zoomable(it, a.shownName, exit = close.takeIf { preview != null }) { chrome = !chrome } }
             AnimatedVisibility(
                 chrome,
                 enter = fadeIn(Motion.enter(Motion.SHORT)),
@@ -386,7 +390,7 @@ internal fun Viewer(a: Attachment, file: File, close: () -> Unit) {
  * edges held at the screen's; double-tap zooms 2.5× on that point, or back.
  */
 @Composable
-private fun Zoomable(bitmap: Bitmap, description: String, onTap: () -> Unit) {
+private fun Zoomable(bitmap: Bitmap, description: String, exit: (() -> Unit)?, onTap: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var box by remember { mutableStateOf(IntSize.Zero) }
@@ -450,7 +454,22 @@ private fun Zoomable(bitmap: Bitmap, description: String, onTap: () -> Unit) {
                 scaleY = scale
                 translationX = offset.x
                 translationY = offset.y
-            },
+            }.then(if (exit == null) Modifier else Modifier.semantics {
+                stateDescription = "Zoom ${(scale * 100).roundToInt()}%"
+                customActions = listOf(
+                    if (scale > 1.01f) CustomAccessibilityAction("Reset zoom") {
+                        animateTo(1f, Offset.Zero)
+                        true
+                    } else CustomAccessibilityAction("Zoom in") {
+                        animateTo(2.5f, Offset.Zero)
+                        true
+                    },
+                    CustomAccessibilityAction("Exit full screen") {
+                        exit()
+                        true
+                    },
+                )
+            }),
         )
     }
 }
@@ -461,7 +480,7 @@ private fun Zoomable(bitmap: Bitmap, description: String, onTap: () -> Unit) {
  * ([Images.sampleSize]); null when Android cannot decode it, or it would
  * still be too large to draw.
  */
-private suspend fun decode(file: File, longest: Int): Bitmap? = withContext(Dispatchers.IO) {
+internal suspend fun decodeAttachmentImage(file: File, longest: Int): Bitmap? = withContext(Dispatchers.IO) {
     try {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.path, bounds)

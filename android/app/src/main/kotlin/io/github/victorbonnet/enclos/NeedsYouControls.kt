@@ -139,6 +139,11 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                         HeldTaskAnswerPanel(
                             model.heldTasks, card, lastChecked = current.observedAt, showQuietReason = false,
                             showTaskTitle = !unknownOwner,
+                            attachmentStates = model.files,
+                            canFetchAttachments = model.canFetchHeldAttachments(card),
+                            fetchAttachment = { attachment, replaceCached ->
+                                model.fetchHeldAttachment(card, attachment, replaceCached)
+                            },
                             lastKnownPerson = current.availability != null && current.waitsOn == WaitsOn.Person &&
                                 current.version == "held:${card.revision}",
                         ) {
