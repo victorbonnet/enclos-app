@@ -61,13 +61,14 @@ import org.robolectric.annotation.GraphicsMode
 /**
  * The home screen's switch between the Inbox (conversations) and the agents keeps its size: its two
  * halves are one width, and the whole switch and each half have the same bounds whichever view is selected and
- * whatever the Inbox's count says (none, one, several digits, 100, 1234, more), measured from the
- * laid-out switch at a roomy and a narrow width, at 100%, 130% and 200% text. The switch keeps the
- * room of the badge's widest count before ("99+"), so it stays compact, and a narrower room at a text
- * size where that would push the top line's buttons under 48 dp on a 320 dp phone; the count shown is the exact
- * number, whole, on one line, clear of the glyph, at full `small` size when it fits that room and in
- * smaller text when wider (1234, Int.MAX_VALUE), never cut; each half stays a 48 dp tab that
- * selects its view on a tap, and the selection does not move it either.
+ * whatever the Inbox's count says (none, one, several digits, 128, 1234, more), measured from the
+ * laid-out switch at a roomy and a narrow width, at 100%, 130% and 200% text. At default text size
+ * the switch matches the compact ~140 dp width and existing 56 dp height, keeping the room of three
+ * exact digits ("999"), and capping that room at a text size where it would push the top line's
+ * buttons under 48 dp on a 320 dp phone; the count shown is the exact number, whole, on one line,
+ * clear of the glyph, at full `small` size when it fits that room and in smaller text when wider
+ * (1234, Int.MAX_VALUE), never cut; each half stays a 48 dp tab that selects its view on a tap,
+ * and neither counts nor selection move the switch or the adjacent top-bar buttons.
  *
  * Drawn in the top bar's own row (its padding, the room after the switch, the filters' and Settings'
  * 48 dp buttons), as `HomeShell` lays it out. JVM (Robolectric, native graphics for real text layout),
@@ -136,18 +137,20 @@ class ViewSwitchLayoutTest {
 
     private fun node(option: View): SemanticsNode = compose.onNode(tab(option)).fetchSemanticsNode()
 
-    private data class Geometry(val switch: Rect, val inbox: Rect, val agents: Rect)
+    private data class Geometry(val switch: Rect, val inbox: Rect, val agents: Rect, val filters: Rect, val settings: Rect)
 
     private fun geometry() = Geometry(
         compose.onNodeWithTag(switch).fetchSemanticsNode().boundsInRoot,
         node(View.Conversations).boundsInRoot,
         node(View.Agents).boundsInRoot,
+        compose.onNodeWithTag(filters).fetchSemanticsNode().boundsInRoot,
+        compose.onNodeWithTag(settings).fetchSemanticsNode().boundsInRoot,
     )
 
     private fun px(dp: Float) = dp * densityScale
 
-    /** A half's width besides its count's text, in dp: its 10 dp padding each side, the 22 dp glyph, the 3 dp gap, the pill's 6 dp each side. */
-    private val halfFixed = 10f + 22f + 3f + 6f + 6f + 10f
+    /** A half's width besides its count's text, in dp: its 6 dp padding each side, the 22 dp glyph, the 3 dp gap, the pill's 2 dp each side. */
+    private val halfFixed = 6f + 22f + 3f + 2f + 2f + 6f
 
     private fun Rect.show() = "[%.1f, %.1f – %.1f, %.1f]".format(left, top, right, bottom)
 
@@ -161,6 +164,8 @@ class ViewSwitchLayoutTest {
         assertSame("$where, the switch", expected.switch, actual.switch)
         assertSame("$where, the Inbox half", expected.inbox, actual.inbox)
         assertSame("$where, the agents half", expected.agents, actual.agents)
+        assertSame("$where, the filters button", expected.filters, actual.filters)
+        assertSame("$where, the Settings button", expected.settings, actual.settings)
     }
 
     private fun SemanticsNode.layout(): TextLayoutResult? = config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action
@@ -213,20 +218,20 @@ class ViewSwitchLayoutTest {
             val r = n.boundsInRoot
             assertTrue("$where: the count ${r.show()} is not inside the Inbox half ${g.inbox.show()}",
                 r.left >= g.inbox.left - 0.5f && r.right <= g.inbox.right + 0.5f && r.top >= g.inbox.top - 0.5f && r.bottom <= g.inbox.bottom + 0.5f)
-            // Clear of the glyph: the half's 10 dp padding, the 22 dp glyph, the 3 dp gap and the pill's 6 dp
-            // come before the text; the pill's 6 dp and the padding after it.
+            // Clear of the glyph: the half's 6 dp padding, the 22 dp glyph, the 3 dp gap and the pill's 2 dp
+            // come before the text; the pill's 2 dp and the padding after it.
             assertTrue("$where: the count ${r.show()} runs into the glyph or the edge of ${g.inbox.show()}",
-                r.left >= g.inbox.left + px(10f + 22f + 3f + 6f) - 0.5f && r.right <= g.inbox.right - px(6f + 10f) + 0.5f)
+                r.left >= g.inbox.left + px(6f + 22f + 3f + 2f) - 0.5f && r.right <= g.inbox.right - px(2f + 6f) + 0.5f)
             // And as drawn: none of the count's ink from the half's start to its pill (the glyph and the gap).
-            val beforePill = Rect(g.inbox.left, g.inbox.top, r.left - px(6f), g.inbox.bottom)
+            val beforePill = Rect(g.inbox.left, g.inbox.top, r.left - px(2f), g.inbox.bottom)
             assertEquals("$where: count-coloured pixels over the glyph ${beforePill.show()}", 0, accentPixels(beforePill))
             val l = checkNotNull(n.layout()) { "$where: the count has no text layout" }
             assertEquals("$where: the text laid out", expected, l.layoutInput.text.text)
             assertEquals("$where: the count is not on one line", 1, l.lineCount)
-            // Its size as drawn, against the room the switch keeps ("99+" at `small`, at the person's text size):
+            // Its size as drawn, against the room the switch keeps ("999" at `small`, at the person's text size):
             // a count that fits it is drawn at `small`, one wider in smaller text, within the room.
             // The room is the half's own, measured from the laid-out switch: the half less its padding, glyph,
-            // gap and the count's pill ("99+" at `small`, or narrower at a large text size, see the first test).
+            // gap and the count's pill ("999" at `small`, or narrower at a large text size, see the first test).
             val m = checkNotNull(measurer)
             fun lineOf(text: String) = m.measure(text, Type.small, maxLines = 1, softWrap = false).let { it.getLineRight(0) - it.getLineLeft(0) }
             val room = g.inbox.width - px(halfFixed)
@@ -238,7 +243,7 @@ class ViewSwitchLayoutTest {
                 else -> assertTrue("$where: the count's line $drawnLine px is wider than at `small` ($fullLine px)", drawnLine <= fullLine + 0.5f)
             }
             assertTrue("$where: the count's line $drawnLine px is wider than the room ($room px)", drawnLine <= room + 1f)
-            if (expected.length <= 2) assertEquals("$where: a one- or two-digit count at `small`", fullLine, drawnLine, 0.5f)
+            if (expected.length <= 3 && fullLine <= room + 0.5f) assertEquals("$where: a count up to three digits at `small`", fullLine, drawnLine, 0.5f)
             // Its one line's own ink width, not the paragraph's (laid out at the constraint's width on one line).
             val line = l.getLineRight(0) - l.getLineLeft(0)
             assertFalse(
@@ -276,8 +281,8 @@ class ViewSwitchLayoutTest {
         }
     }
 
-    /** Counts in the order a person sees them: none, the first, more, many digits, past 99 and 9999, cleared. */
-    private val counts = listOf(0, 1, 7, 12, 99, 100, 1234, 9999, 123456, Int.MAX_VALUE, 3, 0)
+    /** Counts in the order a person sees them: none, the first, 3, more, 3 digits (128, 999), 4+ digits, cleared. */
+    private val counts = listOf(0, 1, 3, 7, 12, 99, 100, 128, 999, 1234, 9999, 123456, Int.MAX_VALUE, 3, 0)
 
     /** A roomy phone at 100% and 130% text; a narrow one (320 dp) at 100%, 130% and 200%. */
     private val windows = listOf(420 to 1f, 420 to 1.3f, 320 to 1f, 320 to 1.3f, 320 to 2f)
@@ -289,19 +294,26 @@ class ViewSwitchLayoutTest {
             val first = geometry()
             val at = "${w} dp at ${(f * 100).toInt()}%"
             assertState("$at, Inbox, no count", first)
-            // Compact: the Inbox half is the room of a "99+" badge (padding, glyph, gap, pill, text) and no more,
+            // Compact design B: at default text size the switch is ~140 dp wide and keeps its existing 56 dp height.
+            if (f == 1f) {
+                val widthDp = first.switch.width / densityScale
+                val heightDp = first.switch.height / densityScale
+                assertTrue("$at: switch width ${"%.1f".format(widthDp)} dp is not about 140 dp", widthDp in 134f..146f)
+                assertEquals("$at: switch height should remain 56 dp", 56f, heightDp, 0.5f)
+            }
+            // Compact: the Inbox half is the room of three exact digits ("999") (padding, glyph, gap, pill, text) and no more,
             // at every text size where a switch of two such halves fits the narrowest phone's top line (320 dp, less
             // its 24 dp of padding and the two 48 dp buttons, less 2 dp for rounding to whole pixels). At a larger
             // text size, the room narrows and the switch still fits that line; the count's checks in assertState
             // then measure against the narrower room.
-            val room = checkNotNull(measurer).measure("99+", Type.small, maxLines = 1, softWrap = false).let { it.getLineRight(0) - it.getLineLeft(0) }
+            val room = checkNotNull(measurer).measure("999", Type.small, maxLines = 1, softWrap = false).let { it.getLineRight(0) - it.getLineLeft(0) }
             val compact = px(halfFixed) + room
             val narrowLine = px(320f - 24f - 96f - 2f)
             if (px(4f + 2f + 4f) + 2 * compact <= narrowLine) {
-                assertTrue("$at: the Inbox half ${first.inbox.show()} is not the room of \"99+\" (${"%.1f".format(compact)} px)",
+                assertTrue("$at: the Inbox half ${first.inbox.show()} is not the room of \"999\" (${"%.1f".format(compact)} px)",
                     kotlin.math.abs(first.inbox.width - compact) <= 2f)
             } else {
-                assertTrue("$at: the Inbox half ${first.inbox.show()} does not narrow from the room of \"99+\" (${"%.1f".format(compact)} px)",
+                assertTrue("$at: the Inbox half ${first.inbox.show()} does not narrow from the room of \"999\" (${"%.1f".format(compact)} px)",
                     first.inbox.width < compact - 2f)
                 assertTrue("$at: the switch ${first.switch.show()} does not fit the narrowest top line (${"%.1f".format(narrowLine)} px)",
                     first.switch.width <= narrowLine + px(2f) + 0.5f)

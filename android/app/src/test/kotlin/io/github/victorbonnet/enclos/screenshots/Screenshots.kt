@@ -14,6 +14,9 @@ import java.io.File
  * window's size and density; the ratio is the one of two real phones.
  */
 enum class Phone(val qualifiers: String) {
+    /** 320 × 640 dp at 3×: a narrow phone. */
+    Narrow("w320dp-h640dp-xxhdpi"),
+
     /** 360 × 640 dp at 3×: a small phone. */
     Small("w360dp-h640dp-xxhdpi"),
 
