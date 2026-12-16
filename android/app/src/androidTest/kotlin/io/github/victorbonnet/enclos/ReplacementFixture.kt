@@ -166,6 +166,7 @@ internal class ReplacementFixture(
     private val stores: AppStores,
     /** Whether an AppModel may be made: it uses the application's own data, never an isolated copy's. */
     private val modelAllowed: Boolean,
+    private val bridgeAddress: String = "127.0.0.1",
 ) {
     /** Called before each step of the setup and each cleanup: only the tests' own controls set them, to fail one step on purpose. */
     var beforeStep: (String) -> Unit = {}
@@ -215,7 +216,7 @@ internal class ReplacementFixture(
         beforeStep("platform")
         val original = Platform.get()
         originalPlatform = original
-        Platform.resetForTests(LoopbackCleartext(original))
+        Platform.resetForTests(LoopbackCleartext(original, bridgeAddress))
         log("acquired: $held")
     }
 
@@ -230,7 +231,7 @@ internal class ReplacementFixture(
         val device = generateNoiseKeypair()
         val bridgeKeys = generateNoiseKeypair()
         beforeStep("bridge $name")
-        val bridge = FakeBridge(name, bridgeKeys.privateKey, device.publicKey, "d-$name", alias, script) { stage ->
+        val bridge = FakeBridge(name, bridgeKeys.privateKey, device.publicKey, "d-$name", alias, script, listenAddress = bridgeAddress) { stage ->
             beforeStep("bridge $name $stage")
         }
         bridges += bridge
