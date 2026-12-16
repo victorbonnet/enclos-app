@@ -382,10 +382,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val said = mutableStateMapOf<String, String>()
     private val policyCache = application.getSharedPreferences("sandbox-policies", Context.MODE_PRIVATE)
     private val approvalCache = application.getSharedPreferences("policy-requests", Context.MODE_PRIVATE)
-    private val goalPrefs = application.getSharedPreferences("agent-goals", Context.MODE_PRIVATE)
-    internal val goals = Goals { address, value ->
-        saving.execute { goalPrefs.edit { putString(address, value) } }
-    }
     private val taskBoardPrefs = application.getSharedPreferences("task-board-links", Context.MODE_PRIVATE)
     internal val taskBoardLinks = TaskBoardLinks { changes ->
         saving.execute {
@@ -569,7 +565,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         supported = { host -> hostSupports(host, AGENT_FORGET) },
         send = { host, command -> connections[host]?.send(command) == true },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
-        removedAgent = { taskBoardLinks.forget(it); goals.set(it.address, null) },
+        removedAgent = { taskBoardLinks.forget(it) },
     )
     private data class ArchiveKey(val host: String, val conversation: String)
     private val archiveRequests = mutableMapOf<String, ArchiveKey>()
@@ -592,6 +588,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // Off the main thread, on the writes' own, before any write: first
         // what the first screens show, then every message, merged in.
         saving.execute {
+            // Discard the removed phone-only goal tracker's preferences on upgrade.
+            application.deleteSharedPreferences("agent-goals")
+
             // Signing keys no host uses (a pairing that ended, a host paired
             // again, a Forget the app was stopped in): deleted, as nothing
             // else ever would. No pairing is under way: the launch screen is up.
@@ -610,12 +609,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             val cachedTasks = taskCache.all.values.mapNotNull { (it as? String)?.let { json -> AgentTask.kept(json) } }
                 .filter { t -> paired.any { it.name == t.host } }
             val recent = read { recent() }
-            val savedGoals = goalPrefs.all
             val savedBoardLinks = taskBoardPrefs.all
             // The connections open next: their HTTP client is built here, not on the main thread.
             BridgeConnection.prepare()
             ui {
-                goals.restore(savedGoals.filterKeys { key -> paired.any { it.name == AgentKey.of(key).host } })
                 taskBoardLinks.restore(savedBoardLinks)
                 cachedRequests.forEach { approvals[it.key] = it }
                 cachedPolicies.forEach { sandboxPolicies[it.address] = it }
@@ -912,7 +909,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis() / 1000
         val current = recentUsage[host] ?: RecentUsage()
         if (!current.due(now)) return
-        val request = message("usage.get", "since" to (now - goalUsageWindow.seconds).coerceAtLeast(0))
+        val request = message("usage.get", "since" to (now - UsageWindow.Day.seconds).coerceAtLeast(0))
         if (hostSupports(host, "usage.cost")) request.put("cost", true)
         val id = request.getString("id")
         recentUsage[host] = current.loading(id, now)
@@ -2773,8 +2770,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         approvalErrors.clear()
         saving.execute { approvalCache.edit { clear() } }
         activities.clear()
-        goals.clear()
-        saving.execute { goalPrefs.edit { clear() } }
         tasks.clear()
         taskDetails.close()
         saving.execute { taskCache.edit { clear() } }
@@ -2822,7 +2817,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         runtimeUpdates.forget(host)
         pause.forget(host)
         taskBoard.ended(host)
-        goals.forget(host)
         taskBoardLinks.forget(host)
         unreadable.remove(host)
         sandboxes.remove(host)
