@@ -1,0 +1,310 @@
+package io.github.victorbonnet.enclos
+
+import android.app.Application
+import android.os.Looper
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.TimeUnit
+
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class HeldTaskAttachmentCleanupTest {
+    private lateinit var model: AppModel
+    private lateinit var app: Application
+
+    @Before fun start() {
+        app = ApplicationProvider.getApplicationContext()
+        File(app.cacheDir, "attachments").deleteRecursively()
+        model = fixtureModel()
+    }
+
+    @After fun end() {
+        model.endFixture()
+        File(app.cacheDir, "attachments").deleteRecursively()
+    }
+
+    private fun openHost(host: String): FakeBridge {
+        model.paired.add(fixtureHost(host))
+        lateinit var socket: FakeBridge
+        model.connect(fixtureHost(host)) { socket = FakeBridge(it) }
+        deliver(socket, "authenticated", "person" to "fixture-person", "capabilities" to JSONArray(listOf(HELD_TASK_ANSWER)))
+        return socket
+    }
+
+    private fun deliver(bridge: FakeBridge, type: String, vararg fields: Pair<String, Any?>) {
+        assertNull(bridge.connection.receivePlain(message(type, *fields).toString()))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun heldCard(host: String, conversation: String, task: String, attachment: Attachment): HeldTask =
+        HeldTask(
+            host = host,
+            agent = "lab/main",
+            conversation = conversation,
+            task = task,
+            title = "Review report",
+            reason = "Waiting for approval",
+            since = 1_763_000_000,
+            resume = "",
+            stateWire = "held",
+            revision = 2,
+            ask = HeldTaskAsk(
+                decision = "Ship the build?",
+                blocked = "Needs sign-off.",
+                choices = listOf("Ship", "Hold"),
+                recommended = 0,
+                attachments = listOf(attachment),
+            ),
+        )
+
+    private fun cacheFolder(host: String, id: String): File =
+        File(File(File(app.cacheDir, "attachments"), Attachments.hostFolder(host)), id)
+
+    private fun seedCachedFile(host: String, attachment: Attachment, content: String = "fixture-bytes"): File {
+        val folder = cacheFolder(host, attachment.id)
+        assertTrue(folder.mkdirs() || folder.isDirectory)
+        val file = File(folder, Attachments.fileName(attachment.name))
+        file.writeText(content)
+        return file
+    }
+
+    private fun drain() {
+        model.field<ExecutorService>("saving").submit {}.get(5, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idle()
+        model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun fetchReady(host: String, attachment: Attachment, expectedFile: File) {
+        model.fetch(host, attachment)
+        drain()
+        assertEquals(FileState.Ready(expectedFile), model.files[AttachmentKey(host, attachment.id)])
+    }
+
+    private fun deliverMessageWithAttachment(bridge: FakeBridge, conversation: String, seq: Long, attachment: Attachment) {
+        deliver(
+            bridge,
+            "conversation",
+            "conversation" to conversation,
+            "agent" to "lab/main",
+            "home" to conversation.startsWith("home."),
+        )
+        deliver(
+            bridge,
+            "message",
+            "seq" to seq,
+            "conversation" to conversation,
+            "agent" to "lab/main",
+            "from" to "agent",
+            "kind" to "reply",
+            "text" to "Attached file",
+            "time" to 1_763_000_100,
+            "attachments" to JSONArray().put(
+                JSONObject()
+                    .put("id", attachment.id)
+                    .put("mime", attachment.mime)
+                    .put("name", attachment.name)
+                    .put("size", attachment.size),
+            ),
+        )
+    }
+
+    @Test fun conversation_deletion_removes_held_card_and_deletes_held_and_message_attachments() {
+        val bridge = openHost("mac")
+        val targetHeldAtt = Attachment("held-delete-1", "text/plain", "brief.txt", 13)
+        val targetMsgAtt = Attachment("msg-delete-1", "text/plain", "notes.txt", 13)
+        val otherHeldAtt = Attachment("held-keep-1", "text/plain", "keep.txt", 13)
+
+        val targetCard = heldCard("mac", "home.lab.main", "t_del", targetHeldAtt)
+        val otherCard = heldCard("mac", "home.lab.other", "t_keep", otherHeldAtt)
+
+        deliverMessageWithAttachment(bridge, "home.lab.main", 1, targetMsgAtt)
+        deliver(bridge, "held_task", "held_task" to targetCard.json())
+        deliver(bridge, "conversation", "conversation" to "home.lab.other", "agent" to "lab/other", "home" to true)
+        deliver(bridge, "held_task", "held_task" to otherCard.json())
+        drain()
+
+        val targetHeldFile = seedCachedFile("mac", targetHeldAtt)
+        val targetMsgFile = seedCachedFile("mac", targetMsgAtt)
+        val otherHeldFile = seedCachedFile("mac", otherHeldAtt)
+
+        fetchReady("mac", targetHeldAtt, targetHeldFile)
+        fetchReady("mac", targetMsgAtt, targetMsgFile)
+        fetchReady("mac", otherHeldAtt, otherHeldFile)
+
+        assertEquals(targetCard, model.heldTasks.cards[targetCard.key])
+        assertEquals(otherCard, model.heldTasks.cards[otherCard.key])
+        assertEquals(listOf(targetMsgAtt), model.lines["home.lab.main"]?.single()?.attachments)
+
+        deliver(bridge, "conversation.deleted", "conversation" to "home.lab.main")
+        drain()
+
+        assertNull("deleted conversation's held card is removed", model.heldTasks.cards[targetCard.key])
+        assertNull("deleted conversation's messages are removed", model.lines["home.lab.main"])
+        assertEquals("other conversation's held card remains", otherCard, model.heldTasks.cards[otherCard.key])
+
+        assertNull("held attachment state is cleared", model.files[AttachmentKey("mac", targetHeldAtt.id)])
+        assertNull("message attachment state is cleared", model.files[AttachmentKey("mac", targetMsgAtt.id)])
+        assertFalse("held attachment cache dir is deleted", cacheFolder("mac", targetHeldAtt.id).exists())
+        assertFalse("message attachment cache dir is deleted", cacheFolder("mac", targetMsgAtt.id).exists())
+
+        assertEquals("other conversation's held attachment stays Ready", FileState.Ready(otherHeldFile), model.files[AttachmentKey("mac", otherHeldAtt.id)])
+        assertTrue("other conversation's cache file stays", otherHeldFile.isFile)
+
+        // Retired IDs must not recreate state or cache dirs on a subsequent fetch.
+        model.fetch("mac", targetHeldAtt)
+        model.fetch("mac", targetMsgAtt)
+        drain()
+        assertNull(model.files[AttachmentKey("mac", targetHeldAtt.id)])
+        assertNull(model.files[AttachmentKey("mac", targetMsgAtt.id)])
+        assertFalse(cacheFolder("mac", targetHeldAtt.id).exists())
+        assertFalse(cacheFolder("mac", targetMsgAtt.id).exists())
+    }
+
+    @Test fun forgetting_host_removes_held_cards_and_deletes_held_and_message_attachments() {
+        val mac = openHost("mac")
+        val pi = openHost("pi")
+
+        val macHeldAtt = Attachment("held-forget-1", "text/plain", "plan.txt", 13)
+        val macMsgAtt = Attachment("msg-forget-1", "text/plain", "log.txt", 13)
+        val piHeldAtt = Attachment("held-pi-keep", "text/plain", "pi.txt", 13)
+
+        val macCard = heldCard("mac", "home.lab.main", "t_mac", macHeldAtt)
+        val piCard = heldCard("pi", "home.lab.main", "t_pi", piHeldAtt)
+
+        deliverMessageWithAttachment(mac, "home.lab.main", 1, macMsgAtt)
+        deliver(mac, "held_task", "held_task" to macCard.json())
+        deliver(pi, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
+        deliver(pi, "held_task", "held_task" to piCard.json())
+        drain()
+
+        val macHeldFile = seedCachedFile("mac", macHeldAtt)
+        val macMsgFile = seedCachedFile("mac", macMsgAtt)
+        val piHeldFile = seedCachedFile("pi", piHeldAtt)
+
+        fetchReady("mac", macHeldAtt, macHeldFile)
+        fetchReady("mac", macMsgAtt, macMsgFile)
+        fetchReady("pi", piHeldAtt, piHeldFile)
+
+        assertTrue(model.forgetHost("mac"))
+        drain()
+
+        assertNull("forgotten host's held card is removed", model.heldTasks.cards[macCard.key])
+        assertEquals("other host's held card remains", piCard, model.heldTasks.cards[piCard.key])
+
+        assertNull("forgotten host's held attachment state is cleared", model.files[AttachmentKey("mac", macHeldAtt.id)])
+        assertNull("forgotten host's message attachment state is cleared", model.files[AttachmentKey("mac", macMsgAtt.id)])
+        assertFalse("forgotten host's held attachment cache dir is deleted", cacheFolder("mac", macHeldAtt.id).exists())
+        assertFalse("forgotten host's message attachment cache dir is deleted", cacheFolder("mac", macMsgAtt.id).exists())
+
+        assertEquals("other host's held attachment stays Ready", FileState.Ready(piHeldFile), model.files[AttachmentKey("pi", piHeldAtt.id)])
+        assertTrue("other host's cache file stays", piHeldFile.isFile)
+
+        // Retired IDs must not recreate state or cache dirs on a subsequent fetch.
+        model.fetch("mac", macHeldAtt)
+        model.fetch("mac", macMsgAtt)
+        drain()
+        assertNull(model.files[AttachmentKey("mac", macHeldAtt.id)])
+        assertNull(model.files[AttachmentKey("mac", macMsgAtt.id)])
+        assertFalse(cacheFolder("mac", macHeldAtt.id).exists())
+        assertFalse(cacheFolder("mac", macMsgAtt.id).exists())
+    }
+
+    @Test fun queued_fetch_does_not_recreate_held_attachment_after_host_forgotten() {
+        val mac = openHost("mac")
+        val heldAtt = Attachment("held-race-1", "text/plain", "race.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_race", heldAtt)
+
+        deliver(mac, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
+        deliver(mac, "held_task", "held_task" to card.json())
+        drain()
+
+        val disk = model.field<ExecutorService>("disk")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gate = disk.submit {
+            entered.countDown()
+            check(release.await(15, TimeUnit.SECONDS)) { "disk gate was not released" }
+        }
+        try {
+            assertTrue("disk executor reached the gate", entered.await(5, TimeUnit.SECONDS))
+            // Queue a fetch that will call mkdirs() on disk once released.
+            model.fetch("mac", heldAtt)
+            // Forget the host before the fetch's disk task finishes.
+            assertTrue(model.forgetHost("mac"))
+            model.field<ExecutorService>("saving").submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            release.countDown()
+        }
+        gate.get(5, TimeUnit.SECONDS)
+        drain()
+
+        assertNull("in-flight fetch must not repopulate files after retire", model.files[AttachmentKey("mac", heldAtt.id)])
+        assertFalse("serialized disk deletion removes folder created by queued fetch", cacheFolder("mac", heldAtt.id).exists())
+    }
+
+    @Test fun queued_fetch_does_not_recreate_held_attachment_after_conversation_deleted() {
+        val mac = openHost("mac")
+        val heldAtt = Attachment("held-race-del-1", "text/plain", "race-del.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_race_del", heldAtt)
+
+        deliver(mac, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
+        deliver(mac, "held_task", "held_task" to card.json())
+        drain()
+
+        val disk = model.field<ExecutorService>("disk")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gate = disk.submit {
+            entered.countDown()
+            check(release.await(15, TimeUnit.SECONDS)) { "disk gate was not released" }
+        }
+        try {
+            assertTrue("disk executor reached the gate", entered.await(5, TimeUnit.SECONDS))
+            model.fetch("mac", heldAtt)
+            deliver(mac, "conversation.deleted", "conversation" to "home.lab.main")
+            model.field<ExecutorService>("saving").submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            release.countDown()
+        }
+        gate.get(5, TimeUnit.SECONDS)
+        drain()
+
+        assertNull("deleted conversation's held card is removed", model.heldTasks.cards[card.key])
+        assertNull("in-flight fetch must not repopulate files after retire", model.files[AttachmentKey("mac", heldAtt.id)])
+        assertFalse("serialized disk deletion removes folder created by queued fetch", cacheFolder("mac", heldAtt.id).exists())
+    }
+
+    @Test fun store_attachment_ids_returns_both_message_and_held_task_ids_with_or_without_conversation() {
+        val mac = openHost("mac")
+        val heldAtt = Attachment("held-store-1", "text/plain", "store-held.txt", 13)
+        val msgAtt = Attachment("msg-store-1", "text/plain", "store-msg.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_store", heldAtt)
+
+        deliverMessageWithAttachment(mac, "home.lab.main", 1, msgAtt)
+        deliver(mac, "held_task", "held_task" to card.json())
+        drain()
+
+        val store = model.field<Store>("store")
+        assertEquals(setOf(msgAtt.id, heldAtt.id), store.attachmentIds("mac", "home.lab.main").toSet())
+        assertEquals(setOf(msgAtt.id, heldAtt.id), store.attachmentIds("mac").toSet())
+        assertTrue(store.attachmentIds("mac", "home.lab.other").isEmpty())
+    }
+}

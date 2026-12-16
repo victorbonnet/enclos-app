@@ -2481,6 +2481,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun removeConversation(key: ConversationKey) {
         val c = conversations.firstOrNull { it.host == key.host && it.id == key.id }
         val attached = if (c == null) emptyList() else lines[key.id].orEmpty().flatMap { it.attachments }
+        val heldAttached = heldTasks.cards.values
+            .filter { it.host == key.host && it.conversation == key.id }
+            .flatMap { it.ask?.attachments.orEmpty() }
+            .map { it.id }
+        val knownAttached = (attached.map { it.id } + heldAttached).toSet()
         questions.forgetConversation(key.host, key.id)
         needsYou.forgetConversation(key.host, key.id)
         heldTasks.forgetConversation(key.host, key.id)
@@ -2502,9 +2507,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         archivePending.remove(ArchiveKey(key.host, key.id))
         archiveProblems.remove(ArchiveKey(key.host, key.id))
         archiveRequests.entries.removeAll { it.value == ArchiveKey(key.host, key.id) }
-        retireFiles(key.host, attached.map { it.id })
+        retireFiles(key.host, knownAttached)
         save {
-            val ids = (attached.map { it.id } + attachmentIds(key.host, key.id)).toSet()
+            val ids = (knownAttached + attachmentIds(key.host, key.id)).toSet()
             deleteConversation(key)
             ui {
                 retireFiles(key.host, ids)
@@ -2705,6 +2710,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (folded.remove(hostFold(name))) settings.edit { putStringSet("folded", folded.toSet()) }
         val ids = conversations.filter { it.host == name }.map { it.id }.toSet()
         val attached = ids.flatMap { lines[it].orEmpty() }.flatMap { it.attachments }
+        val heldAttached = heldTasks.cards.values
+            .filter { it.host == name }
+            .flatMap { it.ask?.attachments.orEmpty() }
+            .map { it.id }
+        val knownAttached = (attached.map { it.id } + heldAttached).toSet()
         unreadable.remove(name)
         outgoing.files.forgetHost(name)
         outgoing.forget(ids)
@@ -2720,11 +2730,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         reads.edit { ids.forEach { remove(it) } }
         // Every file of the host, those of lines not read into memory included.
+        retireFiles(name, knownAttached)
         fetching.keys.removeAll { it.host == name }
         asked.values.removeAll { it.host == name }
         files.keys.filter { it.host == name }.forEach { files.remove(it) }
         // The files, off the main thread, after what is queued: those of the
-        // messages shown, and those of messages kept but not read yet (the
+        // messages shown, held cards, and messages kept but not read yet (the
         // second pass of the read may not have ended, or failed), before the
         // store forgets them ([forget] queues that next).
         saving.execute {
@@ -2733,7 +2744,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             } catch (e: android.database.SQLException) {
                 emptyList()
             }
-            (attached.map { it.id } + kept).toSet().forEach { id -> attachmentFolder(name, id)?.deleteRecursively() }
+            val fileIds = (knownAttached + kept).toSet()
+            ui {
+                retireFiles(name, fileIds)
+                // Run after queued attachment writes on their own executor.
+                disk.execute { fileIds.forEach { attachmentFolder(name, it)?.deleteRecursively() } }
+            }
         }
         forget(name)
         return told
