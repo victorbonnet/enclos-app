@@ -14,8 +14,10 @@ import androidx.annotation.RequiresPermission
 
 /**
  * The open microphone of voice mode: 16 kHz mono 16-bit PCM from the
- * source Android tunes for conversation, with its echo canceller and noise
- * suppressor where the phone has them, read a frame at a time on a thread
+ * source Android gives speech recognition, whose loudness it defines for
+ * every phone ([TurnSettings.minLevel]; the source for calls is tuned for a
+ * phone held to the ear, and defines none), with the phone's echo canceller
+ * and noise suppressor where it has them, read a frame at a time on a thread
  * of its own and given to a [TurnDetector]. Nothing it records is kept
  * beyond the turn being spoken, which is handed to [onEvent] on the main
  * thread; nothing is written to the phone's storage.
@@ -47,6 +49,14 @@ internal class VoiceCapture(
     /** How loud the microphone's last frame was, from 0 (silence) to 1 (loud speech): what the voice view moves with. Never its sound. */
     @Volatile var level = 0f
         private set
+
+    /** Whether the microphone has given nothing but zeros for three seconds: a real one never does, even in silence. */
+    @Volatile var silent = false
+        private set
+
+    /** The last second's loudest level, the room's and the bar of speech. */
+    @Volatile var hearing: String? = null
+        private set
     private var thread: Thread? = null
 
     /** Opens the microphone. The person granted it before ([Manifest.permission.RECORD_AUDIO]). */
@@ -77,7 +87,7 @@ internal class VoiceCapture(
         if (least <= 0) return tell(onFailed)
         val record = try {
             // Half a second of room, so a slow moment on this thread loses no sound.
-            AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, settings.sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(least, settings.sampleRate))
+            AudioRecord(MediaRecorder.AudioSource.VOICE_RECOGNITION, settings.sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(least, settings.sampleRate))
         } catch (e: IllegalArgumentException) {
             return tell(onFailed)
         }
@@ -95,6 +105,8 @@ internal class VoiceCapture(
             var frames = 0
             var peak = 0.0
             var deaf = false
+            var zeros = 0
+            var loudest = 0.0
             while (running) {
                 val frame = ShortArray(samples)
                 var got = 0
@@ -129,8 +141,14 @@ internal class VoiceCapture(
                 }
                 deaf = false
                 val loud = rms(frame)
-                // Speech near the phone is a few thousand; the square root keeps quiet speech visible.
-                level = kotlin.math.sqrt(loud / 4_000.0).coerceIn(0.0, 1.0).toFloat()
+                level = shownLevel(loud)
+                zeros = if (loud == 0.0) zeros + 1 else 0
+                silent = zeros >= settings.frames(SILENT_MS)
+                loudest = maxOf(loudest, loud)
+                if (frames % 50 == 0) {
+                    hearing = "mic ${loudest.toInt()} · room ${detector.noise.toInt()} · speech from ${detector.bar.toInt()}"
+                    loudest = 0.0
+                }
                 peak = maxOf(peak, loud)
                 // Every five seconds, levels only: whether the microphone gives sound, and the room it is compared with.
                 if (frames % 250 == 0) {
@@ -154,5 +172,9 @@ internal class VoiceCapture(
             runCatching { record.stop() }
             record.release()
         }
+    }
+
+    private companion object {
+        const val SILENT_MS = 3_000
     }
 }

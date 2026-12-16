@@ -29,6 +29,10 @@ internal interface VoicePhone {
     fun stopListening()
     /** How loud the microphone hears now, from 0 to 1; 0 while it is closed. */
     val level: Float get() = 0f
+    /** Whether the open microphone has given nothing but zeros for a while: the phone's microphone access is off, or another app holds it. */
+    val silent: Boolean get() = false
+    /** The microphone's loudest level of the last second, the room's, and what counts as speech: levels only, for a test build. */
+    val hearing: String? get() = null
 
     /** Plays [file], then calls [done] once: whether it played, or could not be. */
     fun play(file: File, done: (played: Boolean) -> Unit)
@@ -57,6 +61,8 @@ internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
     }
 
     override val level: Float get() = capture?.level ?: 0f
+    override val silent: Boolean get() = capture?.silent ?: false
+    override val hearing: String? get() = capture?.hearing
 
     @Volatile private var privateAt = 0L
     @Volatile private var privateNow = false

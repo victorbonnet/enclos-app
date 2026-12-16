@@ -59,6 +59,31 @@ class VoiceTurnsTest {
         assertTrue("then it listens again", detector.hear(room(2_000)).isEmpty())
     }
 
+    @Test fun speech_at_arms_length_in_a_quiet_room_is_a_turn() {
+        val detector = TurnDetector(settings)
+        // Android's recognition microphone gives 2,500 for 90 dB: a quiet room is under 10, a calm voice at arm's length about 100.
+        detector.hear(room(2_000, level = 8))
+        assertEquals(listOf(TurnEvent.Started), detector.hear(voice(2_000, peak = 150, room = 8)))
+        val turn = detector.hear(room(1_400, level = 8)).single() as TurnEvent.Turn
+        assertTrue("${ms(turn.pcm)} ms", ms(turn.pcm) in 2_300..2_700)
+        assertTrue("the room alone starts nothing", detector.hear(room(10_000, level = 8)).isEmpty())
+    }
+
+    @Test fun a_quiet_clip_is_sent_louder_and_a_loud_one_as_it_is() {
+        val quiet = louder(shortArrayOf(0, 1_000, -2_000))
+        assertEquals(listOf<Short>(0, 8_000, -16_000), quiet.toList())
+        assertEquals("at most 20 times", listOf<Short>(200, -200), louder(shortArrayOf(10, -10)).toList())
+        val loud = shortArrayOf(20_000, Short.MIN_VALUE)
+        assertEquals(loud.toList(), louder(loud).toList())
+        assertEquals(listOf<Short>(0, 0), louder(ShortArray(2)).toList())
+    }
+
+    @Test fun the_view_moves_with_speech_at_arms_length() {
+        assertEquals(0f, shownLevel(10.0), 0f)
+        assertTrue(shownLevel(150.0) in 0.3f..0.6f)
+        assertEquals(1f, shownLevel(5_000.0), 0f)
+    }
+
     @Test fun a_click_or_a_cough_starts_nothing() {
         val detector = TurnDetector(settings)
         detector.hear(room(1_000))

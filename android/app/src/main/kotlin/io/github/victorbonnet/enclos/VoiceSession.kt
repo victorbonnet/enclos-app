@@ -114,6 +114,12 @@ internal class VoiceSession(
     /** How loud the microphone hears now, from 0 to 1: what the voice view moves with. */
     val level: Float get() = if (muted) 0f else phone.level
 
+    /** The microphone is open and gives no sound at all: the phone, or another app, keeps it closed to this one. */
+    val silent: Boolean get() = !muted && phone.silent
+
+    /** What the microphone hears, in numbers, for a test build's view. */
+    val hearing: String? get() = if (muted) null else phone.hearing
+
     /** Closes the microphone ([on]) or opens it again; what was being said when it closes is dropped. */
     fun mute(on: Boolean) {
         if (mode == null || on == muted) return
@@ -132,7 +138,7 @@ internal class VoiceSession(
                     TurnEvent.Dropped -> step { speechDropped() }
                     is TurnEvent.Turn -> {
                         val room = turns.size < MOST_WAITING
-                        step { turnRecorded(wav(event.pcm), room) }
+                        step { turnRecorded(wav(louder(event.pcm)), room) }
                     }
                 }
             },

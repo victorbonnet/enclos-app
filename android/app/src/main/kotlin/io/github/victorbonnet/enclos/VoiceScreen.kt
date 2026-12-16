@@ -25,6 +25,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -52,6 +53,7 @@ import io.github.victorbonnet.enclos.ui.Markdown
 import io.github.victorbonnet.enclos.ui.Type
 import io.github.victorbonnet.enclos.ui.animationsOff
 import io.github.victorbonnet.enclos.ui.palette
+import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
 
@@ -92,6 +94,7 @@ fun VoiceScreen(model: AppModel, id: String, back: () -> Unit) {
         model.agentLabel("${conversation.host}/${conversation.agent}"), model.voice.state,
         onTap = model.voice::tapped, onStop = back,
         muted = model.voice.muted, onMute = { model.voice.mute(!model.voice.muted) }, level = { model.voice.level },
+        silent = { model.voice.silent }, hearing = { if (BuildConfig.DEBUG) model.voice.hearing else null },
     )
 }
 
@@ -100,8 +103,19 @@ fun VoiceScreen(model: AppModel, id: String, back: () -> Unit) {
 internal fun VoiceView(
     agent: String, state: VoiceState, onTap: () -> Unit, onStop: () -> Unit,
     muted: Boolean = false, onMute: () -> Unit = {}, level: () -> Float = { 0f },
+    silent: () -> Boolean = { false }, hearing: () -> String? = { null },
 ) {
     val p = palette
+    // Read twice a second: the capture's thread keeps them, not the screen's state.
+    var noSound by remember { mutableStateOf(silent()) }
+    var numbers by remember { mutableStateOf(hearing()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            noSound = silent()
+            numbers = hearing()
+            delay(500)
+        }
+    }
     val phase = voicePhaseLabel(state, muted)
     val speaking = state.phase == VoicePhase.Speaking && !state.paused
     Column(
@@ -121,6 +135,8 @@ internal fun VoiceView(
             )
         }
         Text(phase, style = Type.label, color = if (state.phase == VoicePhase.Hearing && !muted) p.accent else p.textMuted, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics { })
+        // A test build says what the microphone hears: a phone that hears nobody is told from a threshold set wrong.
+        numbers?.let { Text(it, style = Type.code, color = p.textFaint, textAlign = TextAlign.Center, modifier = Modifier.clearAndSetSemantics { }) }
         Gap(16.dp)
         Column(
             Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
@@ -135,6 +151,10 @@ internal fun VoiceView(
                 Glyph(Glyphs.inbox, p.accent)
                 Text("Waiting for you on screen: a question or an approval, answered in the conversation.", style = Type.small, color = p.text)
             }
+            if (noSound && !muted && !state.paused) Text(
+                "The phone gives this app no sound from the microphone. Check that microphone access is on in the phone's quick settings, and that no other app is recording.",
+                style = Type.small, color = p.text, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
             state.problem?.let { Text(it, style = Type.small, color = p.textMuted, textAlign = TextAlign.Center, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
             state.heard?.let { said -> Text(said, style = Caption, color = p.textMuted, textAlign = TextAlign.Center) }
             // Its words, without the marks of its markdown: read at a glance, not studied.

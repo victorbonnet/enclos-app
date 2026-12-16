@@ -25,9 +25,13 @@ internal data class TurnSettings(
     val minSpeechMs: Int = 400,
     /** Silence kept after the last speech. */
     val tailMs: Int = 200,
-    /** Speech is this many times louder than the room's noise, and never quieter than [minLevel]. */
+    /**
+     * Speech is this many times louder than the room's noise, and never quieter than [minLevel].
+     * Android has its recognition microphone give an RMS of 2,500 for 90 dB of sound: speech at
+     * arm's length, 60 to 70 dB, is 80 to 250, and a quiet room under 10.
+     */
     val overNoise: Double = 3.0,
-    val minLevel: Double = 250.0,
+    val minLevel: Double = 60.0,
     val overNoiseWhilePlaying: Double = 5.0,
     val minLevelWhilePlaying: Double = 1_500.0,
 ) {
@@ -77,6 +81,9 @@ internal class TurnDetector(private val settings: TurnSettings = TurnSettings())
         levels.clear()
         onset = 0; gap = 0; silent = 0
     }
+
+    /** What speech must be louder than now, with nothing playing. */
+    val bar: Double get() = bar(playing = false)
 
     /** What speech must be louder than, in the room as it is known. */
     private fun bar(playing: Boolean) =
@@ -137,6 +144,21 @@ internal fun rms(frame: ShortArray): Double {
     var sum = 0.0
     for (s in frame) sum += s.toDouble() * s
     return sqrt(sum / frame.size)
+}
+
+/** How loud [level] (a frame's [rms]) shows, from 0 to 1, as the ear has it: a quiet room is 0, speech at arm's length near a half, a raised voice 1. */
+internal fun shownLevel(level: Double): Float =
+    if (level <= QUIET) 0f else (kotlin.math.ln(level / QUIET) / kotlin.math.ln(LOUD / QUIET)).coerceIn(0.0, 1.0).toFloat()
+
+private const val QUIET = 20.0
+private const val LOUD = 2_000.0
+
+/** [pcm] made louder, so that speech from arm's length is heard by a speech-to-text: its peak near half of full scale, at most 20 times louder, never quieter. */
+internal fun louder(pcm: ShortArray): ShortArray {
+    val peak = pcm.maxOfOrNull { kotlin.math.abs(it.toInt()) } ?: 0
+    if (peak == 0) return pcm
+    val gain = (16_000.0 / peak).coerceAtMost(20.0)
+    return if (gain <= 1.0) pcm else ShortArray(pcm.size) { (pcm[it] * gain).toInt().toShort() }
 }
 
 /** [pcm] (mono, 16-bit) as a WAV file's bytes: the 44-byte header, then the samples, least significant byte first. */
