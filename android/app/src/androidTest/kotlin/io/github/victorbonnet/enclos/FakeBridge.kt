@@ -200,14 +200,14 @@ internal class NoiseResponder(private val staticPrivate: ByteArray) {
 }
 
 /**
- * OkHttp's platform hook, for the test process only: cleartext to the
- * loopback address, where [FakeBridge] listens. The app's network security
- * policy refuses cleartext everywhere (no config file: the default for its
- * target SDK), and nothing in the app is changed for this.
+ * OkHttp's platform hook for cleartext to the fake listener in the test process.
  */
-internal class LoopbackCleartext(private val original: Platform) : Platform() {
+internal class LoopbackCleartext(
+    private val original: Platform,
+    private val address: String = "127.0.0.1",
+) : Platform() {
     override fun isCleartextTrafficPermitted(hostname: String): Boolean =
-        hostname == "127.0.0.1" || original.isCleartextTrafficPermitted(hostname)
+        hostname == address || original.isCleartextTrafficPermitted(hostname)
 }
 
 /**
@@ -280,16 +280,17 @@ internal class FakeBridge(
     private val script: BridgeScript,
     /** How long [close] waits for the bridge's threads to end, in all. */
     private val closeWithinMillis: Long = 5_000,
+    private val listenAddress: String = "127.0.0.1",
     /** A test control for failing either constructor stage. */
     beforeStartupStep: (String) -> Unit = {},
 ) : Closeable {
     private val server = try {
         beforeStartupStep("listener bind")
-        ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        ServerSocket(0, 8, InetAddress.getByName(listenAddress))
     } catch (t: Throwable) {
         throw startupFailure("listener bind", t)
     }
-    val url: String get() = "http://127.0.0.1:${server.localPort}"
+    val url: String get() = "http://$listenAddress:${server.localPort}"
     private val authenticated = LinkedBlockingQueue<Session>()
     val sessions = CopyOnWriteArrayList<Session>()
     /** What went wrong on the bridge's side, for the test's messages: never a product result. */
