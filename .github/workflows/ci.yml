@@ -105,13 +105,31 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # What ships in the app: no exception
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-      # The binding generator, a build tool, with its one documented exception
-      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          # cargo-deny reads the deny.toml next to this manifest
-          manifest-path: tools/uniffi-bindgen/Cargo.toml
+          persist-credentials: false
+      - name: Install cargo-deny 0.22.2
+        shell: bash
+        run: |
+          if [[ "$(uname -s)-$(uname -m)" != Linux-x86_64 ]]; then
+            echo "cargo-deny 0.22.2 requires a Linux x86_64 runner for this job" >&2
+            exit 1
+          fi
+
+          release=cargo-deny-0.22.2-x86_64-unknown-linux-musl
+          archive="$release.tar.gz"
+          cd "$(mktemp -d "$RUNNER_TEMP/cargo-deny.XXXXXX")"
+          curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --output "$archive" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/$archive"
+          # Digest from the matching upstream .tar.gz.sha256 release asset.
+          printf '%s  %s\n' 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf "$archive" |
+            sha256sum --check --strict
+          tar -xzf "$archive" --strip-components=1 "$release/cargo-deny"
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: rustup toolchain install
+      # What ships in the app: no exception
+      - run: cargo-deny --log-level warn --manifest-path ./Cargo.toml --all-features check
+      # The binding generator uses its own deny.toml and lockfile.
+      - run: cargo-deny --log-level warn --manifest-path tools/uniffi-bindgen/Cargo.toml --all-features check
 
   ci-ok:
     if: always()
