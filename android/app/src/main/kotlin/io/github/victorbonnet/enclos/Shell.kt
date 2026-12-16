@@ -210,8 +210,8 @@ internal fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
                     .semantics { contentDescription = if (option == View.Conversations) "Conversations" + if (waiting > 0) ", $waiting needs you" else "" else "Agents" },
                 contentAlignment = Alignment.Center,
             ) {
-                // The room of the badge's widest count ("99+", as the switch drew it before; narrower at a
-                // text size where that would crowd the top bar, see COUNT_ROOM_MAX), laid out in
+                // The room of three exact digits ("999", keeping the switch ~140 dp wide at default text size;
+                // capped at large text sizes so it never crowds the top bar, see COUNT_ROOM_MAX), laid out in
                 // both halves whether a count shows or not and never drawn or read: the halves are the same
                 // width, and keep it as the count comes, changes and goes. The count shown is the exact
                 // number within that room, a longer one in smaller text, never cut; the agents' glyph is
@@ -225,20 +225,21 @@ internal fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
 }
 
 /**
- * The room [ViewSwitch] keeps for its count, in each half so the two match: the badge's own widest, "99+",
- * so the switch stays compact. At a text size where "99+" is wider than [COUNT_ROOM_MAX], the room is that
- * and no more ("99+" laid out in it in smaller text), and the count shown fits it the same way.
+ * The room [ViewSwitch] keeps for its count, in each half so the two match: three exact digits ("999"),
+ * so counts through 999 fit at `small` and the switch stays ~140 dp wide at default text size. At a text
+ * size where "999" is wider than [COUNT_ROOM_MAX], the room is that and no more ("999" laid out in it in
+ * smaller text), and the count shown fits it the same way.
  */
-private const val COUNT_ROOM = "99+"
+private const val COUNT_ROOM = "999"
 
 /**
  * The widest the count's room gets, however large the person's text: what keeps the switch, beside the top
  * bar's two 48 dp buttons, within the narrowest phone (320 dp). That line leaves the switch 320 − 24 − 96 =
- * 200 dp; less its 10 dp of padding and gap, 95 dp a half; less the half's 57 dp (padding, glyph, gap, the
- * count's pill), 38 dp. A 34 dp cap leaves room for per-item pixel rounding at fractional densities. Only
+ * 200 dp; less its 10 dp of padding and gap, 95 dp a half; less the half's 41 dp (padding, glyph, gap, the
+ * count's pill), 54 dp. A 50 dp cap leaves room for per-item pixel rounding at fractional densities. Only
  * the count's text grows with text size, so this caps the switch's width at every size.
  */
-private val COUNT_ROOM_MAX = 34.dp
+private val COUNT_ROOM_MAX = 50.dp
 
 /**
  * The count's text size: `small` whenever it fits its room, else the largest that does, half a point at a
@@ -267,7 +268,7 @@ private data object CountSize : TextAutoSize {
 private fun ViewSwitchContent(icon: ImageVector, tint: Color, count: String?, modifier: Modifier = Modifier) {
     val p = palette
     Row(
-        modifier.padding(horizontal = 10.dp),
+        modifier.padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
     ) {
@@ -275,12 +276,12 @@ private fun ViewSwitchContent(icon: ImageVector, tint: Color, count: String?, mo
         if (count != null) Text(
             count, style = Type.small, color = p.accent, maxLines = 1, softWrap = false,
             autoSize = CountSize,
-            // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too. On the
-            // selected half the pill meets the half's own `surface`, so it shows the same, and selecting
-            // either half leaves the count, and the switch, at one size.
-            // The room's cap holds for the hidden "99+" and the count alike: within it, either is laid out
+            // Compact design B: the count keeps a tight `surface` pill on the unselected half too (so accent
+            // text stays on its own fill over glass). On the selected half the pill meets the half's own
+            // `surface`, and selecting either half leaves the count and the switch at one size.
+            // The room's cap holds for the hidden "999" and the count alike: within it, either is laid out
             // in smaller text (CountSize), never cut.
-            modifier = Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp).widthIn(max = COUNT_ROOM_MAX),
+            modifier = Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 2.dp).widthIn(max = COUNT_ROOM_MAX),
         )
     }
 }
