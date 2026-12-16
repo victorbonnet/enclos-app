@@ -1696,7 +1696,8 @@ class ConversationDayCardsTest {
         "Synthetic unlinked title" to "held: Synthetic unlinked title",
         "Resume task" to "control: Resume task",
         "View task" to "control: View task",
-        "t_synthetic Synthetic event title" to "task line: Synthetic event title",
+        // A task line is named by its title alone, never its id.
+        "Synthetic event title" to "task line: Synthetic event title",
     )
     /** The cards' texts that come from the sandbox, drawn as markdown or selectable: matched within what is drawn. */
     private val bodies = listOf("Synthetic card question", "Synthetic approval request", "Synthetic held title", "Synthetic unlinked title")
