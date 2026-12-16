@@ -345,7 +345,7 @@ class HeldTaskClient(
     }
 
     /** Whether this very card was received on [HeldTask.host]'s current connection. */
-    private fun verified(card: HeldTask): Boolean {
+    internal fun verified(card: HeldTask): Boolean {
         val generation = generations[card.host] ?: return false
         return cards[card.key] == card &&
             seen[card.key]?.let { it.generation == generation && it.revision == card.revision } == true

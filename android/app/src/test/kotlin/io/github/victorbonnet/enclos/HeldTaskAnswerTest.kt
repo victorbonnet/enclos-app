@@ -57,6 +57,30 @@ class HeldTaskAnswerTest {
         assertEquals(legacy, HeldTask.from("mac", withAttachments(JSONArray())))
     }
 
+    @Test fun negotiation_can_restore_files_to_the_exact_cached_legacy_projection() {
+        val base = heldFromFixture()
+        val file = Attachment("held-a", "image/png", "Photo.png", 42)
+        val current = base.copy(ask = base.ask!!.copy(blocked = "A".repeat(400), attachments = listOf(file)))
+        val warning = "Files cannot be shown with this question."
+        val legacy = current.copy(ask = current.ask!!.copy(
+            blocked = warning + "\n" + "A".repeat(400 - warning.length - 1), attachments = emptyList(),
+        ))
+        assertEquals(current, newestHeldTask(legacy, current))
+        assertEquals(current, newestHeldTask(current, legacy))
+        val differentChoices = current.copy(ask = current.ask.copy(choices = listOf("Different choice")))
+        assertEquals(legacy, newestHeldTask(legacy, differentChoices))
+        val differentId = current.copy(ask = current.ask.copy(attachments = listOf(file.copy(id = "held-b"))))
+        assertEquals(current, newestHeldTask(current, differentId))
+        val client = HeldTaskClient(send = { true }, connected = { true }, accepts = { it.belongsTo(home) },
+            changed = {}, later = { _, _ -> })
+        client.merge(legacy, cached = true)
+        client.authenticated(current.host, answers = true)
+        client.merge(current)
+        client.synced(current.host)
+        assertEquals(current, client.cards[current.key])
+        assertTrue(client.verified(current))
+    }
+
     @Test fun malformed_attachment_metadata_refuses_the_card() {
         fun entry() = JSONObject("""{"id":"held-a","mime":"image/png","name":"Photo.png","size":42}""")
         val malformed = listOf(
