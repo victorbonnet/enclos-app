@@ -168,9 +168,32 @@ class HeldQuestionGalleryTest {
         }
 
     @Test
+    fun failed_image_page_can_move_to_the_previous_and_next_images() {
+        val third = second.copy(id = "held-third", name = "third.png")
+        fixture(attachments = listOf(first, second, third), failed = setOf(second)) { _, _ ->
+            val failedPage = compose.onNode(
+                SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions) and
+                    hasAnyDescendant(hasText(second.shownName)),
+            )
+            image(first.shownName).action("Next image")
+            compose.onNodeWithText("Image 2 of 3").assertIsDisplayed()
+            compose.onNodeWithText("Attachment unavailable").assertIsDisplayed()
+            failedPage.action("Previous image")
+            compose.onNodeWithText("Image 1 of 3").assertIsDisplayed()
+            image(first.shownName).action("Next image")
+            compose.onNodeWithText("Image 2 of 3").assertIsDisplayed()
+            failedPage.action("Next image")
+            compose.onNodeWithText("Image 3 of 3").assertIsDisplayed()
+            image(third.shownName).assertIsDisplayed()
+        }
+    }
+
+    @Test
     fun offline_missing_has_no_download_and_keeps_choices_visible() =
         fixture(attachments = listOf(first), offline = true, missing = setOf(first)) { _, bridge ->
-            compose.onNodeWithText("Retry").assertIsNotEnabled()
+            compose.onNodeWithText("Attachment unavailable offline").assertIsDisplayed()
+            compose.onNodeWithText("Retry").assertDoesNotExist()
+            compose.onNodeWithText("Load attachment").assertDoesNotExist()
             compose.onNodeWithText("Request changes").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
             assertEquals(emptyList<Any>(), bridge.ofType("attachment.get"))
         }

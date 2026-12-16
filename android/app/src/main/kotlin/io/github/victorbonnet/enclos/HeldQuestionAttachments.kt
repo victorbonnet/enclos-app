@@ -174,11 +174,13 @@ private fun AttachmentRow(
                     else -> "Attachment unavailable"
                 }
                 Text(status, style = Type.small, color = p.textMuted)
-                val label = if (load) "Load attachment" else "Retry"
-                ActionButton(
-                    label, Modifier.fillMaxWidth().semantics { contentDescription = "$label ${attachment.shownName}" },
-                    enabled = canFetch, wrap = true, onClick = fetch,
-                )
+                if (!offline) {
+                    val label = if (load) "Load attachment" else "Retry"
+                    ActionButton(
+                        label, Modifier.fillMaxWidth().semantics { contentDescription = "$label ${attachment.shownName}" },
+                        enabled = canFetch, wrap = true, onClick = fetch,
+                    )
+                }
             }
         }
     }
