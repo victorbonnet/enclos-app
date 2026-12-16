@@ -74,21 +74,25 @@ class FileSendJourneyTest {
         // Refuse before launching any Activity or touching a model on a configured/paired app.
         check(!PushSetup.configured) { "Use the push-disabled disposable test pair." }
         check(context.getSharedPreferences("hosts", Context.MODE_PRIVATE).getString("hosts", "[]") == "[]") { "Use an empty disposable emulator." }
-        val dir = File(context.cacheDir, "file-journey-${UUID.randomUUID()}").apply { mkdirs() }
-        val photo = File(dir, "sunrise.jpg")
-        val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(android.graphics.Color.CYAN)
-        try { photo.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) } } finally { bitmap.recycle() }
-        val pdf = File(dir, "report.pdf").apply { writeText("%PDF-1.4\n1 0 obj <</Type/Catalog>> endobj\n%%EOF") }
-        val python = File(dir, "example.py").apply { writeText("print('hello')\n") }
+        val cleanup = OwnedMainActivityCleanup.captureBeforeLaunch(runner)
+        var dir: File? = null
         var activity: MainActivity? = null
         var model: AppModel? = null
         var c = Conversation("fixture-files", "box/agent", "file-journey-${UUID.randomUUID()}")
         var key = FileKey(c.host, c.id)
         val frames = Collections.synchronizedList(mutableListOf<JSONObject>())
         val connection = BridgeConnection("https://example.invalid", ByteArray(32), { error("No network") }, { error("No handshake") }, {}, {}, {})
+        var primaryFailure: Throwable? = null
         try {
-            activity = runner.startActivitySync(Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) as MainActivity
+            val fixtureDir = File(context.cacheDir, "file-journey-${UUID.randomUUID()}").apply { mkdirs() }
+            dir = fixtureDir
+            val photo = File(fixtureDir, "sunrise.jpg")
+            val bitmap = Bitmap.createBitmap(24, 24, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.CYAN)
+            try { photo.outputStream().use { assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it)) } } finally { bitmap.recycle() }
+            val pdf = File(dir, "report.pdf").apply { writeText("%PDF-1.4\n1 0 obj <</Type/Catalog>> endobj\n%%EOF") }
+            val python = File(dir, "example.py").apply { writeText("print('hello')\n") }
+            activity = cleanup.launch()
             runner.runOnMainSync { model = ViewModelProvider(activity!!)[AppModel::class.java] }
             until("model cache did not load") { model!!.ready }
             val m = model!!
@@ -219,17 +223,30 @@ class FileSendJourneyTest {
             until("original camera destination was not deleted") { !capture.exists() }
             assertTrue("the original URI must no longer open", runCatching { context.contentResolver.openInputStream(uri)?.use { it.read() } }.isFailure)
             println("CAMERA ACCEPTED: external camera rotated; original destination prepared and deleted. Process death NOT RUN.")
+        } catch (t: Throwable) {
+            primaryFailure = t
+            throw t
         } finally {
-            runner.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE)
-            runner.runOnMainSync {
-                model?.let { m -> m.outgoing.files.forget(key); m.conversations.removeAll { it.id == c.id }; m.agents.removeAll { it.host == c.host }; m.links.remove(c.host); field<MutableMap<String, BridgeConnection>>(m, "connections").remove(c.host) }
-                androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
-                    .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
-                    .filterIsInstance<MainActivity>().forEach { it.finish() }
-                activity?.finish()
+            var cleanupFailure: Throwable? = null
+            fun runCleanup(action: () -> Unit) {
+                try {
+                    action()
+                } catch (t: Throwable) {
+                    if (cleanupFailure == null) cleanupFailure = t else cleanupFailure.addSuppressed(t)
+                }
             }
-            connection.close()
-            dir.deleteRecursively()
+            runCleanup { runner.uiAutomation.setRotation(android.app.UiAutomation.ROTATION_UNFREEZE) }
+            runCleanup {
+                runner.runOnMainSync {
+                    model?.let { m -> m.outgoing.files.forget(key); m.conversations.removeAll { it.id == c.id }; m.agents.removeAll { it.host == c.host }; m.links.remove(c.host); field<MutableMap<String, BridgeConnection>>(m, "connections").remove(c.host) }
+                }
+            }
+            runCleanup { cleanup.finishAndRelease(activity, model) }
+            runCleanup { connection.close() }
+            runCleanup { dir?.deleteRecursively() }
+            cleanupFailure?.let { failure ->
+                if (primaryFailure != null) primaryFailure.addSuppressed(failure) else throw failure
+            }
         }
     }
 }
