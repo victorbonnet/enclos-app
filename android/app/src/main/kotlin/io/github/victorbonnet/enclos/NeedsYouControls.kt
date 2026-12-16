@@ -9,6 +9,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -50,6 +51,8 @@ fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey?
     }
 }
 
+private const val OWNERSHIP_NOT_REPORTED = "Ownership not reported"
+
 /** A request has one review surface, separate from the conversation history. */
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
@@ -71,6 +74,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
     val indexFresh = model.needsYou.freshHosts[current.host] == true
     // A bridge that takes answers gets the answer layout (enclos ADR 0073); an older one the layout before it.
     val answerLayout = heldCard != null && model.heldTasks.answersOn(heldCard.host)
+    val unknownOwner = current.kind == "held_task" && current.waitsOn == WaitsOn.Unknown
     val sheet = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)
     androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = { model.focusedRequest = null }, sheetState = sheet,
@@ -89,10 +93,23 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Needs you", style = Type.label, color = palette.accent)
-                if (current.kind == "held_task") heldSheetTag(model.heldTasks, heldCard, current)?.let { (tag, emphasized) -> StatusTag(tag, emphasized) }
+                if (current.kind == "held_task") {
+                    heldSheetTag(model.heldTasks, heldCard, current)?.let { (tag, emphasized) ->
+                        if (!unknownOwner || tag != OWNERSHIP_NOT_REPORTED) StatusTag(tag, emphasized)
+                    }
+                }
             }
             val label = current.agent?.let { model.agentLabel("${current.host}/$it") } ?: "Policy request"
             Text(if (answerLayout && heldCard != null) heldTaskHeader(label, heldCard) else label, style = Type.name, color = palette.text)
+            if (unknownOwner) {
+                val title = heldCard?.title ?: current.summary
+                if (answerLayout && heldCard.ask == null) {
+                    SelectionContainer { Text(title, style = Type.heading, color = palette.text) }
+                } else {
+                    Text(title, style = Type.heading, color = palette.text)
+                }
+                Text(OWNERSHIP_NOT_REPORTED, style = Type.label, color = palette.text)
+            }
             val held = heldCard?.state == HeldTaskState.Held
             val rowGate = if (heldCard == null && agentKey != null) {
                 model.quietDecisions.gateForRowWithoutCard(current, indexFresh)
@@ -117,10 +134,11 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                 "held_task" -> {
                     val card = heldCard
                     if (card == null) {
-                        Text(current.summary, style = Type.small, color = palette.text)
+                        if (!unknownOwner) Text(current.summary, style = Type.small, color = palette.text)
                     } else if (answerLayout) {
                         HeldTaskAnswerPanel(
                             model.heldTasks, card, lastChecked = current.observedAt, showQuietReason = false,
+                            showTaskTitle = !unknownOwner,
                             lastKnownPerson = current.availability != null && current.waitsOn == WaitsOn.Person &&
                                 current.version == "held:${card.revision}",
                         ) {
@@ -132,7 +150,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                             RequestFooter(model, current, openChat)
                         }
                     } else {
-                        Text(card.title, style = Type.name, color = palette.text)
+                        if (!unknownOwner) Text(card.title, style = Type.name, color = palette.text)
                         if (model.heldTasks.showsNoQuestion(card)) {
                             Text(HELD_NO_QUESTION, style = Type.body, color = palette.text)
                         }
@@ -328,7 +346,7 @@ fun StatusTag(text: String, emphasized: Boolean = false) {
  */
 internal fun requestTag(item: OpenItem): Pair<String, Boolean>? = when (item.kind) {
     "held_task" -> when (item.waitsOn) {
-        WaitsOn.Unknown -> "Ownership not reported" to false
+        WaitsOn.Unknown -> OWNERSHIP_NOT_REPORTED to false
         else -> "Waiting on you" to true
     }
     "question" -> "Question" to false

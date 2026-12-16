@@ -60,6 +60,7 @@ fun HeldTaskAnswerPanel(
     /** The matching cached snapshot last reported this as a person-directed hold. */
     lastKnownPerson: Boolean = false,
     showQuietReason: Boolean = true,
+    showTaskTitle: Boolean = true,
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val p = palette
@@ -85,7 +86,9 @@ fun HeldTaskAnswerPanel(
             )
         }
         // The agent wrote the decision and what is blocked; a card no agent wrote shows the runtime's title and reason.
-        SelectionContainer { Text(ask?.decision ?: card.title, style = Type.heading, color = p.text) }
+        if (ask != null || showTaskTitle) {
+            SelectionContainer { Text(ask?.decision ?: card.title, style = Type.heading, color = p.text) }
+        }
         if (card.state == HeldTaskState.Answered) {
             Text(answeredLine(card), style = Type.body, color = p.text)
         } else {
