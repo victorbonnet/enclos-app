@@ -224,6 +224,28 @@ class QuietDecisionSurfacesTest {
         checkUnknownAvailabilityRecovery()
     }
 
+    @Test fun a_missing_ask_is_only_described_as_current_after_the_owner_and_state_are_verified() {
+        connect()
+        val noAsk = card.copy(ask = null, revision = 4)
+        assertTrue(model.heldTasks.merge(noAsk))
+        row(1, "current", cardRevision = 4, owner = WaitsOn.Unknown)
+        showSheet()
+        compose.runOnIdle { status("current", resume = true) }
+        compose.onNodeWithText("Ownership not reported").assertExists()
+        compose.onNodeWithText("No answer or Resume is available.").assertExists()
+        compose.onNodeWithText("Refresh").assertIsEnabled()
+        compose.onNodeWithText(HELD_NO_QUESTION).assertDoesNotExist()
+        compose.onNodeWithText(ASK_AGENT).assertDoesNotExist()
+        compose.onNodeWithText("Resume task").assertDoesNotExist()
+
+        compose.runOnIdle { row(2, "current", cardRevision = 4) }
+        compose.onNodeWithText(HELD_NO_QUESTION).assertDoesNotExist()
+        compose.runOnIdle { status("current") }
+        compose.onNodeWithText(HELD_NO_QUESTION).assertExists()
+        compose.onNodeWithText(ASK_AGENT).assertIsEnabled()
+        compose.onNodeWithText("Refresh").assertDoesNotExist()
+    }
+
     @Test fun unknown_availability_on_a_stale_index_offers_live_recovery_without_a_card() {
         connect()
         model.heldTasks.cards.remove(card.key)

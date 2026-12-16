@@ -278,6 +278,12 @@ class HeldTaskClient(
     /** Why a quiet snapshot card's actions are off, or null (a legacy card, or nothing off). */
     fun quietReason(card: HeldTask): String? = quiet(card)?.why
 
+    /** Whether the sheet can describe the lack of a question as current. */
+    internal fun showsNoQuestion(card: HeldTask): Boolean =
+        card.state == HeldTaskState.Held && card.ask == null && card.key !in gone &&
+            card.key !in unreadable && live(card.host) && fresh[card.host] == true &&
+            verified(card) && quietReason(card) == null
+
     /** Whether the request sheet can offer a fresh index and status for a held decision. */
     fun needsDecisionRefresh(card: HeldTask): Boolean =
         card.state == HeldTaskState.Held && card.key !in gone && quiet(card)?.refreshSuggested == true

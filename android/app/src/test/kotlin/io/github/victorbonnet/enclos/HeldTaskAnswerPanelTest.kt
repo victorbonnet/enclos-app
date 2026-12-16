@@ -4,10 +4,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
@@ -26,6 +32,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /** A held task's Needs you panel (enclos ADR 0073), in Compose on Robolectric, against a client that records what it sends. */
 @RunWith(RobolectricTestRunner::class)
@@ -62,17 +69,21 @@ class HeldTaskAnswerPanelTest {
         return client
     }
 
-    private fun show(client: HeldTaskClient, card: HeldTask, lastKnownPerson: Boolean = false) {
+    private fun show(
+        client: HeldTaskClient, card: HeldTask, lastKnownPerson: Boolean = false, fontScale: Float = 1f,
+    ) {
         compose.setContent {
             // The card as the client holds it now: a result redraws the panel. The layout is
             // chosen as the Needs you sheet chooses it.
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (client.answersOn(card.host)) {
-                    HeldTaskAnswerPanel(client, client.cards[card.key] ?: card, lastKnownPerson = lastKnownPerson) {
-                        RequestSecondaryButton("View task") {}
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (client.answersOn(card.host)) {
+                        HeldTaskAnswerPanel(client, client.cards[card.key] ?: card, lastKnownPerson = lastKnownPerson) {
+                            RequestSecondaryButton("View task") {}
+                        }
+                    } else {
+                        Text("The layout before answers")
                     }
-                } else {
-                    Text("The layout before answers")
                 }
             }
         }
@@ -287,21 +298,27 @@ class HeldTaskAnswerPanelTest {
     }
 
     @Test
-    fun a_card_no_agent_wrote_shows_the_whole_reason_and_asks_the_agent_for_choices() {
+    @Config(qualifiers = "w320dp-h480dp")
+    fun a_card_no_agent_wrote_shows_the_whole_reason_and_discloses_the_agent_answer() {
         val long = "Existing decision remains unanswered: " + "both reviews hold, the coding runs are spent. ".repeat(12) + "Allow one more hour, or keep paused?"
         val card = written.copy(ask = null, reason = long)
         val client = client(card)
-        show(client, card)
+        show(client, card, fontScale = 2f)
+        compose.onNodeWithText(HELD_NO_QUESTION).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Deliver the Hermes backup fix").assertExists()
         // The reason in full, not cut to two lines, and not again under Details.
         compose.onNodeWithText(long).assertExists()
-        compose.onNodeWithText(ASK_FOR_CHOICES_HINT).assertExists()
+        compose.onNodeWithText("Sends a message and marks this task answered. It does not resume the task.")
+            .performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Resume task").assertDoesNotExist()
         compose.onNodeWithText("Details").performScrollTo().performClick()
         compose.onNodeWithText("Task t_f9f3").assertExists()
         assertEquals(1, compose.onAllNodesWithText(long).fetchSemanticsNodes().size)
-        compose.onNodeWithText(ASK_FOR_CHOICES).performScrollTo().performClick()
-        assertEquals(HeldTaskAnswer.Agent, sent.single().answer)
+        compose.onNodeWithText(ASK_AGENT).performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        val request = sent.single()
+        assertEquals(card, request.card)
+        assertEquals("held_task.answer", request.command().getString("type"))
+        assertEquals(HeldTaskAnswer.Agent, request.answer)
     }
 
     @Test
@@ -309,6 +326,7 @@ class HeldTaskAnswerPanelTest {
         val card = written.copy(ask = HeldTaskAsk("What should the release notes say?", "The notes need the person's words."))
         val client = client(card)
         show(client, card)
+        compose.onNodeWithText(HELD_NO_QUESTION).assertDoesNotExist()
         compose.onNodeWithText("Answer in your own words").assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("Say it fixes backups")
         compose.onNodeWithText("Send").performScrollTo().performClick()
@@ -367,7 +385,7 @@ class HeldTaskAnswerPanelTest {
         val client = client(card)
         show(client, card)
         compose.onNodeWithText("Asked the agent to look into it.").assertExists()
-        compose.onNodeWithText(ASK_FOR_CHOICES).assertDoesNotExist()
+        compose.onNodeWithText(ASK_AGENT).assertDoesNotExist()
         compose.onNodeWithText("Answer in your own words").assertDoesNotExist()
         compose.onNodeWithText("Details").performScrollTo().performClick()
         compose.onNodeWithText(written.reason).assertExists()
