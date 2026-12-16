@@ -39,7 +39,7 @@ class ResolvedTeamActivityDeltaScreenshotTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
     private enum class Classification { VerifiedTeamEpisode, Unknown }
-    private enum class Resolution { Reassigned, Done }
+    private enum class Resolution { ChangedQueued, Done }
 
     private val now = 1_734_000_000L
     private val title = "Update the runtime compatibility notes"
@@ -50,7 +50,7 @@ class ResolvedTeamActivityDeltaScreenshotTest {
     )
     private val event = TaskEvent("t_211", title, "lab/writer", TaskEventKind.Changed, TaskState.Queued)
     private val mixed = "Held task: $title\nThe task was waiting for review.\nAssigned to Writer.\nI also sent the release notes."
-    private val question = "Should I include the older runtime guide too?"
+    private val agentReply = "Should I include the older runtime guide too?"
 
     private fun fixture(classification: Classification, resolution: Resolution) = fixtureModel().also { model ->
         model.paired.add(fixtureHost("studio"))
@@ -60,13 +60,14 @@ class ResolvedTeamActivityDeltaScreenshotTest {
             2, "agent", mixed, "notify", now - 7_300,
             attachments = listOf(Attachment("file", "text/plain", "release-notes.txt", 192)),
         )
+        val replySequence = if (classification == Classification.VerifiedTeamEpisode) 4L else 3L
         val history = mutableListOf(
             Line(1, "person", "How is the runtime guide going?", "reply", now - 7_400),
             intro,
-            Line(3, "agent", question, "reply", now - 3_900, question = "q_211"),
+            Line(replySequence, "agent", agentReply, "reply", now - 3_900),
         )
         if (classification == Classification.VerifiedTeamEpisode) {
-            history.add(2, Line(4, "agent", "", "task_event", now - 6_800, taskEvent = event.copy(
+            history.add(2, Line(3, "agent", "", "task_event", now - 6_800, taskEvent = event.copy(
                 event = if (resolution == Resolution.Done) TaskEventKind.Done else TaskEventKind.Changed,
                 state = if (resolution == Resolution.Done) TaskState.Done else TaskState.Queued,
             )))
@@ -84,19 +85,19 @@ class ResolvedTeamActivityDeltaScreenshotTest {
         } finally { model.endFixture() }
     }
 
-    @Test fun verifiedReassignedThreadLightSmall() = draw("thread-verified-reassigned-light-small", Classification.VerifiedTeamEpisode, Resolution.Reassigned, Look(Phone.Small, false))
-    @Test fun verifiedReassignedThreadDarkSmall() = draw("thread-verified-reassigned-dark-small", Classification.VerifiedTeamEpisode, Resolution.Reassigned, Look(Phone.Small, true))
-    @Test fun verifiedReassignedThreadLightLargePhone() = draw("thread-verified-reassigned-light-large", Classification.VerifiedTeamEpisode, Resolution.Reassigned, Look(Phone.Large, false))
-    @Test fun verifiedReassignedThreadDarkLargePhone() = draw("thread-verified-reassigned-dark-large", Classification.VerifiedTeamEpisode, Resolution.Reassigned, Look(Phone.Large, true))
-    @Test fun verifiedReassignedThreadLargeTextLight() = draw("thread-verified-reassigned-light-small-font-1.3", Classification.VerifiedTeamEpisode, Resolution.Reassigned, Look(Phone.Small, false, 1.3f))
-    @Test fun verifiedReassignedThreadLargeTextDark() = draw("thread-verified-reassigned-dark-small-font-1.3", Classification.VerifiedTeamEpisode, Resolution.Reassigned, Look(Phone.Small, true, 1.3f))
-    @Test fun unknownThreadDetailsAvailable() = draw("thread-unknown-details-available-light-small", Classification.Unknown, Resolution.Reassigned, Look(Phone.Small, false))
-    @Test fun unknownProofNarrowLargeTextLight() = draw("thread-unknown-large-text-light-small", Classification.Unknown, Resolution.Reassigned, Look(Phone.Small, false, 1.3f))
-    @Test fun unknownProofNarrowLargeTextDark() = draw("thread-unknown-large-text-dark-small", Classification.Unknown, Resolution.Reassigned, Look(Phone.Small, true, 1.3f))
+    @Test fun verifiedChangedQueuedThreadLightSmall() = draw("thread-verified-changed-queued-light-small", Classification.VerifiedTeamEpisode, Resolution.ChangedQueued, Look(Phone.Small, false))
+    @Test fun verifiedChangedQueuedThreadDarkSmall() = draw("thread-verified-changed-queued-dark-small", Classification.VerifiedTeamEpisode, Resolution.ChangedQueued, Look(Phone.Small, true))
+    @Test fun verifiedChangedQueuedThreadLightLargePhone() = draw("thread-verified-changed-queued-light-large", Classification.VerifiedTeamEpisode, Resolution.ChangedQueued, Look(Phone.Large, false))
+    @Test fun verifiedChangedQueuedThreadDarkLargePhone() = draw("thread-verified-changed-queued-dark-large", Classification.VerifiedTeamEpisode, Resolution.ChangedQueued, Look(Phone.Large, true))
+    @Test fun verifiedChangedQueuedThreadLargeTextLight() = draw("thread-verified-changed-queued-light-small-font-1.3", Classification.VerifiedTeamEpisode, Resolution.ChangedQueued, Look(Phone.Small, false, 1.3f))
+    @Test fun verifiedChangedQueuedThreadLargeTextDark() = draw("thread-verified-changed-queued-dark-small-font-1.3", Classification.VerifiedTeamEpisode, Resolution.ChangedQueued, Look(Phone.Small, true, 1.3f))
+    @Test fun unknownThreadDetailsAvailable() = draw("thread-unknown-details-available-light-small", Classification.Unknown, Resolution.ChangedQueued, Look(Phone.Small, false))
+    @Test fun unknownProofNarrowLargeTextLight() = draw("thread-unknown-large-text-light-small", Classification.Unknown, Resolution.ChangedQueued, Look(Phone.Small, false, 1.3f))
+    @Test fun unknownProofNarrowLargeTextDark() = draw("thread-unknown-large-text-dark-small", Classification.Unknown, Resolution.ChangedQueued, Look(Phone.Small, true, 1.3f))
     @Test fun verifiedCompletedThreadLightSmall() = draw("thread-verified-done-light-small", Classification.VerifiedTeamEpisode, Resolution.Done, Look(Phone.Small, false))
 
     @Test fun taskLineOpensTheExistingTaskSheet() {
-        val model = fixture(Classification.VerifiedTeamEpisode, Resolution.Reassigned)
+        val model = fixture(Classification.VerifiedTeamEpisode, Resolution.ChangedQueued)
         try {
             compose.setContent { EnclosTheme(dark = false) { Box(Modifier.fillMaxSize()) { ConversationScreen(model, "home.lab.lead") {} } } }
             compose.onNodeWithText("Open task").assertExists().performClick()
@@ -104,14 +105,14 @@ class ResolvedTeamActivityDeltaScreenshotTest {
         } finally { model.endFixture() }
     }
 
-    @Test fun unknownProofKeepsFullMixedContentAndSeparateQuestion() {
-        val model = fixture(Classification.Unknown, Resolution.Reassigned)
+    @Test fun unknownProofKeepsFullMixedContentAndSeparateAgentReply() {
+        val model = fixture(Classification.Unknown, Resolution.ChangedQueued)
         try {
             compose.setContent { EnclosTheme(dark = false) { Box(Modifier.fillMaxSize()) { ConversationScreen(model, "home.lab.lead") {} } } }
             compose.onNodeWithText("The task was waiting for review.", substring = true).assertExists()
             compose.onNodeWithText("I also sent the release notes.", substring = true).assertExists()
             compose.onNodeWithText("release-notes.txt", substring = true).assertExists()
-            compose.onNodeWithText(question).assertExists()
+            compose.onNodeWithText(agentReply).assertExists()
         } finally { model.endFixture() }
     }
 }
