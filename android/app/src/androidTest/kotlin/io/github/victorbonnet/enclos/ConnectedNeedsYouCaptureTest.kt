@@ -72,6 +72,11 @@ import java.util.concurrent.TimeUnit
  */
 @RunWith(AndroidJUnit4::class)
 class ConnectedNeedsYouCaptureTest {
+    private companion object {
+        // Provisioned on the disposable emulator's loopback interface. See androidTest/README.md.
+        const val FAKE_BRIDGE_ADDRESS = "100.127.255.254"
+    }
+
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val target: Context = instrumentation.targetContext
 
@@ -159,7 +164,7 @@ class ConnectedNeedsYouCaptureTest {
         // Refused before anything is taken: read only.
         refuseOccupied(AppStores(target), run)
         run.metadata(instrumentation, "held_task_sheet_exact_conversation_return", s.nonce, listOf(s.h1, s.h2))
-        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true, bridgeAddress = FAKE_BRIDGE_ADDRESS)
         val owner = ActivityOwner(fixture, run)
         val native = Native(instrumentation.uiAutomation, target.packageName, run)
         withNative(native, run) { owner.around { scenario(fixture, owner, native, run, s) } }
@@ -272,6 +277,11 @@ class ConnectedNeedsYouCaptureTest {
         val (script1, script2) = scripts(s)
         val b1 = fixture.pair(s.h1, script1)
         val b2 = fixture.pair(s.h2, script2)
+        assertTrue(literalOnTailnet(FAKE_BRIDGE_ADDRESS))
+        assertEquals(
+            listOf(FAKE_BRIDGE_ADDRESS),
+            BridgeConnection.client.dns.lookup(FAKE_BRIDGE_ADDRESS).map { it.hostAddress },
+        )
         fixture.beforeModel()
         // Registered before the Activity exists: whatever stops the launch, the owner finishes it.
         fixture.holdModel(owner::endActivity)
@@ -384,7 +394,7 @@ class ConnectedNeedsYouCaptureTest {
         native.clickUnique("H1's no-ask row") { row(s.h1, s.summaryNoAsk)(it) }
         val noAsk = native.waitNode("the no-ask heading") { it.text == s.titleNoAsk && it.visible }.window
         assertEquals("C82 FAIL: the no-ask sheet is another request", s.key(s.h1, s.noAsk), onMain { model.focusedRequest?.key })
-        native.waitNode("Ask the agent for choices") { it.window == noAsk && it.clickable && "Ask the agent for choices" in it.texts }
+        native.waitNode("Ask the agent to look into this") { it.window == noAsk && it.clickable && "Ask the agent to look into this" in it.texts }
         assertFalse("C82 FAIL: a choice on a card no agent wrote", native.nodes().any { it.window == noAsk && s.choiceNow in it.texts })
         native.capture("no-ask")
         closeSheet(native, model, s.titleNoAsk)
@@ -440,10 +450,10 @@ class ConnectedNeedsYouCaptureTest {
         run.note("same pid ${Process.myPid()}, activity ${owner.activityId}, model ${owner.modelId}")
     }
 
-    /** A Needs you row: its click label, and its host's line naming [host] then [summary], as the Inbox writes it. */
+    /** A Needs you row: its click label, and its host's line naming [host], the request kind, then [summary], as the Inbox writes it. */
     private fun row(host: String, summary: String, offline: Boolean = false): (Node) -> Boolean = { n ->
         n.clickable && n.clickLabel?.startsWith("Review request from ") == true &&
-            n.texts.any { it == "$host · " + (if (offline) "Offline, cached request · " else "") + summary }
+            n.texts.any { it == listOfNotNull(host, "Offline, cached request".takeIf { offline }, "Held task", summary).joinToString(" · ") }
     }
 
     /** One choice button of the sheet in [window]: the control naming [label], not a container that also names [other]. */
@@ -534,6 +544,30 @@ class ConnectedNeedsYouCaptureTest {
     }
 
     // ---- focused safety controls -----------------------------------------------------------------
+
+    /** The Inbox row selector matches NeedsYouRow's held-task line online and offline, and rejects the outdated pre-kind format. */
+    @Test
+    fun row_selector_matches_online_and_offline_held_task_lines() {
+        fun node(line: String, clickable: Boolean = true, clickLabel: String? = "Review request from Synthetic lead") = Node(
+            text = null, desc = null, state = null, className = null,
+            checkable = false, checked = false, clickable = clickable, enabled = true, heading = false, editable = false,
+            answerField = false, visible = true, clickLabel = clickLabel, bounds = Rect(0, 0, 100, 48), depth = 1, window = 1,
+            texts = listOf("Synthetic lead", line, "Waiting on you"),
+        )
+        val online = node("h1 · Held task · Synthetic decision")
+        val offline = node("h1 · Offline, cached request · Held task · Synthetic decision")
+        val outdatedOnline = node("h1 · Synthetic decision")
+        val outdatedOffline = node("h1 · Offline, cached request · Synthetic decision")
+        assertTrue(row("h1", "Synthetic decision")(online))
+        assertFalse(row("h1", "Synthetic decision", offline = true)(online))
+        assertTrue(row("h1", "Synthetic decision", offline = true)(offline))
+        assertFalse(row("h1", "Synthetic decision")(offline))
+        assertFalse(row("h1", "Synthetic decision")(outdatedOnline))
+        assertFalse(row("h1", "Synthetic decision", offline = true)(outdatedOffline))
+        assertFalse(row("h2", "Synthetic decision")(online))
+        assertFalse(row("h1", "Synthetic decision")(node("h1 · Held task · Synthetic decision", clickable = false)))
+        assertFalse(row("h1", "Synthetic decision")(node("h1 · Held task · Synthetic decision", clickLabel = "Open chat")))
+    }
 
     /**
      * Every store path, one at a time, then each process hook a run sets: an
@@ -660,6 +694,34 @@ class ConnectedNeedsYouCaptureTest {
         assertGivenBack(owner, fixture, hooks, listOf(s.h1, s.h2), run, bridges = 1)
     }
 
+    @Test
+    fun a_listener_bind_failure_reaches_the_transcript() = assertStartupFailure("listener bind")
+
+    @Test
+    fun an_accept_thread_start_failure_reaches_the_transcript() = assertStartupFailure("accept thread start")
+
+    private fun assertStartupFailure(stage: String) {
+        val run = start("bridge-startup")
+        val hooks = Hooks.now()
+        refuseOccupied(AppStores(target), run)
+        val s = Synthetic(run.nonce)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = false)
+        val marker = "synthetic-startup-detail"
+        fixture.beforeStep = { if (it == "bridge ${s.h1} $stage") throw Injected(marker) }
+        val owner = ActivityOwner(fixture, run)
+        val thrown = runCatching {
+            owner.around {
+                fixture.acquire()
+                fixture.pair(s.h1, scripts(s).first)
+            }
+        }.exceptionOrNull()
+        assertTrue("construction should fail", thrown != null)
+        assertGivenBack(owner, fixture, hooks, listOf(s.h1), run, bridges = 0)
+        val transcript = File(run.dir, "transcript.txt").readText()
+        assertTrue("missing sanitized startup evidence for $stage", "bridge ${s.h1} $stage failed (Injected)" in transcript)
+        assertFalse("raw startup failure detail reached the transcript", marker in transcript)
+    }
+
     /**
      * The model's cleanup failing on every attempt of the owner (injected,
      * before the Activity is finished): the bridges are closed and the hook
@@ -676,7 +738,7 @@ class ConnectedNeedsYouCaptureTest {
         val hooks = Hooks.now()
         refuseOccupied(AppStores(target), run)
         val s = Synthetic(run.nonce)
-        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true, bridgeAddress = FAKE_BRIDGE_ADDRESS)
         val owner = ActivityOwner(fixture, run)
         val attempts = mutableListOf<String>()
         var failing = true
@@ -805,7 +867,7 @@ class ConnectedNeedsYouCaptureTest {
         refuseOccupied(AppStores(target), run)
         val s = Synthetic(run.nonce)
         val blocked = blockedRun(run)
-        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true)
+        val fixture = ReplacementFixture(AppStores(target), modelAllowed = true, bridgeAddress = FAKE_BRIDGE_ADDRESS)
         val owner = ActivityOwner(fixture, blocked)
         val attempts = mutableListOf<String>()
         val injected = mutableListOf<Throwable>()

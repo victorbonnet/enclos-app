@@ -58,11 +58,10 @@ class StoreTest {
     }
 
     @Test
-    fun version_12_gets_each_messages_spoken_mark_and_what_was_heard() {
-        assertEquals(
-            listOf("ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0", "ALTER TABLE messages ADD COLUMN heard TEXT"),
-            upgrades(12),
-        )
+    fun version_12_gets_each_messages_routine_then_its_spoken_mark_and_what_was_heard() {
+        val spoken = listOf("ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0", "ALTER TABLE messages ADD COLUMN heard TEXT")
+        assertEquals(listOf("ALTER TABLE messages ADD COLUMN routine TEXT") + spoken, upgrades(12))
+        assertEquals("a voice mode test build's version 13 has no routine", listOf("ALTER TABLE messages ADD COLUMN routine TEXT") + spoken, upgrades(13))
     }
 
     @Test

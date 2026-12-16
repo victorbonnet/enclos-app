@@ -41,7 +41,12 @@ class Saved(
 class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHelper(context, name, null, STORE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) = CREATE.forEach(db::execSQL)
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = upgrades(old).forEach(db::execSQL)
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = upgrades(old).forEach { step ->
+        val (table, column) = ADDED.find(step)?.destructured ?: return@forEach db.execSQL(step)
+        // Two builds gave version 13 to different columns: the one a table has already is left as it is.
+        val has = db.rawQuery("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", arrayOf(table, column)).use { it.moveToFirst() }
+        if (!has) db.execSQL(step)
+    }
 
     /**
      * What the first screens show: the agents, every conversation with its
@@ -147,8 +152,9 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             heldTask = c.getStringOrNull(10),
             suggestedReplies = c.getStringOrNull(11)?.let { runCatching { suggestedReplies(JSONArray(it)) }.getOrDefault(emptyList()) }.orEmpty(),
             taskEvent = taskEvent,
-            spoken = c.getInt(13) != 0,
-            heard = c.getStringOrNull(14),
+            routine = if (kind == "notify") c.getStringOrNull(13)?.let { runCatching { RoutineRef.from(JSONObject(it)) }.getOrNull() } else null,
+            spoken = c.getInt(14) != 0,
+            heard = c.getStringOrNull(15),
         )
     }
 
@@ -223,6 +229,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             put("held_task", line.heldTask)
             put("suggested_replies", JSONArray(line.suggestedReplies).toString())
             put("task_event", line.taskEvent?.json()?.toString())
+            put("routine", line.routine?.json()?.toString())
             put("spoken", if (line.spoken) 1 else 0)
             put("heard", line.heard)
         }
@@ -368,8 +375,11 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
     }
 
     private companion object {
+        /** The table and the column of a step that adds one. */
+        val ADDED = Regex("""^ALTER TABLE (\w+) ADD COLUMN (\w+)""")
+
         /** A message's columns, its conversation first, as [line] reads them. */
-        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, spoken, heard"
+        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, routine, spoken, heard"
     }
 
     private fun android.database.Cursor.getStringOrNull(i: Int) = if (isNull(i)) null else getString(i)
@@ -442,7 +452,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
 }
 
 /** The database's version: [upgrades] brings an older one to it. */
-internal const val STORE_VERSION = 13
+internal const val STORE_VERSION = 14
 
 /** A new database, at [STORE_VERSION]. */
 internal val CREATE = listOf(
@@ -450,7 +460,7 @@ internal val CREATE = listOf(
         "home INTEGER NOT NULL DEFAULT 0, members TEXT, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0)",
     // `seq` is the bridge's, increasing per host.
     "CREATE TABLE messages (host TEXT NOT NULL, seq INTEGER NOT NULL, conversation TEXT NOT NULL, sender TEXT NOT NULL, " +
-        "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, " +
+        "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, routine TEXT, " +
         "spoken INTEGER NOT NULL DEFAULT 0, heard TEXT, " +
         "PRIMARY KEY (host, seq))",
     "CREATE INDEX messages_of ON messages (conversation, seq)",
@@ -516,8 +526,13 @@ internal fun upgrades(old: Int): List<String> = buildList {
     if (old < 11) add("ALTER TABLE open_item_hosts ADD COLUMN policy_coverage TEXT")
     // 12: a task line's task and what happened to it (enclos ADR 0071).
     if (old < 12) add("ALTER TABLE messages ADD COLUMN task_event TEXT")
-    // 13: a spoken turn, and what the runtime heard in the person's voice clip (enclos ADR 0085).
-    if (old < 13) {
+    // 13: the routine a message is the result of.
+    if (old < 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
+    // 14: a spoken turn, and what the runtime heard in the person's voice clip (enclos ADR 0085). Test
+    // builds of voice mode called these two their version 13, and have no `routine`: it is asked for
+    // again here, and [Store.onUpgrade] adds only the columns a table lacks.
+    if (old < 14) {
+        if (old == 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
         add("ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0")
         add("ALTER TABLE messages ADD COLUMN heard TEXT")
     }

@@ -172,10 +172,11 @@ class DownloadsTest {
     @Test fun a_refused_publish_tells_the_truth_about_what_is_left() {
         val source = File.createTempFile("enclos-publish", ".bin").apply { writeBytes("x".toByteArray()) }
         try {
-            // It threw and the row is gone, and the named file is there: the file is saved.
-            val proved = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Gone, confirmed = setOf("a.pdf"))
-            assertEquals(DownloadOutcome.Saved, saveToDownloads(proved, "a.pdf", "application/pdf", source))
-            assertTrue(proved.discarded.isEmpty())
+            // It threw and the row is gone, even with a same-name file visible: unconfirmed, never Saved.
+            val unconfirmed = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Gone, confirmed = setOf("a.pdf"))
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(unconfirmed, "a.pdf", "application/pdf", source))
+            assertTrue(unconfirmed.discarded.isEmpty())
+            assertTrue(unconfirmed.completed.isEmpty())
             // It threw and the row is gone, and no file of that name can be seen: unconfirmed, never "nothing was saved".
             val gone = FakeDownloadStore(finishThrows = true, stateAfterFailure = RowState.Gone)
             assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(gone, "a.pdf", "application/pdf", source))
@@ -225,6 +226,41 @@ class DownloadsTest {
         }
     }
 
+    @Test fun a_publish_exception_or_cancellation_with_unconfirmed_same_name_file_is_unconfirmed_and_kept() {
+        val source = File.createTempFile("enclos-publish-same-name", ".bin").apply { writeBytes("x".toByteArray()) }
+        try {
+            for (cancel in listOf(false, true)) {
+                for (stateThrows in listOf(false, true)) {
+                    val store = FakeDownloadStore(
+                        finishThrows = !cancel,
+                        onFinish = if (cancel) ({ throw kotlinx.coroutines.CancellationException() }) else ({}),
+                        stateAfterFailure = RowState.Gone,
+                        stateThrows = stateThrows,
+                        confirmed = setOf("a.pdf"),
+                    )
+                    val outcome = saveToDownloads(store, "a.pdf", "application/pdf", source)
+                    assertEquals("cancel=$cancel stateThrows=$stateThrows", DownloadOutcome.Unconfirmed, outcome)
+                    assertEquals(
+                        "The save could not be confirmed. Check Downloads for this file.",
+                        downloadNotice(outcome),
+                    )
+                    assertTrue("cancel=$cancel stateThrows=$stateThrows", store.discarded.isEmpty())
+                    assertTrue("cancel=$cancel stateThrows=$stateThrows", store.completed.isEmpty())
+                }
+                val done = FakeDownloadStore(
+                    finishThrows = !cancel,
+                    onFinish = if (cancel) ({ throw kotlinx.coroutines.CancellationException() }) else ({}),
+                    stateAfterFailure = RowState.Done,
+                    confirmed = setOf("a.pdf"),
+                )
+                assertEquals("cancel=$cancel", DownloadOutcome.Saved, saveToDownloads(done, "a.pdf", "application/pdf", source))
+                assertTrue("cancel=$cancel", done.discarded.isEmpty())
+            }
+        } finally {
+            source.delete()
+        }
+    }
+
     @Test fun a_publish_that_runs_out_of_room_says_so_and_a_lost_row_says_unconfirmed() {
         val source = File.createTempFile("enclos-publish-room", ".bin").apply { writeBytes("x".toByteArray()) }
         try {
@@ -252,10 +288,11 @@ class DownloadsTest {
             // Deleting the row could remove a file that was in fact published.
             assertTrue(unknown.discarded.isEmpty())
             assertTrue(unknown.completed.isEmpty())
-            // The file under the intended name is the last word: that is proof of a save.
+            // Even if a same-name file is visible, an unanswerable row stays unconfirmed and untouched.
             val there = FakeDownloadStore(finishThrows = true, stateThrows = true, confirmed = setOf("a.pdf"))
-            assertEquals(DownloadOutcome.Saved, saveToDownloads(there, "a.pdf", "application/pdf", source))
+            assertEquals(DownloadOutcome.Unconfirmed, saveToDownloads(there, "a.pdf", "application/pdf", source))
             assertTrue(there.discarded.isEmpty())
+            assertTrue(there.completed.isEmpty())
         } finally {
             source.delete()
         }

@@ -150,8 +150,6 @@ import io.github.victorbonnet.enclos.ui.WorkingWave
 import io.github.victorbonnet.enclos.ui.palette
 import kotlinx.coroutines.delay
 
-/** The header of a message an agent sent on its own, such as a routine's: the protocol does not say which routine. */
-private const val ON_ITS_OWN = "on its own"
 
 
 // ---------- Settings: sections and rows ----------
@@ -1065,7 +1063,7 @@ private fun ConversationRow(model: AppModel, c: Conversation, match: Line?, quer
                 if (last?.kind == "notify" && match == null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Glyph(Glyphs.clock, p.accent, size = 14.dp)
-                        Text(ON_ITS_OWN, style = Type.meta, color = p.accent)
+                        Text(ownHeader(last.routine), style = Type.meta, color = p.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Row(Modifier.padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2095,7 +2093,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             spoken = line.spoken,
                             time = Times.clock(line.time),
                             outgoing = line.from != "agent",
-                            header = if (line.kind == "notify" && !conversation.group) ON_ITS_OWN else null,
+                            header = if (line.kind == "notify" && !conversation.group) ownHeader(line.routine) else null,
                             speaker = line.agent?.let(model::agentLabel),
                             // `host/sandbox/agent`, its host known here: the rest is the member.
                             speakerPhoto = line.agent?.let { PhotoKey(conversation.host, it.removePrefix("${conversation.host}/")) },

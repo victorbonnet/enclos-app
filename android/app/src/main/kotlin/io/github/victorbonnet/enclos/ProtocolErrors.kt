@@ -15,14 +15,16 @@ internal const val PROTOCOL_VERSION = 1L
  * `artefacts.list` and `artefact.data` answer requests the app does not send
  * yet: it knows the types and does nothing with them. The three
  * `held_tasks.sync.*` types come ahead of the pinned crate: a bridge sends them
- * only to a device that named [HELD_TASKS_SYNC_V1] in its `auth`.
+ * only to a device that named [HELD_TASKS_SYNC_V1] in its `auth`. So do the two
+ * `runtime.update.*` types, which answer what the app asks of a host that offers
+ * runtime updates.
  */
 internal val BRIDGE_TYPES: Set<String> = setOf(
     "ack", "agent.activity", "artefact.data", "artefacts.list", "agent.avatar", "agent.name", "agents.list", "agents.removed.list", "approval", "attachment.data", "audit.list",
     "authenticated", "commands", "conversation", "conversation.deleted", "error", "feature_progress", "group.state", "held_task", HELD_TASK_BOARD_LINK, "held_task.result",
     "held_tasks.status", "held_tasks.sync.begin", "held_tasks.sync.item", "held_tasks.sync.end", "message", "message.heard", "message.stored", "model.response",
     "open_items", "operation.progress", "pair.accepted", "pair.refused", "pause.result", "pause.state", "question", "question.result", "question.closed", "open_item.dismissed", "routine.response",
-    "runtime.installed", "runtimes.list", "sandbox.created", "sandbox.policy", "sandbox.policy.preview",
+    "runtime.installed", "runtime.update.previewed", "runtime.update.state", "runtimes.list", "sandbox.created", "sandbox.policy", "sandbox.policy.preview",
     "sandboxes.list", "synced", "task", "task.detail", "task.removed", "tool", "typing", "usage", "usage.report",
 )
 

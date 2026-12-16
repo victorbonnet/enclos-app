@@ -90,6 +90,8 @@ data class Line(
     val spoken: Boolean = false,
     /** What the agent's runtime heard in the person's voice clip, once it said so. */
     val heard: String? = null,
+    /** With `kind: notify`, the routine it is the result of, when the runtime says which. */
+    val routine: RoutineRef? = null,
 )
 
 /** A file of a message, fetched from the bridge when it is shown. */
@@ -411,6 +413,24 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connected = ::connected,
         send = { host, command -> connections[host]?.send(command) == true },
         agents = { host -> agents.filter { it.host == host } },
+    )
+    internal val runtimeUpdates = RuntimeUpdates(
+        connected = ::connected,
+        send = { host, command -> connections[host]?.send(command) == true },
+        receipts = object : UpdateReceipts {
+            private val prefs = application.getSharedPreferences("runtime-updates", Context.MODE_PRIVATE)
+            override fun all() = prefs.all.mapNotNull { (address, operation) -> (operation as? String)?.let { address to it } }.toMap()
+            // Written before the confirmation is sent, so a process that ends right after still knows of it.
+            override fun keep(address: String, operation: String): Boolean {
+                val previous = prefs.getString(address, null)
+                return saveUpdateReceipt(operation, previous) { value ->
+                    val edit = prefs.edit()
+                    if (value == null) edit.remove(address) else edit.putString(address, value)
+                    edit.commit()
+                }
+            }
+            override fun drop(address: String) = prefs.edit { remove(address) }
+        },
     )
     internal val pause = PauseClient(
         connected = ::connected,
@@ -1404,6 +1424,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         auditEnded(host)
         usageEnded(host)
         provisioningEnded(host)
+        runtimeUpdates.ended(host)
         pause.ended(host)
         deletion.ended(host)
         forgetting.ended(host)
@@ -1516,6 +1537,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private fun received(host: Host, m: JSONObject) {
         if (taskBoard.received(host.name, m)) return
+        if (runtimeUpdates.received(host.name, m)) return
         if (provisioningClient.received(host.name, m)) return
         if (pause.received(host.name, m)) return
         if (deletion.received(host.name, m)) return
@@ -1605,6 +1627,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 failures.remove(host.name)
                 links[host.name] = HostLink.Connected(m.optString("person"))
                 provisioningClient.authenticated(host.name, hostCapabilitiesIn(m))
+                runtimeUpdates.authenticated(host.name, hostCapabilitiesIn(m))
                 pause.authenticated(host.name, hostCapabilitiesIn(m))
                 connections[host.name]?.send(message("agents"))
                 // The sync sends every task the bridge keeps for this person: those it does not are dropped at `synced`.
@@ -2911,6 +2934,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Forgets what [host] sent, on screen and on the phone. */
     private fun forget(host: String) {
         provisioningEnded(host)
+        runtimeUpdates.forget(host)
         pause.forget(host)
         taskBoard.ended(host)
         goals.forget(host)
@@ -3064,6 +3088,8 @@ fun lineIn(m: JSONObject): Line {
         taskEvent = taskEvent,
         spoken = m.optBoolean("spoken"),
         heard = heardIn(m.opt("heard")),
+        // Only a message the agent sent on its own is a routine's result.
+        routine = if (kind == "notify") RoutineRef.from(m.opt("routine")) else null,
     )
 }
 

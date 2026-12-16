@@ -145,6 +145,33 @@ class AskWhyTest {
         assertTrue(out.unsent.isEmpty())
     }
 
+    @Test fun the_page_s_new_conversation_line_predicts_the_route_asking_takes() {
+        // The page says asking opens a new conversation exactly when askInConversation finds none to fill.
+        val cases = mapOf(
+            "its own" to (request("lab/main", conversation = "c1") to listOf(own)),
+            "another host's" to (request("lab/main", conversation = "c1") to listOf(own.copy(host = "host-b"))),
+            "a group" to (request("lab/main", conversation = "c1") to listOf(own.copy(members = listOf("lab/main", "lab/data")))),
+            "archived" to (request("lab/main", conversation = "c1") to listOf(own.copy(archived = true))),
+            "another agent's" to (request("lab/main", conversation = "c1") to listOf(own.copy(agent = "lab/data"))),
+            "not held" to (request("lab/main", conversation = "c1") to emptyList()),
+            "none named" to (request("lab/main") to listOf(own)),
+            "a proxy refusal" to (request("", conversation = "c1") to listOf(own)),
+        )
+        for ((case, value) in cases) {
+            val (asked, conversations) = value
+            val out = Outgoing()
+            out.write("c1", "my draft")
+            val predicted = askWhyConversation(asked, conversations)
+            // Predicting fills nothing: the draft is as it was, with no note.
+            assertEquals(case, "my draft", out.unsent["c1"])
+            assertNull(case, out.notes["c1"])
+            assertEquals(case, askInConversation(asked, "Why?", conversations, out), predicted)
+            assertEquals(case, case == "its own", predicted != null)
+            // Asking never replaces the draft, whichever route it takes.
+            assertEquals(case, "my draft", out.unsent["c1"])
+        }
+    }
+
     @Test fun routes_from_a_request_are_kept_and_lead_back_to_it() {
         val key = "host-a/r 1\nx"
         val routes = listOf(Route.Chat("c1"), Route.Chat("c 1\n2", about = key), Route.AskWhy(key, "host-a/lab/main"), Route.ApprovalPage(key), Route.NewChat, Route.Tabs)

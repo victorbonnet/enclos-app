@@ -190,6 +190,96 @@ class TimeoutDiagnosticTest {
         assertEquals("consumed (published, then taken by nextSession)", m.describe(inQueue = false))
     }
 
+    @Test
+    fun a_bridge_snapshot_keeps_the_latest_connections_and_counts_the_earlier_ones() {
+        withAcceptedConnections(5) { bridge ->
+            val connections = acceptedSnapshot(bridge, limit = 2)
+            assertEquals("5 (3 earlier, truncated) ", connections.substringBefore('['))
+            assertEquals(listOf("4", "5"), connectionIndices(connections))
+        }
+    }
+
+    @Test
+    fun a_bridge_snapshot_keeps_all_connections_at_or_below_the_limit() {
+        withAcceptedConnections(2) { bridge ->
+            for (limit in 2..3) {
+                val connections = acceptedSnapshot(bridge, limit)
+                assertEquals("2 ", connections.substringBefore('['))
+                assertFalse(connections, "truncated" in connections)
+                assertEquals(listOf("1", "2"), connectionIndices(connections))
+            }
+        }
+    }
+
+    @Test
+    fun auth_rejection_distinguishes_failed_checks_from_skipped_checks() {
+        val auth = JSONObject().put("type", "synthetic-wrong-type").put("device", "synthetic-wrong-device")
+        val unexpectedSignature = { _: String -> throw AssertionError("signature check should have been skipped") }
+        assertEquals(
+            "auth rejected: type=false device=skipped signature=skipped",
+            authRejection(auth, "synthetic-device", unexpectedSignature),
+        )
+        auth.put("type", "auth")
+        assertEquals(
+            "auth rejected: type=true device=false signature=skipped",
+            authRejection(auth, "synthetic-device", unexpectedSignature),
+        )
+        auth.put("device", "synthetic-device").put("sig", "synthetic-sig")
+        val checked = mutableListOf<String>()
+        assertEquals("auth rejected: type=true device=true signature=false", authRejection(auth, "synthetic-device") { checked += it; false })
+        assertNull(authRejection(auth, "synthetic-device") { checked += it; true })
+        assertEquals("the signature not passed to the check", listOf("synthetic-sig", "synthetic-sig"), checked)
+    }
+
+    @Test
+    fun auth_rejection_fails_a_missing_signature_without_checking_it() {
+        val unexpectedSignature = { _: String -> throw AssertionError("a missing signature should not be verified") }
+        val auth = JSONObject().put("type", "auth").put("device", "synthetic-device")
+        assertEquals(
+            "auth rejected: type=true device=true signature=false",
+            authRejection(auth, "synthetic-device", unexpectedSignature),
+        )
+        auth.put("sig", JSONObject.NULL)
+        assertEquals(
+            "auth rejected: type=true device=true signature=false",
+            authRejection(auth, "synthetic-device", unexpectedSignature),
+        )
+    }
+
+    private fun acceptedSnapshot(bridge: FakeBridge, limit: Int): String =
+        bridge.diagnostic(limit).substringAfter("; accepted ").substringBefore("; authenticated ")
+
+    private fun connectionIndices(snapshot: String): List<String> =
+        Regex("""#(\d+) phase=""").findAll(snapshot).map { it.groupValues[1] }.toList()
+
+    private fun withAcceptedConnections(count: Int, body: (FakeBridge) -> Unit) {
+        newBridge().use { bridge ->
+            val clients = mutableListOf<Socket>()
+            try {
+                val address = InetSocketAddress("127.0.0.1", URI(bridge.url).port)
+                repeat(count) {
+                    val client = Socket()
+                    clients += client
+                    client.connect(address, 5_000)
+                }
+                val until = SystemClock.uptimeMillis() + 10_000
+                while (bridge.accepted.size < count && SystemClock.uptimeMillis() < until) SystemClock.sleep(20)
+                assertEquals("connections registered by the bridge", count, bridge.accepted.size)
+                body(bridge)
+            } finally {
+                clients.forEach(Socket::close)
+            }
+        }
+    }
+
+    private fun newBridge(): FakeBridge {
+        fun random() = ByteArray(32).also(SecureRandom()::nextBytes)
+        return FakeBridge(
+            "c152-${SecureRandom().nextInt(Int.MAX_VALUE)}", random(), random(), "synthetic-device", "synthetic-alias",
+            BridgeScript(emptyList(), emptyList(), emptyList<JSONObject>(), "lab/lead"),
+        )
+    }
+
     /**
      * A real [FakeBridge] on the loopback address, a plain socket accepted
      * and never upgraded: the snapshot names that connection, unauthenticated,
@@ -198,11 +288,7 @@ class TimeoutDiagnosticTest {
      */
     @Test
     fun a_bridge_snapshot_names_an_unauthenticated_connection_and_marks_its_cuts() {
-        fun random() = ByteArray(32).also(SecureRandom()::nextBytes)
-        val bridge = FakeBridge(
-            "c152-${SecureRandom().nextInt(Int.MAX_VALUE)}", random(), random(), "synthetic-device", "synthetic-alias",
-            BridgeScript(emptyList(), emptyList(), emptyList<JSONObject>(), "lab/lead"),
-        )
+        val bridge = newBridge()
         val client = Socket()
         try {
             client.connect(InetSocketAddress("127.0.0.1", URI(bridge.url).port), 5_000)

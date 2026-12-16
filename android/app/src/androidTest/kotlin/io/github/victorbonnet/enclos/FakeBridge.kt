@@ -200,14 +200,14 @@ internal class NoiseResponder(private val staticPrivate: ByteArray) {
 }
 
 /**
- * OkHttp's platform hook, for the test process only: cleartext to the
- * loopback address, where [FakeBridge] listens. The app's network security
- * policy refuses cleartext everywhere (no config file: the default for its
- * target SDK), and nothing in the app is changed for this.
+ * OkHttp's platform hook for cleartext to the fake listener in the test process.
  */
-internal class LoopbackCleartext(private val original: Platform) : Platform() {
+internal class LoopbackCleartext(
+    private val original: Platform,
+    private val address: String = "127.0.0.1",
+) : Platform() {
     override fun isCleartextTrafficPermitted(hostname: String): Boolean =
-        hostname == "127.0.0.1" || original.isCleartextTrafficPermitted(hostname)
+        hostname == address || original.isCleartextTrafficPermitted(hostname)
 }
 
 /**
@@ -280,9 +280,17 @@ internal class FakeBridge(
     private val script: BridgeScript,
     /** How long [close] waits for the bridge's threads to end, in all. */
     private val closeWithinMillis: Long = 5_000,
+    private val listenAddress: String = "127.0.0.1",
+    /** A test control for failing either constructor stage. */
+    beforeStartupStep: (String) -> Unit = {},
 ) : Closeable {
-    private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-    val url: String get() = "http://127.0.0.1:${server.localPort}"
+    private val server = try {
+        beforeStartupStep("listener bind")
+        ServerSocket(0, 8, InetAddress.getByName(listenAddress))
+    } catch (t: Throwable) {
+        throw startupFailure("listener bind", t)
+    }
+    val url: String get() = "http://$listenAddress:${server.localPort}"
     private val authenticated = LinkedBlockingQueue<Session>()
     val sessions = CopyOnWriteArrayList<Session>()
     /** What went wrong on the bridge's side, for the test's messages: never a product result. */
@@ -313,13 +321,26 @@ internal class FakeBridge(
 
     init {
         acceptor = try {
+            beforeStartupStep("accept thread start")
             thread(name = "fake-bridge-$name", isDaemon = true, start = false) { acceptLoop() }.also(Thread::start)
         } catch (t: Throwable) {
             // Not made: nothing holds the server socket but this.
-            runCatching { server.close() }.onFailure(t::addSuppressed)
-            throw t
+            val failure = startupFailure("accept thread start", t)
+            runCatching { server.close() }.onFailure { failure.addSuppressed(startupFailure("listener close", it)) }
+            throw failure
         }
     }
+
+    // The run records this failure even when the fixture never receives a bridge.
+    // Keep platform exception messages and causes out of the evidence.
+    private fun startupFailure(stage: String, failure: Throwable) =
+        IllegalStateException(
+            if (stage == "listener bind" && listenAddress == "100.127.255.254" && failure is java.net.BindException) {
+                "bridge $name $stage failed (${failure.javaClass.simpleName}); add 100.127.255.254/32 to lo after boot, see androidTest/README.md"
+            } else {
+                "bridge $name $stage failed (${failure.javaClass.simpleName})"
+            },
+        )
 
     private fun acceptLoop() {
         while (true) {
@@ -359,8 +380,8 @@ internal class FakeBridge(
 
     /**
      * A snapshot for a timeout's diagnostic (#152), read only, from any
-     * thread, never from the main looper: whether it listens; each
-     * connection accepted (its index, phase, socket, thread, and where its
+     * thread, never from the main looper: whether it listens; the latest
+     * accepted connections (index, phase, socket, thread, and where each
      * session stands: [SessionMilestones.describe], which tells a session
      * never published from one published and consumed); the queue
      * [nextSession] reads; the problems, the latest ones. At most [limit]
@@ -370,7 +391,7 @@ internal class FakeBridge(
     fun diagnostic(limit: Int = 8): String {
         val queued = authenticated.toList()
         val all = accepted
-        val connections = Bounded.first(all, limit) { c ->
+        val connections = Bounded.last(all, limit) { c ->
             "#${c.index} phase=${c.phase} socketClosed=${c.socketClosed} worker=${c.worker?.let { if (it.isAlive) "alive" else "ended" } ?: "none"} " +
                 "session=${c.milestones.describe(inQueue = queued.any { it === c })}"
         }
@@ -467,8 +488,9 @@ internal class FakeBridge(
                 writeFrame(2, reply)
                 phase = "auth"
                 val auth = JSONObject(String(transport.decrypt(readBinary() ?: return), Charsets.UTF_8))
-                if (auth.optString("type") != "auth" || auth.optString("device") != deviceId || !signed(auth.getString("sig"), session.handshakeHash)) {
-                    problems += "$name: first message not a valid auth for $deviceId: type ${auth.optString("type")}"
+                val rejection = authRejection(auth, deviceId) { sig -> signed(sig, session.handshakeHash) }
+                if (rejection != null) {
+                    problems += "$name: $rejection"
                     return
                 }
                 synchronized(this@FakeBridge) {
@@ -650,4 +672,17 @@ internal class FakeBridge(
             output.flush()
         }
     }
+}
+
+/**
+ * The checks run in protocol order. A null result for a stage means it was
+ * skipped. A `sig` that is missing or not a string fails the signature stage
+ * without calling [signed] (#201).
+ */
+internal fun authRejection(auth: JSONObject, deviceId: String, signed: (sig: String) -> Boolean): String? {
+    val type = auth.optString("type") == "auth"
+    val device = if (type) auth.optString("device") == deviceId else null
+    val signature = if (device == true) (auth.opt("sig") as? String)?.let(signed) ?: false else null
+    if (signature == true) return null
+    return "auth rejected: type=$type device=${device ?: "skipped"} signature=${signature ?: "skipped"}"
 }
