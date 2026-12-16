@@ -757,6 +757,9 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
     val p = palette
     val host = address.substringBefore('/')
     val sandbox = address.substringAfter('/')
+    LaunchedEffect(address) {
+        if (model.canManageSandboxes(host)) model.refreshProvisioning(host)
+    }
     val agents = model.agents.filter { it.host == host && it.sandbox == sandbox }
     val listed = model.sandboxesOf(host).firstOrNull { it.name == sandbox }
     val operation = model.provisioning[address]
