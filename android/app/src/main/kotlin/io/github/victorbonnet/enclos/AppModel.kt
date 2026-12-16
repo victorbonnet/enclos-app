@@ -415,7 +415,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             private val prefs = application.getSharedPreferences("runtime-updates", Context.MODE_PRIVATE)
             override fun all() = prefs.all.mapNotNull { (address, operation) -> (operation as? String)?.let { address to it } }.toMap()
             // Written before the confirmation is sent, so a process that ends right after still knows of it.
-            override fun keep(address: String, operation: String) = prefs.edit(commit = true) { putString(address, operation) }
+            override fun keep(address: String, operation: String) = prefs.edit().putString(address, operation).commit()
             override fun drop(address: String) = prefs.edit { remove(address) }
         },
     )

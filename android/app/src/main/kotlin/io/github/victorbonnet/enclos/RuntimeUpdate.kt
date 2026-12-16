@@ -33,8 +33,8 @@ sealed interface RuntimeUpdate {
     /** The host could not preview it, and says why. Nothing was changed. */
     data class NoPreview(val why: String) : RuntimeUpdate
 
-    /** The person decides. */
-    data class Confirm(val preview: UpdatePreview) : RuntimeUpdate
+    /** The person decides. [error] is set when the phone could not save the update before sending. */
+    data class Confirm(val preview: UpdatePreview, val error: String? = null) : RuntimeUpdate
 
     /** Confirmed; the host has not said it took the update. */
     data class Submitting(val operation: String) : RuntimeUpdate
@@ -42,7 +42,8 @@ sealed interface RuntimeUpdate {
     /** The host took the update, which has not ended. */
     data class Running(val operation: String) : RuntimeUpdate
 
-    data class Finished(val version: String?, val services: UpdatedServices, val recorded: Boolean) : RuntimeUpdate
+    /** [recorded] is whether the host recorded the update's end in its audit log; null when unknown. */
+    data class Finished(val version: String?, val services: UpdatedServices, val recorded: Boolean?) : RuntimeUpdate
 
     data class Failed(val why: UpdateFailure, val services: UpdatedServices) : RuntimeUpdate
 
@@ -70,13 +71,17 @@ internal val RuntimeUpdate.ended: Boolean
  */
 internal interface UpdateReceipts {
     fun all(): Map<String, String>
-    fun keep(address: String, operation: String)
+    /** Durably records [operation] for [address] before sending; returns false if it could not be saved. */
+    fun keep(address: String, operation: String): Boolean
     fun drop(address: String)
 
     class InMemory : UpdateReceipts {
         private val kept = mutableMapOf<String, String>()
         override fun all() = kept.toMap()
-        override fun keep(address: String, operation: String) { kept[address] = operation }
+        override fun keep(address: String, operation: String): Boolean {
+            kept[address] = operation
+            return true
+        }
         override fun drop(address: String) { kept.remove(address) }
     }
 }
@@ -159,7 +164,10 @@ internal class RuntimeUpdates(
         val shown = states[address] as? RuntimeUpdate.Confirm ?: return false
         val request = message("runtime.update", "sandbox" to sandboxOf(address), "preview" to shown.preview.token)
         val operation = request.getString("id")
-        receipts.keep(address, operation)
+        if (!receipts.keep(address, operation)) {
+            states[address] = shown.copy(error = "Could not save the update on this phone. Nothing was sent. Check storage and try again.")
+            return false
+        }
         states[address] = RuntimeUpdate.Submitting(operation)
         if (send(hostOf(address), request)) return true
         // A message refused here may still have left: the next connection asks.
@@ -251,7 +259,7 @@ internal class RuntimeUpdates(
         }
         val next = when (m.text("state")) {
             "running" -> RuntimeUpdate.Running(operation)
-            "finished" -> RuntimeUpdate.Finished(m.text("version_after"), services, m.opt("audit_recorded") != false)
+            "finished" -> RuntimeUpdate.Finished(m.text("version_after"), services, m.opt("audit_recorded") as? Boolean)
             "failed" -> RuntimeUpdate.Failed(
                 when (m.text("reason")) {
                     "updater_failed" -> UpdateFailure.UpdaterFailed
