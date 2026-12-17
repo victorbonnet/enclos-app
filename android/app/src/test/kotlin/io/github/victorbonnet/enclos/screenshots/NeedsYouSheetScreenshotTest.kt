@@ -17,7 +17,6 @@ import io.github.victorbonnet.enclos.ui.palette
 import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,7 +25,11 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Captures the production modal after the initial status check settles on a fixture connection. */
+/**
+ * Checks the production modal after the initial status check settles on a fixture connection,
+ * and captures it under `-Penclos.screenshots`. The checks, among them the unknown owner's
+ * order of explanation and Refresh, run in every unit-test run; only the PNG needs the property.
+ */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(application = Application::class)
@@ -39,8 +42,6 @@ class NeedsYouSheetScreenshotTest {
 
     @OptIn(ExperimentalRoborazziApi::class)
     private fun draw(owner: WaitsOn, look: Look) {
-        val folder = screenshotFolder()
-        assumeTrue("run with -Penclos.screenshots", folder != null)
         RuntimeEnvironment.setQualifiers("+${look.phone.qualifiers}")
         RuntimeEnvironment.setFontScale(look.fontScale)
 
@@ -105,9 +106,11 @@ class NeedsYouSheetScreenshotTest {
                 "missingquestion"
             }
             compose.onNodeWithText("Resume task").assertDoesNotExist()
-            val file = folder!!.resolve("needs-you-sheet/needs-you-sheet-$state-${look.name}.png")
-            file.parentFile!!.mkdirs()
-            captureScreenRoboImage(file)
+            screenshotFolder()?.let { folder ->
+                val file = folder.resolve("needs-you-sheet/needs-you-sheet-$state-${look.name}.png")
+                file.parentFile!!.mkdirs()
+                captureScreenRoboImage(file)
+            }
         } finally {
             model.endFixture()
         }
