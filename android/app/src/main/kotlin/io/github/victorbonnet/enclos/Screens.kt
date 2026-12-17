@@ -919,7 +919,7 @@ private fun TaskBranch(task: AgentTask, last: Boolean, open: () -> Unit) {
             .clickable(onClickLabel = "Open task: ${task.title}, ${task.state.wire}", role = Role.Button, onClick = open)
             .branch(p.lineStrong, last)
             .padding(start = 60.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
