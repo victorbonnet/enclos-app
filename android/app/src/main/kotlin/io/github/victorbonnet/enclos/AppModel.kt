@@ -34,7 +34,9 @@ import io.github.victorbonnet.enclos.ui.applyTheme
 import org.json.JSONException
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 /** An agent of a host, as its bridge lists it: `name` is `<sandbox>/<agent>`. */
 data class Agent(val host: String, val name: String, val runtime: String, val capabilities: List<String>, val avatarRevision: Long = 0, val avatarVersion: String? = null, val canEditAvatar: Boolean = false, val supportsAvatars: Boolean = false, val canManageRoutines: Boolean = false, val displayName: String? = null, val nameRevision: Long = 0, val canEditName: Boolean = false, val supportsNames: Boolean = false, val canManageModel: Boolean = false) {
@@ -1275,6 +1277,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             turnUsage.remove(it.id)
         }
         // Paired again, as another device: what the host sent before is forgotten.
+        forgottenHosts.remove(host.name)
+        bumpHostGeneration(host.name)
+        retiredFiles.removeAll { it.host == host.name }
+        fetching.keys.removeAll { it.host == host.name }
+        asked.values.removeAll { it.host == host.name }
+        files.keys.filter { it.host == host.name }.forEach { files.remove(it) }
+        if (paired.none { it.name != host.name && Attachments.hostFolder(it.name) == Attachments.hostFolder(host.name) }) {
+            disk.execute { hostAttachmentFolder(host.name).deleteRecursively() }
+        }
         forget(host.name)
         // Its pushes too: a bridge paired again may count from the start.
         Notifier.forget(getApplication(), host.name)
@@ -1330,6 +1341,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun connect(host: Host) = connect(host, BridgeConnection::open)
 
     internal fun connect(host: Host, open: (BridgeConnection) -> Unit) {
+        if (forgottenHosts.remove(host.name)) {
+            bumpHostGeneration(host.name)
+            retiredFiles.removeAll { it.host == host.name }
+        }
         // What the agents were doing comes again after `agents.list`; a sync the old connection began drops nothing.
         connectionGone(host.name)
         // A connection replaced says nothing more ([ended] is not called): what went over it may be lost.
@@ -2082,26 +2097,42 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** By host and attachment id: on the phone, being fetched, or failed; none until it is asked for. */
     val files = mutableStateMapOf<AttachmentKey, FileState>()
-    /** A file being fetched: from [host], [at] bytes of it written so far. */
-    private data class Fetch(val host: String, val a: Attachment, val at: Long, val card: HeldTask?)
+    /** A file being fetched: from [host], [at] bytes of it written so far, under pairing [generation]. */
+    private data class Fetch(val host: String, val a: Attachment, val at: Long, val card: HeldTask?, val generation: Long)
+    private data class RetiredFile(val host: String, val generation: Long, val id: String)
 
     /** By host and attachment id: the file being fetched. */
     private val fetching = mutableMapOf<AttachmentKey, Fetch>()
-    private val retiredFiles = mutableSetOf<Pair<String, String>>()
+    /** Bumped on forget and re-pair; read on both main and [disk] threads to fence stale attachment work. */
+    private val hostAttachmentGenerations = ConcurrentHashMap<String, AtomicLong>()
+    /** Hosts forgotten in this process and not yet paired or connected again. */
+    private val forgottenHosts = mutableSetOf<String>()
+    /** Attachment IDs retired by conversation deletion within their host pairing generation. */
+    private val retiredFiles = ConcurrentHashMap.newKeySet<RetiredFile>()
+    /** Decoding hook for attachment parts; overridden only in JVM tests without the Android native library. */
+    internal var decodeAttachmentBytes: (String) -> ByteArray = ::decodeBytes
+
+    private fun hostGeneration(host: String): Long = hostAttachmentGenerations[host]?.get() ?: 0L
+    private fun bumpHostGeneration(host: String): Long =
+        hostAttachmentGenerations.computeIfAbsent(host) { AtomicLong(0L) }.incrementAndGet()
+    private fun isRetired(host: String, generation: Long, id: String): Boolean =
+        RetiredFile(host, generation, id) in retiredFiles
     /** By the id of the `attachment.get` sent for a file, the one part asked for at a time: its attachment. */
     private val asked = mutableMapOf<String, AttachmentKey>()
     /** Files are written here, one part after another, never on the main thread. */
     private val disk = Executors.newSingleThreadExecutor()
 
     // cache/attachments/<host>/<id>/<name>: the id checked (Attachments.validId), the host and name made plain.
+    private fun hostAttachmentFolder(host: String) =
+        java.io.File(java.io.File(getApplication<Application>().cacheDir, "attachments"), Attachments.hostFolder(host))
     private fun folderOf(host: String, a: Attachment) =
-        java.io.File(java.io.File(java.io.File(getApplication<Application>().cacheDir, "attachments"), Attachments.hostFolder(host)), a.id)
+        java.io.File(hostAttachmentFolder(host), a.id)
     private fun fileOf(host: String, a: Attachment) = java.io.File(folderOf(host, a), Attachments.fileName(a.name))
     private fun partOf(host: String, a: Attachment) = java.io.File(folderOf(host, a), ".part")
 
     /** The folder of [host]'s attachment [id], to delete; none for an id that is not one folder's name. */
     private fun attachmentFolder(host: String, id: String) =
-        if (attachmentFolderName(id)) java.io.File(java.io.File(java.io.File(getApplication<Application>().cacheDir, "attachments"), Attachments.hostFolder(host)), id) else null
+        if (attachmentFolderName(id)) java.io.File(hostAttachmentFolder(host), id) else null
 
     fun canFetchHeldAttachments(card: HeldTask): Boolean =
         connected(card.host) && hostSupports(card.host, HELD_TASK_ATTACHMENTS) &&
@@ -2109,7 +2140,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Bind a gallery request to the exact held card and one of its bridge-provided IDs. */
     fun fetchHeldAttachment(card: HeldTask, a: Attachment, replaceCached: Boolean) {
-        if ((card.host to a.id) in retiredFiles) return
+        if (card.host in forgottenHosts) return
+        val gen = hostGeneration(card.host)
+        if (isRetired(card.host, gen, a.id)) return
         if (heldTasks.cards[card.key] != card || card.state != HeldTaskState.Held ||
             card.ask?.attachments?.contains(a) != true
         ) return
@@ -2120,9 +2153,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         } else if (files[key] == null) {
             // Recover a kept copy offline, including after process restart. A miss sends nothing.
             disk.execute {
+                if (hostGeneration(card.host) != gen || isRetired(card.host, gen, a.id)) return@execute
                 val cached = fileOf(card.host, a).takeIf { it.isFile } ?: return@execute
                 ui {
-                    if ((card.host to a.id) !in retiredFiles && files[key] == null && heldTasks.cards[card.key] == card) {
+                    if (hostGeneration(card.host) == gen && !isRetired(card.host, gen, a.id) &&
+                        files[key] == null && heldTasks.cards[card.key] == card
+                    ) {
                         files[key] = FileState.Ready(cached)
                     }
                 }
@@ -2134,7 +2170,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun fetch(host: String, a: Attachment) = fetch(host, a, replaceCached = false)
 
     private fun fetch(host: String, a: Attachment, replaceCached: Boolean, card: HeldTask? = null) {
-        if ((host to a.id) in retiredFiles) return
+        if (host in forgottenHosts) return
+        val gen = hostGeneration(host)
+        if (isRetired(host, gen, a.id)) return
         val key = AttachmentKey(host, a.id)
         if (key in fetching) return
         // No host sends a larger file: one that says so is not fetched, whatever it would send.
@@ -2145,10 +2183,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         files[key] = FileState.Loading(0, a.size)
         // What a broken fetch left is kept: it goes on from there.
         disk.execute {
+            if (hostGeneration(host) != gen || isRetired(host, gen, a.id)) return@execute
             val done = fileOf(host, a)
             if (replaceCached && done.isFile && !done.delete()) {
                 ui {
-                    if ((host to a.id) !in retiredFiles && key !in fetching) {
+                    if (hostGeneration(host) == gen && !isRetired(host, gen, a.id) && key !in fetching) {
                         files[key] = FileState.Failed("the cached copy could not be replaced")
                     }
                 }
@@ -2161,18 +2200,20 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             }
             val have = partOf(host, a).length()
             ui {
-                if ((host to a.id) in retiredFiles) return@ui
+                if (hostGeneration(host) != gen || isRetired(host, gen, a.id)) return@ui
                 when {
                     found != null -> files[key] = FileState.Ready(found)
                     key in fetching -> {}
                     // What was kept is more than the file: not a part of it. A tap starts again.
                     have > a.size -> {
-                        disk.execute { partOf(host, a).delete() }
+                        disk.execute {
+                            if (hostGeneration(host) == gen && !isRetired(host, gen, a.id)) partOf(host, a).delete()
+                        }
                         files[key] = FileState.Failed("what was kept of it was not this file")
                     }
                     else -> {
                         files[key] = FileState.Loading(have, a.size)
-                        fetching[key] = Fetch(host, a, have, card)
+                        fetching[key] = Fetch(host, a, have, card, gen)
                         ask(key, have)
                     }
                 }
@@ -2200,9 +2241,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // Only the host the file was asked of sends its parts.
         val id = AttachmentKey(host.name, attachment)
         val f = fetching[id] ?: return
+        val gen = f.generation
+        if (hostGeneration(f.host) != gen || isRetired(f.host, gen, f.a.id)) return
         if (f.card != null && !canFetchHeldAttachments(f.card)) return failed(id, "the question is no longer current")
         val bytes = try {
-            decodeBytes(data)
+            decodeAttachmentBytes(data)
         } catch (e: Exception) {
             return failed(id, "a part of it could not be read")
         }
@@ -2211,7 +2254,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             Part.Stale -> return
             Part.Wrong -> return failed(id, "a part of it came out of order")
             Part.Oversize -> {
-                disk.execute { partOf(f.host, f.a).delete() }
+                disk.execute {
+                    if (hostGeneration(f.host) == gen && !isRetired(f.host, gen, f.a.id)) partOf(f.host, f.a).delete()
+                }
                 return failed(id, "the host sent a part that does not fit the file's size")
             }
             is Part.Write -> {
@@ -2219,6 +2264,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 fetching[id] = f.copy(at = next.at)
                 asked.values.removeAll { it == id }
                 disk.execute {
+                    if (hostGeneration(f.host) != gen || isRetired(f.host, gen, f.a.id)) return@execute
                     val outcome = try {
                         val partial = partOf(f.host, f.a)
                         partial.appendBytes(bytes)
@@ -2233,7 +2279,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         FileState.Failed("cannot write it on the phone: ${e.message}")
                     }
                     ui {
-                        if (fetching[id]?.at != next.at) return@ui
+                        if (hostGeneration(f.host) != gen || isRetired(f.host, gen, f.a.id)) return@ui
+                        if (fetching[id]?.let { it.generation == gen && it.at == next.at } != true) return@ui
                         when (outcome) {
                             null -> {
                                 files[id] = FileState.Loading(next.at, size)
@@ -2481,6 +2528,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private fun removeConversation(key: ConversationKey) {
         val c = conversations.firstOrNull { it.host == key.host && it.id == key.id }
         val attached = if (c == null) emptyList() else lines[key.id].orEmpty().flatMap { it.attachments }
+        val heldAttached = heldTasks.cards.values
+            .filter { it.host == key.host && it.conversation == key.id }
+            .flatMap { it.ask?.attachments.orEmpty() }
+            .map { it.id }
+        val knownAttached = (attached.map { it.id } + heldAttached).toSet()
         questions.forgetConversation(key.host, key.id)
         needsYou.forgetConversation(key.host, key.id)
         heldTasks.forgetConversation(key.host, key.id)
@@ -2502,21 +2554,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         archivePending.remove(ArchiveKey(key.host, key.id))
         archiveProblems.remove(ArchiveKey(key.host, key.id))
         archiveRequests.entries.removeAll { it.value == ArchiveKey(key.host, key.id) }
-        retireFiles(key.host, attached.map { it.id })
+        val gen = hostGeneration(key.host)
+        retireFiles(key.host, gen, knownAttached)
         save {
-            val ids = (attached.map { it.id } + attachmentIds(key.host, key.id)).toSet()
+            val ids = (knownAttached + attachmentIds(key.host, key.id)).toSet()
             deleteConversation(key)
             ui {
-                retireFiles(key.host, ids)
+                if (hostGeneration(key.host) != gen) return@ui
+                retireFiles(key.host, gen, ids)
                 // Run after queued attachment writes on their own executor.
-                disk.execute { ids.forEach { attachmentFolder(key.host, it)?.deleteRecursively() } }
+                disk.execute {
+                    if (hostGeneration(key.host) == gen) {
+                        ids.forEach { attachmentFolder(key.host, it)?.deleteRecursively() }
+                    }
+                }
             }
         }
     }
 
-    private fun retireFiles(host: String, ids: Collection<String>) {
+    private fun retireFiles(host: String, generation: Long, ids: Collection<String>) {
         ids.forEach { id ->
-            retiredFiles += host to id
+            retiredFiles += RetiredFile(host, generation, id)
             val key = AttachmentKey(host, id)
             fetching.remove(key); files.remove(key); asked.values.removeAll { it == key }
         }
@@ -2705,6 +2763,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (folded.remove(hostFold(name))) settings.edit { putStringSet("folded", folded.toSet()) }
         val ids = conversations.filter { it.host == name }.map { it.id }.toSet()
         val attached = ids.flatMap { lines[it].orEmpty() }.flatMap { it.attachments }
+        val heldAttached = heldTasks.cards.values
+            .filter { it.host == name }
+            .flatMap { it.ask?.attachments.orEmpty() }
+            .map { it.id }
+        val knownAttached = (attached.map { it.id } + heldAttached).toSet()
         unreadable.remove(name)
         outgoing.files.forgetHost(name)
         outgoing.forget(ids)
@@ -2719,21 +2782,40 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             lastRead.remove(it)
         }
         reads.edit { ids.forEach { remove(it) } }
-        // Every file of the host, those of lines not read into memory included.
+        // Fence all in-flight attachment work from this pairing and block fetches until re-paired.
+        val forgetGen = bumpHostGeneration(name)
+        forgottenHosts += name
+        retiredFiles.removeAll { it.host == name }
         fetching.keys.removeAll { it.host == name }
         asked.values.removeAll { it.host == name }
         files.keys.filter { it.host == name }.forEach { files.remove(it) }
-        // The files, off the main thread, after what is queued: those of the
-        // messages shown, and those of messages kept but not read yet (the
-        // second pass of the read may not have ended, or failed), before the
-        // store forgets them ([forget] queues that next).
-        saving.execute {
-            val kept = try {
-                store.attachmentIds(name)
-            } catch (e: android.database.SQLException) {
-                emptyList()
+        val sharedHostFolder = paired.any { Attachments.hostFolder(it.name) == Attachments.hostFolder(name) }
+        if (!sharedHostFolder) {
+            // Queue host-wide cache deletion immediately on disk so it runs FIFO before any
+            // future re-pair's disk work, even when persisted-only cleanup on saving is delayed.
+            disk.execute { hostAttachmentFolder(name).deleteRecursively() }
+        } else {
+            // Another paired host sanitizes to the same folder: delete only this host's IDs.
+            if (knownAttached.isNotEmpty()) {
+                disk.execute { knownAttached.forEach { attachmentFolder(name, it)?.deleteRecursively() } }
             }
-            (attached.map { it.id } + kept).toSet().forEach { id -> attachmentFolder(name, id)?.deleteRecursively() }
+            // Also delete attachment files only present in SQLite (not read into memory yet), before
+            // the store forgets them ([forget] queues that next), fenced so a later re-pair's files stay safe.
+            saving.execute {
+                val kept = try {
+                    store.attachmentIds(name)
+                } catch (e: android.database.SQLException) {
+                    emptyList()
+                }
+                val extra = kept.toSet() - knownAttached
+                if (extra.isNotEmpty()) {
+                    disk.execute {
+                        if (hostGeneration(name) == forgetGen) {
+                            extra.forEach { attachmentFolder(name, it)?.deleteRecursively() }
+                        }
+                    }
+                }
+            }
         }
         forget(name)
         return told
