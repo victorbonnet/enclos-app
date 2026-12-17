@@ -73,13 +73,14 @@ class HeldQuestionIngressTest {
         }
         card.getJSONObject("ask").put("attachments", attachments)
         model.receive(host, message("held_task", "held_task" to card))
-        val ask = checkNotNull(model.heldTasks.cards[HeldTaskKey(host, agent, task)]?.ask)
-        assertEquals(images.map { it.first }, ask.attachments.map { it.id })
         val row = OpenItem(host, task, "held_task", agent, conversation, "Review update", 1763000000,
             expired = false, version = "held:1")
         model.receive(host, message("open_items", "revision" to 1, "reset" to true,
             "complete" to true, "items" to JSONArray().put(row.json())))
         model.receive(host, message("synced"))
+        model.flushSaving()
+        val ask = checkNotNull(model.heldTasks.cards[HeldTaskKey(host, agent, task)]?.ask)
+        assertEquals(images.map { it.first }, ask.attachments.map { it.id })
         model.focusedRequest = model.attentionItems().single()
         compose.setContent {
             EnclosTheme(dark = false) {
