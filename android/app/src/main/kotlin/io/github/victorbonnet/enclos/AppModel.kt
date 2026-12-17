@@ -1269,7 +1269,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** [host] was paired, in place of [old] if it replaced it. */
-    private fun pairedWith(host: Host, old: Host?) {
+    internal fun pairedWith(host: Host, old: Host?, open: (BridgeConnection) -> Unit = BridgeConnection::open) {
         conversations.filter { it.host == host.name }.forEach {
             typing.remove(it.id)
             answered(it.id)
@@ -1278,14 +1278,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         // Paired again, as another device: what the host sent before is forgotten.
         forgottenHosts.remove(host.name)
-        bumpHostGeneration(host.name)
+        val generation = bumpHostGeneration(host.name)
         retiredFiles.removeAll { it.host == host.name }
         fetching.keys.removeAll { it.host == host.name }
         asked.values.removeAll { it.host == host.name }
         files.keys.filter { it.host == host.name }.forEach { files.remove(it) }
-        if (paired.none { it.name != host.name && Attachments.hostFolder(it.name) == Attachments.hostFolder(host.name) }) {
-            disk.execute { hostAttachmentFolder(host.name).deleteRecursively() }
-        }
+        clearHostAttachmentFiles(host.name, generation)
         forget(host.name)
         // Its pushes too: a bridge paired again may count from the start.
         Notifier.forget(getApplication(), host.name)
@@ -1298,7 +1296,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         failures.remove(host.name)
         pairing.value = pairing.value?.copy(paired = true)
-        connect(host)
+        connect(host, open)
     }
 
     /**
@@ -2762,12 +2760,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // Whether its heading was folded: nothing left to fold, and a host paired again under that name starts open.
         if (folded.remove(hostFold(name))) settings.edit { putStringSet("folded", folded.toSet()) }
         val ids = conversations.filter { it.host == name }.map { it.id }.toSet()
-        val attached = ids.flatMap { lines[it].orEmpty() }.flatMap { it.attachments }
-        val heldAttached = heldTasks.cards.values
-            .filter { it.host == name }
-            .flatMap { it.ask?.attachments.orEmpty() }
-            .map { it.id }
-        val knownAttached = (attached.map { it.id } + heldAttached).toSet()
         unreadable.remove(name)
         outgoing.files.forgetHost(name)
         outgoing.forget(ids)
@@ -2789,36 +2781,48 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         fetching.keys.removeAll { it.host == name }
         asked.values.removeAll { it.host == name }
         files.keys.filter { it.host == name }.forEach { files.remove(it) }
-        val sharedHostFolder = paired.any { Attachments.hostFolder(it.name) == Attachments.hostFolder(name) }
+        clearHostAttachmentFiles(name, forgetGen)
+        forget(name)
+        return told
+    }
+
+    /** Queues cached file deletion before [forget] removes the attachment records. */
+    private fun clearHostAttachmentFiles(name: String, generation: Long) {
+        val sharedHostFolder = paired.any { it.name != name && Attachments.hostFolder(it.name) == Attachments.hostFolder(name) }
         if (!sharedHostFolder) {
             // Queue host-wide cache deletion immediately on disk so it runs FIFO before any
-            // future re-pair's disk work, even when persisted-only cleanup on saving is delayed.
+            // later pairing's disk work, even when persisted-only cleanup on saving is delayed.
             disk.execute { hostAttachmentFolder(name).deleteRecursively() }
-        } else {
-            // Another paired host sanitizes to the same folder: delete only this host's IDs.
-            if (knownAttached.isNotEmpty()) {
-                disk.execute { knownAttached.forEach { attachmentFolder(name, it)?.deleteRecursively() } }
+            return
+        }
+        val ids = conversations.filter { it.host == name }.map { it.id }.toSet()
+        val attached = ids.flatMap { lines[it].orEmpty() }.flatMap { it.attachments }.map { it.id }
+        val heldAttached = heldTasks.cards.values
+            .filter { it.host == name }
+            .flatMap { it.ask?.attachments.orEmpty() }
+            .map { it.id }
+        val knownAttached = (attached + heldAttached).toSet()
+        // Another paired host sanitizes to the same folder: delete only this host's IDs.
+        if (knownAttached.isNotEmpty()) {
+            disk.execute { knownAttached.forEach { attachmentFolder(name, it)?.deleteRecursively() } }
+        }
+        // Also delete attachment files only present in SQLite (not read into memory yet), before
+        // the store forgets them ([forget] queues that next), fenced so a later re-pair's files stay safe.
+        saving.execute {
+            val kept = try {
+                store.attachmentIds(name)
+            } catch (e: android.database.SQLException) {
+                emptyList()
             }
-            // Also delete attachment files only present in SQLite (not read into memory yet), before
-            // the store forgets them ([forget] queues that next), fenced so a later re-pair's files stay safe.
-            saving.execute {
-                val kept = try {
-                    store.attachmentIds(name)
-                } catch (e: android.database.SQLException) {
-                    emptyList()
-                }
-                val extra = kept.toSet() - knownAttached
-                if (extra.isNotEmpty()) {
-                    disk.execute {
-                        if (hostGeneration(name) == forgetGen) {
-                            extra.forEach { attachmentFolder(name, it)?.deleteRecursively() }
-                        }
+            val extra = kept.toSet() - knownAttached
+            if (extra.isNotEmpty()) {
+                disk.execute {
+                    if (hostGeneration(name) == generation) {
+                        extra.forEach { attachmentFolder(name, it)?.deleteRecursively() }
                     }
                 }
             }
         }
-        forget(name)
-        return told
     }
 
     /**

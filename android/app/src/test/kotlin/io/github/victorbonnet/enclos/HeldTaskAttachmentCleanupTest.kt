@@ -322,6 +322,59 @@ class HeldTaskAttachmentCleanupTest {
         assertTrue(store.attachmentIds("mac", "home.lab.other").isEmpty())
     }
 
+    private fun addSyntheticFolderPeer() {
+        // The pinned PairLink parser accepts 1–63 ASCII letters, digits, '-' or '_'.
+        // "lab_mac" is valid, but "lab:mac" is invalid. Insert the latter directly
+        // to exercise a shared cache folder that these names cannot reach by pairing.
+        val peer = "lab:mac"
+        assertEquals(Attachments.hostFolder("lab_mac"), Attachments.hostFolder(peer))
+        model.paired.add(fixtureHost(peer))
+    }
+
+    @Test fun pairing_again_clears_the_previous_pairings_attachment_folder() {
+        assertPairingAgainClearsOldAttachments()
+    }
+
+    @Test fun pairing_again_clears_only_its_attachment_ids_in_a_synthetic_shared_folder() {
+        addSyntheticFolderPeer()
+        val peerAttachment = Attachment("peer-cache", "text/plain", "peer.txt", 10)
+        val peerFile = seedCachedFile("lab:mac", peerAttachment, "peer-bytes")
+
+        assertPairingAgainClearsOldAttachments()
+
+        assertEquals("peer-bytes", peerFile.readText())
+    }
+
+    private fun assertPairingAgainClearsOldAttachments() {
+        val host = "lab_mac"
+        val bridge = openHost(host)
+        val held = Attachment("held-old-pairing", "text/plain", "plan.txt", 13)
+        val persisted = Attachment("stored-old-pairing", "text/plain", "report.txt", 13)
+        val card = heldCard(host, "home.lab.main", "t_pair_again", held)
+        deliverMessageWithAttachment(bridge, card.conversation, 1, persisted)
+        deliver(bridge, "held_task", "held_task" to card.json())
+        drain()
+
+        val store = model.field<Store>("store")
+        assertEquals(setOf(held.id, persisted.id), store.attachmentIds(host).toSet())
+        model.lines.remove(card.conversation)
+        val heldFile = seedCachedFile(host, held)
+        seedCachedFile(host, persisted)
+        fetchReady(host, held, heldFile)
+
+        val old = model.paired.single { it.name == host }
+        val replacement = old.copy(deviceId = "new-device")
+        model.pairedWith(replacement, old) { FakeBridge(it) }
+        drain()
+
+        assertEquals("new-device", model.paired.single { it.name == host }.deviceId)
+        assertNull(model.heldTasks.cards[card.key])
+        assertNull(model.files[AttachmentKey(host, held.id)])
+        assertFalse(cacheFolder(host, held.id).exists())
+        assertFalse(cacheFolder(host, persisted.id).exists())
+        assertTrue(store.attachmentIds(host).isEmpty())
+    }
+
     @Test fun forgetting_and_repairing_same_host_allows_fetching_previously_known_attachment_id() {
         val firstBridge = openHost("mac")
         val heldAtt = Attachment("held-repair-1", "text/plain", "plan.txt", 13)
@@ -450,14 +503,30 @@ class HeldTaskAttachmentCleanupTest {
         assertFalse("forgotten host's old cache dir is removed", cacheFolder("mac", heldAtt.id).exists())
     }
 
-    @Test fun stale_forget_saving_cleanup_does_not_delete_repaired_host_fetched_file() {
-        val oldBridge = openHost("mac")
+    @Test fun unshared_forget_deletes_on_disk_before_reconnect_fetch_while_saving_is_blocked() {
+        assertFetchedFileSurvivesDelayedForget("mac", sharedFolder = false)
+    }
+
+    @Test fun shared_folder_persisted_id_cleanup_skips_a_newer_host_generation() {
+        addSyntheticFolderPeer()
+        assertFetchedFileSurvivesDelayedForget("lab_mac", sharedFolder = true)
+    }
+
+    private fun assertFetchedFileSurvivesDelayedForget(host: String, sharedFolder: Boolean) {
+        val oldBridge = openHost(host)
         val msgAtt = Attachment("msg-late-saving-1", "text/plain", "report.txt", 13)
         deliverMessageWithAttachment(oldBridge, "home.lab.main", 1, msgAtt)
         drain()
 
-        // Evict in-memory lines so forgetHost relies on saving/store.attachmentIds("mac") for msgAtt.
+        // In the shared-folder case this ID can only be found by the delayed SQLite query.
+        assertEquals(listOf(msgAtt.id), model.field<Store>("store").attachmentIds(host))
         model.lines.remove("home.lab.main")
+
+        val expectedFile = if (sharedFolder) {
+            File(cacheFolder(host, msgAtt.id), Attachments.fileName(msgAtt.name))
+        } else {
+            seedCachedFile(host, msgAtt, "old-msg-bytes")
+        }
 
         val saving = model.field<ExecutorService>("saving")
         val entered = CountDownLatch(1)
@@ -466,22 +535,28 @@ class HeldTaskAttachmentCleanupTest {
             entered.countDown()
             check(release.await(15, TimeUnit.SECONDS)) { "saving gate was not released" }
         }
-        val expectedFile = File(cacheFolder("mac", msgAtt.id), Attachments.fileName(msgAtt.name))
         try {
             assertTrue("saving executor reached the gate", entered.await(5, TimeUnit.SECONDS))
-            assertTrue(model.forgetHost("mac"))
+            assertTrue(model.forgetHost(host))
 
-            // Re-pair and fetch the same attachment ID before forgetHost's saving cleanup runs.
-            val repairedBridge = openHost("mac")
+            // The unshared folder is deleted on disk even while saving is blocked.
+            if (!sharedFolder) {
+                // Drain the already queued deletion before reconnecting.
+                model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
+                assertFalse(expectedFile.exists())
+            }
+
+            // Reconnect as a new pairing and write bytes before saving can look up the old ID.
+            val repairedBridge = openHost(host)
             deliverMessageWithAttachment(repairedBridge, "home.lab.main", 1, msgAtt)
-            model.fetch("mac", msgAtt)
+            model.fetch(host, msgAtt)
             model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
 
             deliverAttachmentData(repairedBridge, msgAtt, "new-paired-ok")
             model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
-            assertEquals(FileState.Ready(expectedFile), model.files[AttachmentKey("mac", msgAtt.id)])
+            assertEquals(FileState.Ready(expectedFile), model.files[AttachmentKey(host, msgAtt.id)])
             assertEquals("new-paired-ok", expectedFile.readText())
         } finally {
             release.countDown()
@@ -489,7 +564,7 @@ class HeldTaskAttachmentCleanupTest {
         gate.get(5, TimeUnit.SECONDS)
         drain()
 
-        assertEquals("re-paired host's file state must survive old forgetHost saving cleanup", FileState.Ready(expectedFile), model.files[AttachmentKey("mac", msgAtt.id)])
+        assertEquals("re-paired host's file state must survive old forgetHost saving cleanup", FileState.Ready(expectedFile), model.files[AttachmentKey(host, msgAtt.id)])
         assertTrue("re-paired host's cached file must not be deleted by old forgetHost cleanup", expectedFile.isFile)
         assertEquals("new-paired-ok", expectedFile.readText())
     }
