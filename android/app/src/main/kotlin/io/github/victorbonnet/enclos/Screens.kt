@@ -516,6 +516,7 @@ fun InboxScreen(
                                         query,
                                         now,
                                         archivedOnly,
+                                        narrowed,
                                         branches = rows.isNotEmpty() || more,
                                         menu = AgentMenu(
                                             start = agent?.let { { start(it) } },
@@ -617,14 +618,14 @@ private fun Modifier.branch(color: Color, last: Boolean) = drawBehind {
 /**
  * An agent in the inbox: its initial (pulsing while it works), its name,
  * then working (the wave) or how long ago it last said something, and a
- * chevron; under the name, its Home's last message on one line (or, when
- * no current task is known, the agent's conversation work or runtime activity),
- * and Home's unread count. With a known current task, a Home tool step appears
- * below the preview. Tapping it opens its Home; a long press opens its [menu]. With
+ * chevron; under the name, its Home's last message on one line or the agent's
+ * current activity, and Home's unread count. A known current task keeps the
+ * message visible when there is one. Tapping the row opens its Home; a long
+ * press opens its [menu]. With
  * conversations under it, the tree's trunk starts below the initial.
  */
 @Composable
-private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, branches: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
+private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, narrowed: Boolean, branches: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
     val p = palette
     val name = model.agentLabel(entry.address)
     val haptics = LocalHapticFeedback.current
@@ -669,7 +670,6 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
     ) {
         AgentInitial(name, busy, side = 32.dp, photo = entry.photo)
         Column(Modifier.weight(1f)) {
-            val knownTask = model.activeTask(entry.address) != null
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(name, style = Type.name, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (busy) {
@@ -683,10 +683,11 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val at = working.firstOrNull()
                 val shown = entry.homeMatch ?: last
+                val knownTask = model.activeTask(entry.address) != null
+                val showActivity = entry.homeMatch == null && (shown == null || !knownTask)
                 val text = when {
-                    at != null && !knownTask && entry.homeMatch == null -> model.doing(at.id) ?: "working"
-                    activity != null && !knownTask && entry.homeMatch == null -> activity.label ?: "working"
-                    // Current-task details live in Agents; keep Inbox's communication preview visible.
+                    showActivity && at != null -> model.doing(at.id) ?: "working"
+                    showActivity && activity != null && (!knownTask || narrowed) -> activity.label ?: "working"
                     shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
                     else -> "You: ${shown.text}"
@@ -700,17 +701,6 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                     modifier = Modifier.weight(1f),
                 )
                 if (unread > 0) UnreadBadge(unread)
-            }
-            if (knownTask && home != null) {
-                model.doing(home.id)?.let { tool ->
-                    Text(
-                        tool,
-                        style = Type.small,
-                        color = p.textMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
             // Under the name, as the row's own options; here, it takes no room in the row.
             DropdownMenu(menuOpen, { menuOpen = false }, offset = DpOffset((-8).dp, (-4).dp), modifier = Modifier.background(p.bg)) {
@@ -1393,7 +1383,7 @@ internal fun AgentsHeader(
     val p = palette
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         SideBySideOrStacked(Modifier.fillMaxWidth().padding(horizontal = 16.dp), gap = 16.dp) {
-            Column {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     agentCount(total),
                     style = Type.name,

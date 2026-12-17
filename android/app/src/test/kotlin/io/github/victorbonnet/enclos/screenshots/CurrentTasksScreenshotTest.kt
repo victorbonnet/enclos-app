@@ -3,14 +3,15 @@ package io.github.victorbonnet.enclos.screenshots
 import android.app.Application
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
@@ -93,10 +94,13 @@ class CurrentTasksScreenshotTest {
             val file = compose.drawn("current-tasks-inbox", Look(Phone.Small, false)) { Screens(model) { _, _ -> } }
             compose.onNodeWithText(running.title).assertDoesNotExist()
             compose.onNodeWithText("The release candidate is ready.", useUnmergedTree = true).assertIsDisplayed()
-            compose.onNodeWithText("build", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNode(hasText("The release candidate is ready.") and hasText("working")).assertIsDisplayed()
+            compose.onNodeWithText("build", useUnmergedTree = true).assertDoesNotExist()
             compose.onNodeWithText("working on a task").assertDoesNotExist()
             compose.onNodeWithText("Needs you").assertExists()
-            compose.onNodeWithText("Release checks").performClick()
+            compose.onNodeWithText("Release checks").performSemanticsAction(SemanticsActions.OnClick) {
+                assertTrue(it())
+            }
             compose.onNodeWithText(done.title).assertExists()
             compose.onNodeWithText("Open task").assertExists()
             capture(File(file.parentFile, "current-tasks-inbox-history.png"))
@@ -108,6 +112,11 @@ class CurrentTasksScreenshotTest {
     @Test fun agentsLightClosedAndOpen() = agents(Look(Phone.Small, false))
 
     @Test fun agentsDarkLargeText() = agents(Look(Phone.Narrow, true, 1.3f), multi = true)
+
+    private fun assertDisclosureAtRest(description: String) {
+        val disclosure = compose.onNodeWithContentDescription(description).assertIsDisplayed().fetchSemanticsNode()
+        assertTrue("The disclosure must be unfocused at capture", disclosure.config.getOrNull(SemanticsProperties.Focused) != true)
+    }
 
     private fun agents(look: Look, multi: Boolean = false) {
         val model = fixture()
@@ -125,10 +134,26 @@ class CurrentTasksScreenshotTest {
             RuntimeEnvironment.setQualifiers("+${look.phone.qualifiers}")
             RuntimeEnvironment.setFontScale(look.fontScale)
             compose.setContent { EnclosTheme(dark = look.dark) { Screens(model) { _, _ -> } } }
-            compose.onNodeWithContentDescription("Agents").performClick()
+            compose.onNodeWithContentDescription("Agents").performSemanticsAction(SemanticsActions.OnClick) {
+                assertTrue(it())
+            }
+            val count = compose.onNodeWithContentDescription("2 agents total").assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val pill = compose.onNodeWithContentDescription("1 working, agents shown at work").assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val gap = pill.top - count.bottom
+            println("Agents header ${look.name}: count=$count, pill=$pill, gap=${with(compose.density) { gap.toDp() }}")
+            assertTrue("The count must stack above the pill", count.left < pill.right && pill.left < count.right)
+            assertTrue("The count must be at least 4 dp above the working pill: $gap px",
+                gap >= with(compose.density) { 4.dp.roundToPx() })
             compose.onNodeWithContentDescription("Show current tasks for Engineer").assertExists()
-            if (!multi) capture(File(output, "agents-closed-${look.name}.png"))
-            compose.onNodeWithContentDescription("Show current tasks for Engineer").performClick()
+            if (!multi) {
+                assertDisclosureAtRest("Show current tasks for Engineer")
+                capture(File(output, "agents-closed-${look.name}.png"))
+            }
+            // Semantics click expands without injecting a pointer press or requesting focus.
+            compose.onNodeWithContentDescription("Show current tasks for Engineer")
+                .performSemanticsAction(SemanticsActions.OnClick) { assertTrue(it()) }
             compose.onNodeWithText(running.title).assertExists()
             if (multi) {
                 compose.onNodeWithText(second.title).performScrollTo()
@@ -153,6 +178,7 @@ class CurrentTasksScreenshotTest {
                     )
                 }
             }
+            assertDisclosureAtRest("Hide current tasks for Engineer")
             capture(File(output, "agents-open-${look.name}.png"))
             val selected = if (multi) second else running
             compose.onNodeWithText(selected.title).performTouchInput { click() }

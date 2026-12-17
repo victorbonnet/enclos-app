@@ -1,6 +1,7 @@
 package io.github.victorbonnet.enclos
 
 import android.app.Application
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -153,15 +154,21 @@ class InboxCurrentTasksTest {
             assertNull(model.activeTask("$host/org/designer"))
             compose.onNodeWithText("terminal").assertExists()
             compose.onNodeWithText("Mocks ready.").assertDoesNotExist()
-            val preview = compose.onNodeWithText("Build green.", useUnmergedTree = true).fetchSemanticsNode()
-            val tool = compose.onNodeWithText("build", useUnmergedTree = true).fetchSemanticsNode()
-            assertTrue(tool.boundsInRoot.top >= preview.boundsInRoot.bottom)
+            compose.onNode(hasText("Build green.") and hasText("working")).assertExists()
+            compose.onNodeWithText("build", useUnmergedTree = true).assertDoesNotExist()
             assertTrue(topOf("Designer") < topOf("PM"))
             assertTrue(topOf("PM") < topOf("Engineer"))
             compose.onNodeWithText(engineerTask.title).assertDoesNotExist()
             compose.onNodeWithText(running.title).assertDoesNotExist()
             compose.onNodeWithText("Weather in Lyon").assertDoesNotExist()
             compose.onNodeWithText("2 more conversations").assertExists()
+            // The same active task with an empty Home still shows the live tool as on main.
+            compose.runOnIdle { model.lines.remove("home.org.engineer") }
+            compose.onNodeWithText("Build green.").assertDoesNotExist()
+            compose.onNode(hasText("Engineer") and hasText("working") and hasText("build")).assertExists()
+            compose.runOnIdle { model.steps.remove("home.org.engineer") }
+            compose.onNode(hasText("Engineer") and hasText("working") and
+                hasText("Routines and the agent's notices come here.")).assertExists()
             compose.onNodeWithText("2 more conversations").performClick()
             compose.onNodeWithText("Weather in Lyon").performClick()
             compose.onNodeWithText("Light rain tomorrow.").assertExists()
