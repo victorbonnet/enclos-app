@@ -2,10 +2,17 @@ package io.github.victorbonnet.enclos
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -14,7 +21,16 @@ import io.github.victorbonnet.enclos.ui.*
 
 /** The Agents list and sandbox pages share the same row. */
 @Composable
-internal fun AgentListRow(agent: Agent, busy: Boolean, status: String, usage: String?, needsYou: Int, onClick: () -> Unit) {
+internal fun AgentListRow(
+    agent: Agent,
+    busy: Boolean,
+    status: String,
+    usage: String?,
+    needsYou: Int,
+    tasksExpanded: Boolean = false,
+    toggleTasks: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
     val p = palette
     Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Open ${agent.label}", onClick = onClick)
@@ -41,8 +57,23 @@ internal fun AgentListRow(agent: Agent, busy: Boolean, status: String, usage: St
                         if (busy) addStyle(SpanStyle(color = p.accent), start, length)
                     },
                     style = Type.small, color = p.textMuted, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f, fill = toggleTasks == null),
                 )
+                if (toggleTasks != null) {
+                    Box(
+                        Modifier.size(48.dp)
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = toggleTasks)
+                            .semantics {
+                                contentDescription = if (tasksExpanded) "Hide current tasks for ${agent.label}"
+                                    else "Show current tasks for ${agent.label}"
+                                stateDescription = if (tasksExpanded) "Expanded" else "Collapsed"
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Glyph(Glyphs.chevron, p.textMuted, Modifier.rotate(if (tasksExpanded) -90f else 90f), size = 14.dp)
+                    }
+                }
             }
             usage?.let {
                 Text(it, style = Type.meta, color = p.textFaint, maxLines = 2, overflow = TextOverflow.Ellipsis,
