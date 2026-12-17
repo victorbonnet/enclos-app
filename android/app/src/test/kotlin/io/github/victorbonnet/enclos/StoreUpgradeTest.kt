@@ -122,10 +122,80 @@ class StoreUpgradeTest {
         }
     }
 
+    @Test
+    fun a_spoken_message_is_kept_with_what_was_heard_in_it() {
+        old(12, tablesAt(12))
+        Store(context).use { store ->
+            val clip = Attachment("a1", "audio/wav", "turn.wav", 96_044)
+            store.message("mac", "c1", Line(8, "person", "", "message", 1_700_000_001, attachments = listOf(clip), spoken = true))
+            store.message("mac", "c1", Line(9, "agent", "", "reply", 1_700_000_002, attachments = listOf(clip.copy(id = "a2", mime = "audio/mpeg")), spoken = true))
+            store.heard("mac", 8, "What is the weather in Paris?")
+            // Only a spoken message has words heard in it.
+            store.heard("mac", 7, "not this one")
+        }
+        for (lines in Store(context).use { listOf(it.recent().lines.getValue("c1"), it.lines().getValue("c1")) }) {
+            val (old, turn, reply) = lines
+            assertFalse(old.spoken)
+            assertNull(old.heard)
+            assertEquals(true to "What is the weather in Paris?", turn.spoken to turn.heard)
+            assertEquals("What is the weather in Paris?", turn.shownText)
+            assertEquals(true to null, reply.spoken to reply.heard)
+        }
+    }
+
+    @Test
+    fun a_message_is_kept_with_its_voice_conversation() {
+        old(14, tablesAt(14))
+        Store(context).use { store ->
+            store.message("mac", "c1", Line(8, "agent", "Nothing new.", "reply", 1_700_000_001, spoken = true, voice = VoiceRef("v1")))
+            store.message("mac", "c1", Line(9, "agent", "You agreed to ship.", "reply", 1_700_000_002, voice = VoiceRef("v1", summary = true)))
+        }
+        for (lines in Store(context).use { listOf(it.recent().lines.getValue("c1"), it.lines().getValue("c1")) }) {
+            assertEquals(listOf(null, VoiceRef("v1"), VoiceRef("v1", summary = true)), lines.map { it.voice })
+        }
+    }
+
+    @Test
+    fun a_routines_result_is_kept_with_its_routine_and_one_unreadable_reads_as_on_its_own() {
+        old(12, tablesAt(12))
+        val routine = RoutineRef("86bd7f8a34da", "runtime-daily-check")
+        Store(context).use { store ->
+            store.message("mac", "c1", Line(8, "agent", "OpenClaw 2026.12.12 failed", "notify", 1_700_000_001, routine = routine))
+            store.writableDatabase.execSQL(
+                "INSERT INTO messages (host, seq, conversation, sender, text, kind, time, routine) VALUES " +
+                    "('mac', 9, 'c1', 'agent', 'kept', 'notify', 1700000002, '{\"id\":')",
+            )
+        }
+        for (lines in Store(context).use { listOf(it.recent().lines.getValue("c1"), it.lines().getValue("c1")) }) {
+            val (first, result, unreadable) = lines
+            assertNull(first.routine)
+            assertEquals(routine, result.routine)
+            assertEquals("OpenClaw 2026.12.12 failed", result.text)
+            assertNull(unreadable.routine)
+            assertEquals("kept", unreadable.text)
+        }
+    }
+
+    @Test
+    fun a_voice_mode_test_builds_version_13_gets_the_routine_and_keeps_what_was_heard() {
+        // It numbered its own two columns 13, as `main` did `routine`.
+        old(13, tablesAt(12) + listOf(
+            "ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0", "ALTER TABLE messages ADD COLUMN heard TEXT",
+            "INSERT INTO messages (host, seq, conversation, sender, text, kind, time, spoken, heard) VALUES ('mac', 8, 'c1', 'person', '', 'message', 1700000001, 1, 'kept words')",
+        ))
+        val routine = RoutineRef("86bd7f8a34da", "runtime-daily-check")
+        Store(context).use { it.message("mac", "c1", Line(9, "agent", "done", "notify", 1_700_000_002, routine = routine)) }
+        val (hello, turn, result) = Store(context).use { it.recent() }.lines.getValue("c1")
+        assertEquals("hello", hello.text)
+        assertEquals(true to "kept words", turn.spoken to turn.heard)
+        assertEquals(routine, result.routine)
+    }
+
     /** The tables at [version]: as recorded, else version 1 with the steps up to it. */
     private fun tablesAt(version: Int): List<String> = when (version) {
         1 -> V1
         5 -> V5
+        13 -> tablesAt(12) + "ALTER TABLE messages ADD COLUMN routine TEXT"
         else -> V1 + upgrades(1).dropLast(upgrades(version).size)
     }
 

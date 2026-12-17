@@ -2,6 +2,7 @@ package io.github.victorbonnet.enclos
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -102,15 +103,56 @@ class TaskEventsTest {
     @Test
     fun a_task_line_reads_as_its_task_its_assignee_and_what_happened() {
         // Hermes's triage is queued: the event says it already.
-        assertEquals("t_a09759c7 S2a · Reviewer · sent to triage", taskEventText(triage, "Reviewer"))
+        assertEquals("S2a · Reviewer · sent to triage", taskEventText(triage, "Reviewer"))
         val done = triage.copy(event = TaskEventKind.Done, state = TaskState.Done)
-        assertEquals("t_a09759c7 S2a · Reviewer · done", taskEventText(done, "Reviewer"))
-        assertEquals("t_a09759c7 S2a · gave up", taskEventText(triage.copy(assignee = null, event = TaskEventKind.GaveUp, state = null), null))
-        assertEquals("t_a09759c7 S2a", taskEventSubject(triage))
+        assertEquals("S2a · Reviewer · done", taskEventText(done, "Reviewer"))
+        assertEquals("S2a · gave up", taskEventText(triage.copy(assignee = null, event = TaskEventKind.GaveUp, state = null), null))
+        assertEquals("S2a", taskEventSubject(triage))
         assertEquals("Reviewer · sent to triage", taskEventWhat(triage, "Reviewer"))
         assertEquals("Engineer · changed → running", taskEventWhat(triage.copy(event = TaskEventKind.Changed, state = TaskState.Running), "Engineer"))
         // In the inbox and search: its assignee by handle, never the runtime's ping.
-        assertEquals("t_a09759c7 S2a · reviewer · sent to triage", words(lineIn(fixture("to_device_message_task_event"))))
+        assertEquals("S2a · reviewer · sent to triage", words(lineIn(fixture("to_device_message_task_event"))))
+    }
+
+    @Test
+    fun a_task_line_names_its_task_by_title_and_never_by_its_id() {
+        val named = triage.copy(task = "t_3f9a12bc", title = "Fix the login page")
+        assertEquals("Fix the login page", taskEventSubject(named))
+        for (assignee in listOf("Engineer", null)) {
+            val text = taskEventText(named, assignee)
+            assertTrue(text, text.startsWith("Fix the login page · "))
+            assertFalse(text, "t_3f9a12bc" in text)
+        }
+        // The fixture's id stays out of the line's words, the inbox and search too.
+        val line = lineIn(fixture("to_device_message_task_event"))
+        assertEquals("t_a09759c7", line.taskEvent!!.task)
+        assertFalse("t_a09759c7" in words(line))
+        // The title shown is the cleaned one: one line, no hidden character, 120 characters.
+        val long = "x".repeat(200)
+        val cleaned = lineIn(message(taskEvent = """{"task":"t_1","title":"Fix\nthe ‮login $long","event":"done"}"""))
+        val subject = taskEventSubject(cleaned.taskEvent!!)
+        assertEquals(("Fix the login $long").take(AgentTask.MAX_TITLE), subject)
+        assertFalse(subject, '\n' in subject || '‮' in subject)
+    }
+
+    @Test
+    fun without_a_name_it_can_read_a_task_event_invents_no_identity_and_stays_its_text() {
+        // An id alone, a blank title, or a title of hidden characters only: never a
+        // line named by its id, but the runtime's own text as a `notify` bubble.
+        for (raw in listOf(
+            """{"task":"t_1","event":"done"}""",
+            """{"task":"t_1","title":"","event":"done"}""",
+            """{"task":"t_1","title":"   ","event":"done"}""",
+            """{"task":"t_1","title":"​‮","event":"done"}""",
+            """{"task":"t_1","title":7,"event":"done"}""",
+        )) {
+            val line = lineIn(message(taskEvent = raw))
+            assertEquals(raw, "notify", line.kind)
+            assertNull(raw, line.taskEvent)
+            assertFalse(raw, line.taskLine)
+            assertEquals(raw, Drawn.Bubble, drawnAs(line))
+            assertEquals(raw, "🛑 Kanban t_a09759c7 routed to TRIAGE", words(line))
+        }
     }
 
     @Test

@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -30,8 +31,9 @@ internal fun heldTaskHeader(agentLabel: String, card: HeldTask): String =
 internal fun heldTaskBlocked(card: HeldTask): String = card.ask?.blocked?.takeIf { it.isNotBlank() } ?: card.reason
 
 /** What a card no agent wrote says its one button does. */
-internal const val ASK_FOR_CHOICES = "Ask the agent for choices"
-internal const val ASK_FOR_CHOICES_HINT = "The agent looks into it and writes its question here, with choices to tap."
+internal const val HELD_NO_QUESTION = "The agent has not given you a question yet."
+internal const val ASK_AGENT = "Ask the agent to look into this"
+internal const val ASK_AGENT_HINT = "Sends a message and marks this task answered. It does not resume the task."
 
 /**
  * A held task in a Needs you sheet, from a bridge that takes the person's answer (enclos ADR
@@ -42,7 +44,7 @@ internal const val ASK_FOR_CHOICES_HINT = "The agent looks into it and writes it
  * text in memory for this exact card and connection ([HeldTaskClient.draftFor]); text typed before
  * the request or the connection changed shows apart, read-only, to be used or discarded
  * ([HeldTaskClient.earlier]). A card no agent wrote
- * shows the runtime's title and its whole reason, and offers **Ask the agent for choices** and,
+ * shows the runtime's title and its whole reason, and offers **Ask the agent to look into this** and,
  * where the runtime allows it, Resume. **Details** folds the rest: the task's id and title, the
  * runtime's reason unless it is shown above, then [details] (View task, View
  * conversation, Open task board, Dismiss reminder). A tap sends one `held_task.answer` at the
@@ -59,6 +61,12 @@ fun HeldTaskAnswerPanel(
     /** The matching cached snapshot last reported this as a person-directed hold. */
     lastKnownPerson: Boolean = false,
     showQuietReason: Boolean = true,
+    showTaskTitle: Boolean = true,
+    /** Actions shown above Details, in view: those of a hold the person can neither answer nor resume. */
+    actions: (@Composable ColumnScope.() -> Unit)? = null,
+    attachmentStates: Map<AttachmentKey, FileState> = emptyMap(),
+    canFetchAttachments: Boolean = false,
+    fetchAttachment: (Attachment, Boolean) -> Unit = { _, _ -> },
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val p = palette
@@ -84,10 +92,14 @@ fun HeldTaskAnswerPanel(
             )
         }
         // The agent wrote the decision and what is blocked; a card no agent wrote shows the runtime's title and reason.
-        SelectionContainer { Text(ask?.decision ?: card.title, style = Type.heading, color = p.text) }
+        if (ask != null || showTaskTitle) {
+            SelectionContainer { Text(ask?.decision ?: card.title, style = Type.heading, color = p.text) }
+        }
         if (card.state == HeldTaskState.Answered) {
             Text(answeredLine(card), style = Type.body, color = p.text)
         } else {
+            val noQuestion = client.showsNoQuestion(card)
+            if (noQuestion) Text(HELD_NO_QUESTION, style = Type.body, color = p.text)
             // Everything the person needs to decide, never cut: what is blocked is at most 400
             // characters, the runtime's reason at most 1,000.
             val blocked = heldTaskBlocked(card)
@@ -98,8 +110,16 @@ fun HeldTaskAnswerPanel(
                         offline -> "Last known blocker: $blocked Current host state may have changed while offline."
                         else -> blocked
                     },
-                    style = Type.body, color = p.text,
+                    style = if (noQuestion) Type.small else Type.body,
+                    color = if (noQuestion) p.textMuted else p.text,
                 )
+            }
+            if (card.state == HeldTaskState.Held && ask != null && ask.attachments.isNotEmpty()) {
+                key(card.key, card.revision, ask) {
+                    HeldQuestionAttachments(
+                        card.host, ask.attachments, attachmentStates, offline, canFetchAttachments, fetchAttachment,
+                    )
+                }
             }
             if (sending) {
                 RequestNotice("Waiting for ${card.host}", "Your answer is in flight to ${card.host}. Actions are paused until ${card.host} responds.")
@@ -112,8 +132,8 @@ fun HeldTaskAnswerPanel(
                         }
                     }
                 } else {
-                    PrimaryButton(ASK_FOR_CHOICES, enabled = enabled) { client.answer(card, HeldTaskAnswer.Agent) }
-                    Text(ASK_FOR_CHOICES_HINT, style = Type.small, color = p.textMuted)
+                    PrimaryButton(ASK_AGENT, enabled = enabled) { client.answer(card, HeldTaskAnswer.Agent) }
+                    Text(ASK_AGENT_HINT, style = Type.small, color = p.textMuted)
                 }
                 if (ask == null && client.offersResume(card)) {
                     RequestSecondaryButton("Resume task", enabled = client.canResume(card)) { client.resume(card) }
@@ -187,6 +207,7 @@ fun HeldTaskAnswerPanel(
             }
         }
         client.notes[card.key]?.let { Text(it, style = Type.small, color = p.textMuted) }
+        actions?.invoke(this)
         TextLink(if (open) "Hide details" else "Details") { open = !open }
         if (open) {
             Text("Task ${card.task}", style = Type.small, color = p.textMuted)

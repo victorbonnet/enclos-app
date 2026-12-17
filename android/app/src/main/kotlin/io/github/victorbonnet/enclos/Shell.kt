@@ -31,6 +31,8 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import io.github.victorbonnet.enclos.ui.SandboxMark
@@ -46,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
@@ -53,11 +56,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.victorbonnet.enclos.ui.AgentInitial
@@ -181,10 +188,13 @@ fun HomeShell(
 /**
  * The switch between the two views: a pill with the conversations' bubble
  * and the agents' glyph, the one shown on `surface` in `text`, the other
- * in `text-muted`.
+ * in `text-muted`. The Inbox's half shows how many things need the person,
+ * the exact number. Its two halves are the same width, and its size never
+ * changes: neither the selection nor that count (none, one digit or many)
+ * moves either half.
  */
 @Composable
-private fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
+internal fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
     val p = palette
     Row(
         Modifier.clip(Shapes.pill).border(1.dp, p.line, Shapes.pill).padding(4.dp),
@@ -192,21 +202,87 @@ private fun ViewSwitch(view: View, waiting: Int, onView: (View) -> Unit) {
     ) {
         listOf(View.Conversations to Glyphs.inbox, View.Agents to Glyphs.agents).forEach { (option, icon) ->
             val on = option == view
+            val tint = if (on) p.text else p.textMuted
             Box(
                 Modifier.widthIn(min = 52.dp).heightIn(min = 48.dp).clip(Shapes.pill)
                     .background(if (on) p.surface else Color.Transparent)
                     .selectable(selected = on, role = Role.Tab) { onView(option) }
                     .semantics { contentDescription = if (option == View.Conversations) "Conversations" + if (waiting > 0) ", $waiting needs you" else "" else "Agents" },
                 contentAlignment = Alignment.Center,
-            ) { Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                Glyph(icon, if (on) p.text else p.textMuted, size = 22.dp)
-                if (option == View.Conversations && waiting > 0) Text(
-                    if (waiting > 99) "99+" else waiting.toString(), style = Type.small, color = p.accent,
-                    // Drawn as 1A has it: the count keeps its own `surface` pill on the unselected half too.
-                    modifier = if (on) Modifier else Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 6.dp),
-                )
-            } }
+            ) {
+                // The room of three exact digits ("999", keeping the switch ~140 dp wide at default text size;
+                // capped at large text sizes so it never crowds the top bar, see COUNT_ROOM_MAX), laid out in
+                // both halves whether a count shows or not and never drawn or read: the halves are the same
+                // width, and keep it as the count comes, changes and goes. The count shown is the exact
+                // number within that room, a longer one in smaller text, never cut; the agents' glyph is
+                // centred in its half.
+                ViewSwitchContent(icon, tint, COUNT_ROOM, Modifier.alpha(0f).clearAndSetSemantics {})
+                val count = if (option == View.Conversations && waiting > 0) waiting.toString() else null
+                ViewSwitchContent(icon, tint, count, Modifier.matchParentSize())
+            }
         }
+    }
+}
+
+/**
+ * The room [ViewSwitch] keeps for its count, in each half so the two match: three exact digits ("999"),
+ * so counts through 999 fit at `small` and the switch stays ~140 dp wide at default text size. At a text
+ * size where "999" is wider than [COUNT_ROOM_MAX], the room is that and no more ("999" laid out in it in
+ * smaller text), and the count shown fits it the same way.
+ */
+private const val COUNT_ROOM = "999"
+
+/**
+ * The widest the count's room gets, however large the person's text: what keeps the switch, beside the top
+ * bar's two 48 dp buttons, within the narrowest phone (320 dp). That line leaves the switch 320 − 24 − 96 =
+ * 200 dp; less its 10 dp of padding and gap, 95 dp a half; less the half's 41 dp (padding, glyph, gap, the
+ * count's pill), 54 dp. A 50 dp cap leaves room for per-item pixel rounding at fractional densities. Only
+ * the count's text grows with text size, so this caps the switch's width at every size.
+ */
+private val COUNT_ROOM_MAX = 50.dp
+
+/**
+ * The count's text size: `small` whenever it fits its room, else the largest that does, half a point at a
+ * time, down to a font of 4 dp as drawn (4 sp at 100%, 2 sp at 200%: the room is capped, so a larger text
+ * size can leave a long count less room in sp). Tried from the top, so a count that fits is never drawn
+ * smaller (a step grid between two sizes can miss its top at some text scales).
+ */
+private data object CountSize : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(constraints: Constraints, text: AnnotatedString): TextUnit {
+        var size = Type.small.fontSize
+        val floor = 4.dp.toSp().value
+        while (true) {
+            val l = performLayout(constraints, text, size)
+            if ((!l.didOverflowWidth && !l.didOverflowHeight) || size.value <= floor) return size
+            size = maxOf(size.value - 0.5f, floor).sp
+        }
+    }
+}
+
+/**
+ * A half of [ViewSwitch]: its glyph, and the Inbox's [count] when there is one, at `small` while it fits
+ * the half's room ([COUNT_ROOM], at most [COUNT_ROOM_MAX]) and smaller when not (a count wider than that room),
+ * so the whole number always shows.
+ */
+@Composable
+private fun ViewSwitchContent(icon: ImageVector, tint: Color, count: String?, modifier: Modifier = Modifier) {
+    val p = palette
+    Row(
+        modifier.padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
+    ) {
+        Glyph(icon, tint, size = 22.dp)
+        if (count != null) Text(
+            count, style = Type.small, color = p.accent, maxLines = 1, softWrap = false,
+            autoSize = CountSize,
+            // Compact design B: the count keeps a tight `surface` pill on the unselected half too (so accent
+            // text stays on its own fill over glass). On the selected half the pill meets the half's own
+            // `surface`, and selecting either half leaves the count and the switch at one size.
+            // The room's cap holds for the hidden "999" and the count alike: within it, either is laid out
+            // in smaller text (CountSize), never cut.
+            modifier = Modifier.clip(Shapes.pill).background(p.surface).padding(horizontal = 2.dp).widthIn(max = COUNT_ROOM_MAX),
+        )
     }
 }
 
@@ -354,14 +430,6 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
             }
             AgentNameControls(model, agent)
             AgentPhotoControls(model, agent)
-            GoalControls(model, agent, home, openChat)
-            if (agent.offersRoutines && model.goals[address]?.complete != false &&
-                model.routines.lists[address]?.items.orEmpty().any { it.name == GOAL_REVIEW_NAME && it.enabled }
-            ) {
-                SettingRow(Modifier.clickable(onClickLabel = "Open routines", onClick = openRoutines)) {
-                    Text("Goal review is still enabled · open Routines", style = Type.small, color = p.accent)
-                }
-            }
             Section("Conversations") {
                 model.clashNote(agent)?.let { note ->
                     SettingRow { Text(note, style = Type.small, color = p.textMuted) }
@@ -682,6 +750,9 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
     val p = palette
     val host = address.substringBefore('/')
     val sandbox = address.substringAfter('/')
+    LaunchedEffect(address) {
+        if (model.canManageSandboxes(host)) model.refreshProvisioning(host)
+    }
     val agents = model.agents.filter { it.host == host && it.sandbox == sandbox }
     val listed = model.sandboxesOf(host).firstOrNull { it.name == sandbox }
     val operation = model.provisioning[address]
@@ -753,12 +824,17 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
             ListHeading("Runs on")
             Info("Runtime", runtimeShown ?: "Not installed")
             listed?.let(::releaseLine)?.let { Info("Latest", it) }
-            listed?.update?.let {
-                Text(
-                    "Updating the runtime from the app comes later.",
-                    style = Type.small,
-                    color = p.textMuted,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+            if (listed != null) {
+                val updates = model.runtimeUpdates
+                RuntimeUpdateSection(
+                    listed, updates.supported(host), updates.states[address],
+                    UpdateActions(
+                        review = { updates.preview(address) },
+                        confirm = { updates.confirm(address) },
+                        dismiss = { updates.dismiss(address) },
+                        // A new connection asks the host by itself.
+                        check = { if (!updates.check(address)) model.reconnect(host) },
+                    ),
                 )
             }
             Info("Host", "$host · ${if (live) "connected" else model.links[host].shown()}")

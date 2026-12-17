@@ -23,6 +23,7 @@ import androidx.lifecycle.ViewModelProvider
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import io.github.victorbonnet.enclos.ui.LocalAgentPictures
 import io.github.victorbonnet.enclos.ui.palette
+import java.io.File
 
 /**
  * Debug-only instrumentation surface: the production [SandboxScreen] alone, with this
@@ -40,8 +41,12 @@ import io.github.victorbonnet.enclos.ui.palette
  * `GlassScaffold` takes the status-bar and navigation-bar insets itself.
  *
  * It refuses (renders nothing, makes no model) unless the app's data is a disposable empty
- * target: no paired host, no device signing key (the model's start deletes those no host
- * names), push not configured in this build and no other model live in the process.
+ * target: push not configured in this build, no other model live in the process, no device
+ * signing key (the model's start deletes those no host names), no preference entry in any
+ * preferences file (a paired host's included; the start removes obsolete ones), and no
+ * database file at all, [Store]'s own and its side files included (the start opens it
+ * read/write, so it could make, upgrade or prune it, or rewrite its locale metadata). It checks
+ * all of that read only, before it makes the model; no database is ever opened.
  */
 class SandboxPageProbeActivity : ComponentActivity() {
     /** Why it refused to make a model, or null once it made one. */
@@ -122,9 +127,26 @@ class SandboxPageProbeActivity : ComponentActivity() {
     private fun occupied(): String? {
         if (PushSetup.configured) return "push is configured in this build"
         if (PushTokens.changed != null) return "another AppModel is live in this process"
-        if (getSharedPreferences("hosts", MODE_PRIVATE).getString("hosts", "[]") != "[]") return "a host is paired"
         val keys = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         if (keys.aliases().toList().any { it.startsWith(DEVICE_KEY_PREFIX) }) return "a device signing key exists"
-        return null
+        // The folders are listed, not asked of the Context, which would make a missing one.
+        val data = File(applicationInfo.dataDir)
+        val preferences = File(data, "shared_prefs").listFiles().orEmpty().sortedBy { it.name }
+        // Listed before any is loaded: loading one whose write was cut short restores its backup, a write.
+        preferences.firstOrNull { !it.name.endsWith(".xml") }?.let { return "the preferences file ${it.name} is left from a cut-short write" }
+        // Any entry at all, a paired host's included: the model's start reads them and may change them.
+        preferences.map { it.name.removeSuffix(".xml") }.firstOrNull { getSharedPreferences(it, MODE_PRIVATE).all.isNotEmpty() }
+            ?.let { return "the preferences $it hold data" }
+        return keptDatabase(File(data, "databases"))
     }
+
+    /**
+     * Why [folder] holds a database file, from its listing alone; null when it holds none. Any
+     * file refuses, [Store]'s own (`conversations.db`) and its side files included, even an empty
+     * one at the current version: the model's start opens it read/write, which can change it (its
+     * locale metadata at least). Nothing is opened, so a corrupt one never reaches SQLite or
+     * Android's corruption handler, which may delete it.
+     */
+    private fun keptDatabase(folder: File): String? =
+        folder.list().orEmpty().sorted().firstOrNull()?.let { "the database file $it exists" }
 }

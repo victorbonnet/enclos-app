@@ -1,6 +1,7 @@
 package io.github.victorbonnet.enclos
 
 import android.os.Build
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -18,18 +19,22 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import io.github.victorbonnet.enclos.ui.ProvideDownloadVisit
 import io.github.victorbonnet.enclos.ui.ThemeChoice
+import io.github.victorbonnet.enclos.ui.MarkdownText
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.stateDescription
@@ -66,6 +71,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
+import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.focus.FocusRequester
@@ -148,8 +154,6 @@ import io.github.victorbonnet.enclos.ui.WorkingWave
 import io.github.victorbonnet.enclos.ui.palette
 import kotlinx.coroutines.delay
 
-/** The header of a message an agent sent on its own, such as a routine's: the protocol does not say which routine. */
-private const val ON_ITS_OWN = "on its own"
 
 
 // ---------- Settings: sections and rows ----------
@@ -414,15 +418,12 @@ fun InboxScreen(
     // Groups have their own section; the agents' trees hold one-to-one conversations.
     val groupsFound = found.filter { it.conversation.group }
     val direct = sorted.filter { !it.group }
-    val raised = if (query.isNotBlank()) Raised.None else raisedBy(direct.map { "${it.host}/${it.agent}" }.distinct(), model::raisingTasks)
     val agents = byAgent(
         direct,
         found.filter { !it.conversation.group },
         model.unfolded.toSet(),
         model::unread,
         narrowed,
-        raised = raised,
-        lastAt = { model.lines[it.id]?.lastOrNull()?.time ?: 0L },
     )
     // A section folded away stays so, except under a search: that shows all it finds.
     val shown = { s: InboxSection -> query.isNotBlank() || s.name !in model.folded }
@@ -502,7 +503,6 @@ fun InboxScreen(
                         if (agentsShown) agents.forEach { entry ->
                             val expanded = entry.address in model.unfolded
                             val rows = entry.under
-                            val task = if (!narrowed) model.activeTask(entry.address) else null
                             // Searching shows everything found: no "more" then.
                             val hidden = entry.others - rows.size
                             val more = !narrowed && (hidden > 0 || (expanded && entry.others > RECENT))
@@ -516,8 +516,8 @@ fun InboxScreen(
                                         query,
                                         now,
                                         archivedOnly,
-                                        branches = task != null || rows.isNotEmpty() || more,
-                                        taskShown = task != null,
+                                        narrowed,
+                                        branches = rows.isNotEmpty() || more,
                                         menu = AgentMenu(
                                             start = agent?.let { { start(it) } },
                                             all = if (more) toggle else null,
@@ -528,13 +528,6 @@ fun InboxScreen(
                                         ),
                                         onOpen = entry.home?.let { home -> { open(home.id) } } ?: if (more) toggle else null,
                                     )
-                                }
-                            }
-                            if (task != null) {
-                                item(key = "active-task:${entry.address}") {
-                                    Arriving {
-                                        TaskBranch(task, now, last = rows.isEmpty() && !more) { model.taskDetails.show(task.key) }
-                                    }
                                 }
                             }
                             items(rows.size, key = { rows[it].conversation.id }) { i ->
@@ -591,7 +584,7 @@ private fun GroupRow(model: AppModel, c: Conversation, match: Line?, query: Stri
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val text = when {
                         last == null -> "${handles.size} agents: ${handles.joinToString(" ") { "@$it" }}"
-                        last.from != "agent" -> "You: ${last.text}"
+                        last.from != "agent" -> "You: ${last.shownText}"
                         else -> (last.agent?.let { "${model.agentLabel(it)}: " } ?: "") + remember(last.text) { words(last) }
                     }
                     Text(
@@ -625,24 +618,22 @@ private fun Modifier.branch(color: Color, last: Boolean) = drawBehind {
 /**
  * An agent in the inbox: its initial (pulsing while it works), its name,
  * then working (the wave) or how long ago it last said something, and a
- * chevron; under the name, its Home's last message on one line (or, while
- * it works, what it does unless its task has a branch), and Home's unread
- * count. Tapping it opens its Home; a long press opens its [menu]. With
- * conversations under it, the tree's trunk starts below the initial.
+ * chevron. Under the name, the row shows Home's last message on one line
+ * and Home's unread count. Activity can fill the preview when Home has no
+ * message. Tapping the row opens its Home and a long press opens its [menu].
+ * With conversations under it, the tree's trunk starts below the initial.
  */
 @Composable
-private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, branches: Boolean, taskShown: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
+private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, narrowed: Boolean, branches: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
     val p = palette
     val name = model.agentLabel(entry.address)
     val haptics = LocalHapticFeedback.current
     var menuOpen by remember { mutableStateOf(false) }
     val working = model.workingOn(entry.address).filter { it.archived == archived }
-    // What its runtime says it is doing, a task say, when no conversation shows it at work.
     val activity = model.activityOf(entry.address)
     val busy = working.isNotEmpty() || activity != null
     val home = entry.home
-    val homeLines = home?.let { model.lines[it.id] }.orEmpty()
-    val last = previewOf(homeLines)
+    val last = home?.let(model::conversationPreview)
     val unread = home?.let { model.unread(it.id) } ?: 0
     val newest = model.lastAt(entry.address, archived)
     val line = p.lineStrong
@@ -691,12 +682,14 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val at = working.firstOrNull()
                 val shown = entry.homeMatch ?: last
+                val knownTask = model.activeTask(entry.address) != null
+                val showActivity = shown == null
                 val text = when {
-                    at != null && entry.homeMatch == null -> model.doing(at.id) ?: "working"
-                    activity != null && entry.homeMatch == null && !taskShown -> activity.label ?: "working"
+                    showActivity && at != null -> model.doing(at.id) ?: "working"
+                    showActivity && activity != null && (!knownTask || narrowed) -> activity.label ?: "working"
                     shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
-                    else -> "You: ${shown.text}"
+                    else -> "You: ${shown.shownText}"
                 }
                 Text(
                     if (entry.homeMatch != null) highlighted(text, query, p.accent) else AnnotatedString(text),
@@ -918,27 +911,26 @@ private fun TreeRow(model: AppModel, c: Conversation, match: Line?, query: Strin
     }
 }
 
-/** The task the agent is working on, as a branch before its conversations; tapping opens its sheet. */
+/** A current task under an Agents row; tapping opens its sheet. */
 @Composable
-private fun TaskBranch(task: AgentTask, now: Long, last: Boolean, open: () -> Unit) {
+private fun TaskBranch(task: AgentTask, last: Boolean, open: () -> Unit) {
     val p = palette
     Row(
         Modifier.fillMaxWidth()
-            .clickable(onClickLabel = "Open task: ${task.title}", role = Role.Button, onClick = open)
+            .heightIn(min = 48.dp)
+            .clickable(onClickLabel = "Open task: ${task.title}, ${task.state.wire}", role = Role.Button, onClick = open)
             .branch(p.lineStrong, last)
             .padding(start = 60.dp, end = 16.dp, top = 10.dp, bottom = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             task.title,
             style = Type.name.copy(fontSize = 15.sp, fontWeight = FontWeight.Normal),
             color = p.text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Text("Task · ${taskStatus(task, now)}", style = Type.small, color = p.accent, maxLines = 1)
+        Text(task.state.wire, style = Type.small, color = p.accent, maxLines = 1)
         Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
     }
 }
@@ -958,9 +950,10 @@ private fun MoreBranch(text: String, expanded: Boolean, onClick: () -> Unit) {
     }
 }
 
+/** [fill]: take the rest of the column; off in a scrolling column, where no height is left to take. */
 @Composable
-private fun ColumnScope.Empty(title: String, text: String, action: String? = null, onAction: () -> Unit = {}, room: PaddingValues = PaddingValues()) {
-    Column(Modifier.weight(1f).padding(room).padding(horizontal = 16.dp)) {
+private fun ColumnScope.Empty(title: String, text: String, action: String? = null, onAction: () -> Unit = {}, room: PaddingValues = PaddingValues(), fill: Boolean = true) {
+    Column((if (fill) Modifier.weight(1f) else Modifier).padding(room).padding(horizontal = 16.dp)) {
         Gap(24.dp)
         Text(title, style = Type.name, color = palette.text)
         Gap(4.dp)
@@ -1064,7 +1057,7 @@ private fun ConversationRow(model: AppModel, c: Conversation, match: Line?, quer
                 if (last?.kind == "notify" && match == null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         Glyph(Glyphs.clock, p.accent, size = 14.dp)
-                        Text(ON_ITS_OWN, style = Type.meta, color = p.accent)
+                        Text(ownHeader(last.routine), style = Type.meta, color = p.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
                 Row(Modifier.padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1094,7 +1087,7 @@ private fun Preview(shown: Line?, found: Boolean, query: String, unread: Boolean
         shown == null -> none
         shown.status -> statusText(statusFrom, shown.text)
         shown.from == "agent" -> remember(shown.text) { words(shown) }
-        else -> "You: ${shown.text}"
+        else -> "You: ${shown.shownText}"
     }
     Text(
         if (found) highlighted(words, query, p.accent) else AnnotatedString(words),
@@ -1237,18 +1230,24 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
         }
     }
     val workingOnly by model.agentsWorkingOnly
+    // Held here, above the list, so scrolling the header away and back keeps it.
+    var explained by rememberWorkExplained()
     if (model.paired.isEmpty()) {
-        // Clear of the glass bars: the header below the top one, the action above the bottom one.
-        Column(Modifier.fillMaxSize().padding(room)) {
-            // Nothing listed yet: the total says so, with no Working only to choose.
-            AgentsHeader(0, workingOnly = null, onWorkingOnly = {})
-            Empty("No host yet.", "On a host, run enclos app serve, then enclos app pair, and scan its code.", "Pair a host →", pair)
+        // Scrolls, so large text with the explanation open still reaches Pair a host; clear of the
+        // glass bars at either end of the scroll: the header below the top one, the action above the bottom one.
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
+            // Nothing listed yet: the total and the count say so, with no Working only to choose.
+            AgentsHeader(0, 0, explained, { explained = it }, workingOnly = null, onWorkingOnly = {})
+            Empty("No host yet.", "On a host, run enclos app serve, then enclos app pair, and scan its code.", "Pair a host →", pair, fill = false)
         }
         return
     }
-    RecentUsageRefresh(model, model.paired.map { it.name })
+    val hosts = model.paired.map { it.name }
+    RecentUsageRefresh(model, hosts)
+    // Before any search, Working only or fold, by the rows' own decision.
+    val working = roster(hosts, model.agents).count(model::showsWorking)
     val view = agentsView(
-        paired = model.paired.map { it.name },
+        paired = hosts,
         agents = model.agents,
         query = query,
         workingOnly = workingOnly,
@@ -1257,6 +1256,15 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
         canManage = model::canManageSandboxes,
         working = model::showsWorking,
     )
+    val expandedTasks = remember(model) { mutableStateMapOf<String, Unit>() }
+    val currentTasks = view.hosts.filter { it.open }.flatMap { host ->
+        host.sandboxes.flatMap { (_, agents) -> agents }
+    }.mapNotNull { agent ->
+        val tasks = model.currentTasks(agent)
+        if (tasks.isEmpty() || model.agentRowOverride(agent) != null) null else agent.address to tasks
+    }.toMap()
+    SideEffect { expandedTasks.keys.retainAll(currentTasks.keys) }
+
     // Show all agents goes with Working only: focus goes back to the switch, now off.
     val toggleFocus = remember { FocusRequester() }
     var refocus by remember { mutableStateOf(false) }
@@ -1269,21 +1277,7 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) {
         // The total and the switch scroll with the list, so large text reaches every row.
         item(key = "agents-header") {
-            AgentsHeader(view.total, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
-        }
-        val reviews = reviewRoster(model.paired.map { it.name }, model.agents, query) { model.goalSignals(it, now) }
-            .sortedBy { model.goals[it.address]?.due }
-        if (reviews.isNotEmpty()) {
-            item(key = "goal-reviews") { ListHeading("Goals to review", note = reviews.size.toString()) }
-            items(reviews.size, key = { "goal/" + reviews[it].address }) { index ->
-                val agent = reviews[index]
-                SettingRow(Modifier.clickable { openAgent(agent.address) }) {
-                    Text(agent.label, style = Type.name, color = palette.text)
-                    Text(agent.address, style = Type.small, color = palette.textMuted)
-                    Text(model.goals[agent.address]?.objective.orEmpty(), style = Type.body, color = palette.text)
-                    Text(model.goalSignals(agent, now).filter(GoalSignal::review).joinToString(" · ") { it.label(0) }, style = Type.small, color = palette.accent)
-                }
-            }
+            AgentsHeader(view.total, working, explained, { explained = it }, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
         }
         view.hosts.forEach { group ->
             val host = group.host
@@ -1327,7 +1321,22 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
                     }
                 }
                 items(agents, key = { "agent-${it.address}" }) { agent ->
-                    Arriving { AgentListRow(model, agent, now) { openAgent(agent.address) } }
+                    val tasks = currentTasks[agent.address].orEmpty()
+                    val expanded = tasks.isNotEmpty() && agent.address in expandedTasks
+                    val toggle: (() -> Unit)? = if (tasks.isEmpty()) null else {
+                        {
+                            if (expanded) expandedTasks.remove(agent.address)
+                            else expandedTasks[agent.address] = Unit
+                        }
+                    }
+                    Arriving {
+                        Column {
+                            AgentListRow(model, agent, now, expanded, toggle) { openAgent(agent.address) }
+                            if (expanded) tasks.forEachIndexed { index, task ->
+                                TaskBranch(task, last = index == tasks.lastIndex) { model.taskDetails.show(task.key) }
+                            }
+                        }
+                    }
                 }
             }
             item(key = "$key-gap") { Gap(8.dp) }
@@ -1347,23 +1356,41 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
     }
 }
 
+/** What the working count and Working only cannot see. */
+internal const val WORK_EXPLANATION = "Shows work reported to this app. Offline or unreported work may not appear."
+
 /**
- * The top of the agents view: [total], the agents this phone lists, and the
- * labelled Working only switch (none when [workingOnly] is null, before a
- * host is paired), with what it cannot see once on. The switch and its label
- * are one control; they share a line where they fit, else stack.
+ * The top of the agents view: [total], the agents this phone lists, with
+ * [working], those of them shown at work, under it as a button opening or
+ * closing [WORK_EXPLANATION] ([explained]); and the labelled Working only
+ * switch (none when [workingOnly] is null, before a host is paired). While
+ * Working only is on the explanation shows, once, and the count cannot be
+ * tapped; switched off, it is open or closed as the person left it. The
+ * switch and its label are one control; the total with its count and the
+ * switch share a line where they fit, else stack.
  */
 @Composable
-internal fun AgentsHeader(total: Int, workingOnly: Boolean?, onWorkingOnly: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+internal fun AgentsHeader(
+    total: Int,
+    working: Int,
+    explained: Boolean,
+    onExplained: (Boolean) -> Unit,
+    workingOnly: Boolean?,
+    onWorkingOnly: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val p = palette
     Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
         SideBySideOrStacked(Modifier.fillMaxWidth().padding(horizontal = 16.dp), gap = 16.dp) {
-            Text(
-                agentCount(total),
-                style = Type.name,
-                color = p.text,
-                modifier = Modifier.padding(vertical = 12.dp).clearAndSetSemantics { contentDescription = "${agentCount(total)} total" },
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    agentCount(total),
+                    style = Type.name,
+                    color = p.text,
+                    modifier = Modifier.padding(top = 12.dp).clearAndSetSemantics { contentDescription = "${agentCount(total)} total" },
+                )
+                WorkingCount(working, explained, onExplained, held = workingOnly == true)
+            }
             if (workingOnly != null) {
                 Row(
                     modifier
@@ -1378,15 +1405,75 @@ internal fun AgentsHeader(total: Int, workingOnly: Boolean?, onWorkingOnly: (Boo
                 }
             }
         }
-        if (workingOnly == true) {
+        // One line for both: the count open, or Working only on.
+        if (explained || workingOnly == true) {
             Text(
-                "Shows work reported to this app. Offline or unreported work may not appear.",
+                WORK_EXPLANATION,
                 style = Type.small,
                 color = p.textMuted,
                 modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
             )
         }
     }
+}
+
+/**
+ * `N working`, outlined, with the info mark and a chevron: a button at least
+ * 48 dp each way opening or closing the explanation below the header. While
+ * Working only shows that explanation ([held]) it cannot be tapped, has no
+ * outline, its mark goes quiet, and its chevron is hidden but keeps its room,
+ * so the header keeps its layout; its spoken state says why.
+ */
+@Composable
+private fun WorkingCount(working: Int, explained: Boolean, onExplained: (Boolean) -> Unit, held: Boolean) {
+    val p = palette
+    Row(
+        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+            .clip(Shapes.pill)
+            .then(if (held) Modifier else Modifier.background(if (explained) p.surface else Color.Transparent).border(1.dp, p.accent, Shapes.pill))
+            .clickable(
+                enabled = !held,
+                role = Role.Button,
+                onClickLabel = if (held) null else if (explained) "Collapse work count explanation" else "Expand work count explanation",
+            ) { onExplained(!explained) }
+            .semantics {
+                contentDescription = "$working working, agents shown at work"
+                stateDescription = when {
+                    held -> "Shown while Working only is on"
+                    explained -> "Expanded"
+                    else -> "Collapsed"
+                }
+            }
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text("$working working", style = Type.label, color = p.text, modifier = Modifier.clearAndSetSemantics {})
+        Glyph(InfoGlyph, if (held) p.textMuted else p.accent, size = 18.dp)
+        Glyph(Glyphs.chevron, p.textMuted, Modifier.alpha(if (held) 0f else 1f).rotate(if (explained) -90f else 90f), size = 14.dp)
+    }
+}
+
+/** An outlined circle around an `i`, in the line glyphs' 2px stroke: what explains the count. */
+private val InfoGlyph = ImageVector.Builder("info", 24.dp, 24.dp, 24f, 24f).apply {
+    addPath(addPathNodes("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0z M12 11v6 M12 7v2"), stroke = SolidColor(Color.Black), strokeLineWidth = 2f)
+}.build()
+
+/**
+ * Whether the working count's explanation is open. Kept through a
+ * configuration change ([kept] says the activity is only being recreated);
+ * any other save (a page opened over the view, the lock, the process ending)
+ * closes it, so the person finds it closed when they come back.
+ */
+@Composable
+internal fun rememberWorkExplained(kept: () -> Boolean = recreating()): MutableState<Boolean> =
+    rememberSaveable(saver = Saver(save = { kept() && it.value }, restore = { mutableStateOf(it) })) { mutableStateOf(false) }
+
+/** Whether the activity is going only to come back at once, for a configuration change. */
+@Composable
+private fun recreating(): () -> Boolean {
+    val activity = LocalActivity.current
+    return { activity?.isChangingConfigurations == true }
 }
 
 /**
@@ -1459,11 +1546,22 @@ internal fun RecentUsageRefresh(model: AppModel, hosts: List<String>) {
     }
 }
 
+private fun AppModel.agentRowOverride(agent: Agent): String? {
+    val listedState = sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
+    return sandboxAgentRowStatus(pause.states[agent.host], listedState, agent.sandbox, connected(agent.host))
+}
+
 /** The Agents list and sandbox pages share current activity, attention and usage. */
 @Composable
-internal fun AgentListRow(model: AppModel, agent: Agent, now: Long, onClick: () -> Unit) {
-    val listedState = model.sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
-    val sandboxOverride = sandboxAgentRowStatus(model.pause.states[agent.host], listedState, agent.sandbox, model.connected(agent.host))
+internal fun AgentListRow(
+    model: AppModel,
+    agent: Agent,
+    now: Long,
+    tasksExpanded: Boolean = false,
+    toggleTasks: (() -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val sandboxOverride = model.agentRowOverride(agent)
     if (sandboxOverride != null) {
         AgentListRow(
             agent = agent,
@@ -1482,10 +1580,13 @@ internal fun AgentListRow(model: AppModel, agent: Agent, now: Long, onClick: () 
     val last = model.lastActive(agent)
     AgentListRow(
         agent = agent, busy = busy,
-        status = if (busy) working.firstOrNull()?.let { model.doing(it.id) } ?: activity?.label ?: "working"
+        status = if (toggleTasks != null) "working on a task"
+            else if (busy) working.firstOrNull()?.let { model.doing(it.id) } ?: activity?.label ?: "working"
             else if (last != null) "active ${Times.ago(last, now)}" else "no message yet",
         usage = model.recentUsage[agent.host]?.of(agent.name)?.total?.let(::recentUsageText),
         needsYou = model.attentionCount(agent.address),
+        tasksExpanded = tasksExpanded,
+        toggleTasks = toggleTasks,
         onClick = onClick,
     )
 }
@@ -1699,7 +1800,7 @@ internal fun TaskLineItem(
 
 /** One conversation with one agent: messages both ways, and what the agent sent on its own. */
 @Composable
-fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
+fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit = {}, back: () -> Unit) {
     val savedOwner = rememberSaveable(id) { ArrayList(model.draftOwner(id).orEmpty()) }
     // Restore once on entry to this model, before mounting the result launchers.
     if (model.ready) remember(model, id) { model.restoreDraftOwner(savedOwner); true }
@@ -1710,7 +1811,11 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         model.refusedGroups[id]?.let { GroupRefused(it, back) }
         return
     }
-    val lines = model.lines[id].orEmpty()
+    // An agent's spoken message with no words is its audio alone, played in voice mode: no bubble.
+    val received = model.lines[id].orEmpty()
+    // A voice conversation is one line, which opens all of it.
+    val talks = remember(received) { voiceTalks(received) }
+    val lines = remember(received) { chatLines(received, talks).filterNot { it.unshown } }
     // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
@@ -1814,7 +1919,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 items = count
             }
     }
-    LaunchedEffect(lines.size, working) {
+    LaunchedEffect(received.size, working) {
         model.markRead(id)
         // The list is anchored at the newest: follow what arrives, unless
         // the person scrolled up to read.
@@ -1921,6 +2026,20 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             // that could not go (too long) stays, saying why.
             val notSent = model.outgoing.notSent[id]?.let { "Not sent: $it." }
             val away = if (live) null else "Not connected to ${conversation.host}: send once it's back."
+            // Voice mode, where the agent takes spoken turns and a message can go: one tap asks for the
+            // microphone if the person has not given it, then opens it at once; the voice view follows
+            // the mode being on (Screens).
+            var voiceRefused by remember { mutableStateOf<String?>(null) }
+            val startVoice = { voiceRefused = model.voice.start(conversation) }
+            val askMicrophone = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+                if (granted) startVoice() else voiceRefused = VoiceSession.MICROPHONE_REFUSED
+            }
+            // Voice mode ended by itself here (its microphone failed, its agent takes no spoken turn any more): why.
+            val voiceEnded = model.voice.ended?.takeIf { it.key == ConversationKey(conversation.host, id) }?.why
+            val voiceContext = androidx.compose.ui.platform.LocalContext.current
+            // While its call is on, the bar over the screen leads back to it.
+            val offersVoice = live && model.voice.active != ConversationKey(conversation.host, id) && model.offersVoice(conversation) &&
+                ConversationKey(conversation.host, id).let { it !in model.deletion.pending && it !in model.deletion.deleted }
             FileComposer(model, conversation) { attach, filesReady ->
             Composer(
                 draft,
@@ -1932,7 +2051,11 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 canSend = live && filesReady,
                 hasFiles = model.outgoing.files.draft(FileKey(conversation.host, id)).isNotEmpty(),
                 attachment = attach,
-                notice = listOfNotNull(unsent, notSent, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
+                onVoice = if (!offersVoice) null else ({
+                    if (voiceContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startVoice()
+                    else askMicrophone.launch(android.Manifest.permission.RECORD_AUDIO)
+                }),
+                notice = listOfNotNull(unsent, notSent, voiceRefused, voiceEnded, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
             ) {
                 // Cleared once handed to the connection; else it stays, to send again.
                 unsent = model.send(conversation, draft.trim())
@@ -1976,7 +2099,21 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             model.heldTasks.unlinked(conversation, introductions.keys).asReversed().forEach { card ->
                 item(key = "held-${card.agent}/${card.task}") {
                     Arriving {
-                        Bubble(text = "", time = Times.clock(card.since), outgoing = false, content = { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) })
+                        val ownership = model.needsYou.currentTeamHold(card)
+                        val status = model.quietDecisions.statuses[AgentKey(card.host, card.agent)]
+                        val ownershipCurrent = ownership != null &&
+                            (ownership.availability == null || status == null || status.availability == "current")
+                        val teamOwned = card.ask == null && ownershipCurrent &&
+                            card.key !in model.heldTasks.gone && card.key !in model.heldTasks.unreadable &&
+                            card.key !in model.heldTasks.pending && card.key !in model.heldTasks.uncertain && card.key !in model.heldTasks.notes
+                        if (teamOwned) {
+                            val waitingOn = card.assignee ?: agent
+                            TeamHeldTaskLine(card, waitingOn, now) {
+                                model.taskDetails.showHeld(card, cardInSheet = true)
+                            }
+                        } else {
+                            Bubble(text = "", time = Times.clock(card.since), outgoing = false, content = { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) })
+                        }
                     }
                 }
             }
@@ -2040,6 +2177,22 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                         return@item
                     }
+                    val talk = line.voice?.takeIf { drawn == Drawn.Voice }?.let { talks[it.id] }
+                    if (talk != null) {
+                        val owed = model.voiceSummaries.owes(talk.id) && talk.spokenTo(model.voice.phone.stopWords)
+                        Arriving { VoiceConversationLine(talk, coming = owed || (talk.asked && working)) { openVoice(talk.id) } }
+                        return@item
+                    }
+                    val compact = model.compactHeldTask(conversation, line, introductions)
+                    if (compact != null) {
+                        Arriving {
+                            val waitingOn = compact.assignee ?: agent
+                            TeamHeldTaskLine(compact, waitingOn, now) {
+                                model.taskDetails.showHeld(compact, cardInSheet = true)
+                            }
+                        }
+                        return@item
+                    }
                     Arriving {
                         val question = if (line.from == "agent") model.questions.current(conversation, line.question)?.takeIf { it.matchesMessageKind(line.kind) } else null
                         // A held task's card, at the newest message that introduced it, in its current state.
@@ -2047,19 +2200,39 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             ?.let { model.heldTasks.current(conversation, it) }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Bubble(
-                            text = line.text,
+                            text = line.shownText,
+                            spoken = line.spoken,
                             time = Times.clock(line.time),
                             outgoing = line.from != "agent",
-                            header = if (line.kind == "notify" && !conversation.group) ON_ITS_OWN else null,
+                            header = if (line.kind == "notify" && !conversation.group) ownHeader(line.routine) else null,
                             speaker = line.agent?.let(model::agentLabel),
                             // `host/sandbox/agent`, its host known here: the rest is the member.
                             speakerPhoto = line.agent?.let { PhotoKey(conversation.host, it.removePrefix("${conversation.host}/")) },
-                            files = line.attachments.takeIf { it.isNotEmpty() }?.let { attached ->
+                            // A spoken message's file is its audio: not shown as a file.
+                            files = line.shownAttachments.takeIf { it.isNotEmpty() }?.let { attached ->
                                 { Files(conversation.host, attached, model.files) { model.fetch(conversation.host, it) } }
                             },
                             content = question?.let { known -> {
                                 if (known.approval != null) RuntimeApprovalCard(model.questions, known) else QuestionCard(model.questions, known)
-                            } } ?: held?.let { card -> { HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) }) } },
+                            } } ?: held?.let { card -> {
+                                // Preserve mixed message content unless fresh indexed ownership explicitly
+                                // says this is a person-owned hold; unknown/stale ownership fails visible.
+                                val ownership = model.needsYou.items[heldItemKey(card)]
+                                val freshOwnership = ownership?.takeIf { row ->
+                                    model.needsYou.freshHosts[card.host] == true && row.host == card.host &&
+                                        row.kind == "held_task" && row.agent == card.agent && row.id == card.task &&
+                                        row.conversation == card.conversation && !row.expired &&
+                                        row.version == "held:${card.revision}" && row.since == card.since &&
+                                        !row.ownershipUnknown && (row.availability == null || row.availability == "current")
+                                }
+                                if (card.ask == null && line.text.isNotBlank() && !card.matchesIntroductionText(line.text) &&
+                                    (model.needsYou.currentTeamHold(card) != null || freshOwnership == null)
+                                ) {
+                                    SelectionContainer { MarkdownText(line.text, p.text) }
+                                    Gap(8.dp)
+                                }
+                                HeldTaskCard(model.heldTasks, card, onViewTask = { model.taskDetails.showHeld(card) })
+                            } },
                         )
                         SuggestedReplyButtons(model, conversation, line, lines)
                         }

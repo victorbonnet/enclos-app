@@ -4,6 +4,7 @@
 package io.github.victorbonnet.enclos
 
 import android.os.SystemClock
+import android.util.Log
 import io.github.victorbonnet.enclos.core.authSignatureMessage
 import io.github.victorbonnet.enclos.core.decodeBytes
 import okhttp3.internal.platform.Platform
@@ -200,14 +201,14 @@ internal class NoiseResponder(private val staticPrivate: ByteArray) {
 }
 
 /**
- * OkHttp's platform hook, for the test process only: cleartext to the
- * loopback address, where [FakeBridge] listens. The app's network security
- * policy refuses cleartext everywhere (no config file: the default for its
- * target SDK), and nothing in the app is changed for this.
+ * OkHttp's platform hook for cleartext to the fake listener in the test process.
  */
-internal class LoopbackCleartext(private val original: Platform) : Platform() {
+internal class LoopbackCleartext(
+    private val original: Platform,
+    private val address: String = "127.0.0.1",
+) : Platform() {
     override fun isCleartextTrafficPermitted(hostname: String): Boolean =
-        hostname == "127.0.0.1" || original.isCleartextTrafficPermitted(hostname)
+        hostname == address || original.isCleartextTrafficPermitted(hostname)
 }
 
 /**
@@ -222,6 +223,39 @@ internal class BridgeScript(
     val sync: List<JSONObject>,
     val sentinelAgent: String,
 )
+
+/**
+ * Where one [FakeBridge.Session] stands between its authentication and the
+ * test taking it, set by the bridge's thread and read by a diagnostic from
+ * any thread (#152): [registered] (numbered, among the bridge's sessions),
+ * then the `authenticated` send returned ([authenticatedSent]) or threw
+ * ([authenticatedSendFailed]), then [published] in the queue
+ * [FakeBridge.nextSession] reads, then [consumed], taken by it. It does not
+ * say whether the app read `authenticated`: the bridge cannot know.
+ */
+internal class SessionMilestones {
+    @Volatile var registered = false
+    @Volatile var authenticatedSent = false
+    @Volatile var authenticatedSendFailed: String? = null
+    @Volatile var published = false
+    @Volatile var consumed = false
+
+    /**
+     * Its stage in words, [inQueue] when the snapshot found it in the queue:
+     * `consumed`, `published`, or `unpublished` with why, or not
+     * authenticated. A session taken between the bridge's publication and its
+     * mark, or the test's take and its mark, is named as such, never guessed.
+     */
+    fun describe(inQueue: Boolean): String = when {
+        consumed -> "consumed (published, then taken by nextSession)"
+        inQueue -> "published, not yet taken by nextSession"
+        published -> "published; absent from queue snapshot, consumption in progress or queue changed during snapshot"
+        authenticatedSendFailed != null -> "unpublished: its authenticated send failed (${Bounded.text(authenticatedSendFailed.orEmpty(), 160)})"
+        authenticatedSent -> "unpublished: authenticated sent, not yet in the queue"
+        registered -> "unpublished: registered, its authenticated send not returned"
+        else -> "not authenticated"
+    }
+}
 
 /**
  * A host's bridge, scripted by [script]: it authenticates the device it was
@@ -247,9 +281,36 @@ internal class FakeBridge(
     private val script: BridgeScript,
     /** How long [close] waits for the bridge's threads to end, in all. */
     private val closeWithinMillis: Long = 5_000,
+    private val listenAddress: String = "127.0.0.1",
+    /** A test control for failing either constructor stage. */
+    beforeStartupStep: (String) -> Unit = {},
 ) : Closeable {
-    private val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
-    val url: String get() = "http://127.0.0.1:${server.localPort}"
+    /**
+     * Test-only lifecycle trace, in order: listener, accept, WebSocket upgrade,
+     * Noise and auth stages (names and outcomes only), close and teardown.
+     * Synthetic host names, loopback ports, connection indexes, booleans and
+     * exception class names only: never a key, a signature, an auth payload,
+     * a message's content or an exception's message.
+     */
+    val lifecycle = CopyOnWriteArrayList<String>()
+
+    private fun trace(event: String) {
+        val line = "${SystemClock.uptimeMillis()} $name $event"
+        lifecycle += line
+        try {
+            Log.i("C82-bridge", line)
+        } catch (_: Throwable) {
+            // logcat is a copy; the trace above is the record.
+        }
+    }
+
+    private val server = try {
+        beforeStartupStep("listener bind")
+        ServerSocket(0, 8, InetAddress.getByName(listenAddress))
+    } catch (t: Throwable) {
+        throw startupFailure("listener bind", t)
+    }
+    val url: String get() = "http://$listenAddress:${server.localPort}"
     private val authenticated = LinkedBlockingQueue<Session>()
     val sessions = CopyOnWriteArrayList<Session>()
     /** What went wrong on the bridge's side, for the test's messages: never a product result. */
@@ -279,20 +340,38 @@ internal class FakeBridge(
         get() = (listOf(acceptor) + accepted.mapNotNull { it.worker }).filter { it.isAlive }.map { it.name }
 
     init {
+        trace("listener bound on loopback port ${server.localPort}")
         acceptor = try {
+            beforeStartupStep("accept thread start")
             thread(name = "fake-bridge-$name", isDaemon = true, start = false) { acceptLoop() }.also(Thread::start)
         } catch (t: Throwable) {
             // Not made: nothing holds the server socket but this.
-            runCatching { server.close() }.onFailure(t::addSuppressed)
-            throw t
+            trace("listener not started: ${t.javaClass.simpleName}")
+            val failure = startupFailure("accept thread start", t)
+            runCatching { server.close() }.onFailure { failure.addSuppressed(startupFailure("listener close", it)) }
+            throw failure
         }
+        trace("listener started: accept loop thread started")
     }
 
+    // The run records this failure even when the fixture never receives a bridge.
+    // Keep platform exception messages and causes out of the evidence.
+    private fun startupFailure(stage: String, failure: Throwable) =
+        IllegalStateException(
+            if (stage == "listener bind" && listenAddress == "100.127.255.254" && failure is java.net.BindException) {
+                "bridge $name $stage failed (${failure.javaClass.simpleName}); add 100.127.255.254/32 to lo after boot, see androidTest/README.md"
+            } else {
+                "bridge $name $stage failed (${failure.javaClass.simpleName})"
+            },
+        )
+
     private fun acceptLoop() {
+        trace("accept loop running")
         while (true) {
             val socket = try {
                 server.accept()
             } catch (e: Exception) {
+                trace("accept loop ended: ${e.javaClass.simpleName}, closing=$closed")
                 if (!closed) problems += "$name: accept failed: ${e.javaClass.simpleName}: ${e.message}"
                 return
             }
@@ -302,13 +381,16 @@ internal class FakeBridge(
                     val session = Session(socket, acceptedConnections.size + 1)
                     acceptedConnections += session
                     if (closed) {
+                        trace("accept: connection ${session.index} accepted after close started: not served")
                         null
                     } else {
+                        trace("accept: connection ${session.index} accepted (client connected)")
                         thread(name = "fake-bridge-$name-connection-${session.index}", isDaemon = true, start = false) { session.run() }
                             .also { session.worker = it }
                     }
                 }
             } catch (t: Throwable) {
+                trace("accept: a connection not registered: ${t.javaClass.simpleName}")
                 // Not registered: closed here, and said, never dropped silently.
                 problems += "$name: an accepted connection not registered: ${t.javaClass.simpleName}: ${t.message}"
                 runCatching { socket.close() }.onFailure { problems += "$name: an unregistered socket not closed: $it" }
@@ -318,11 +400,34 @@ internal class FakeBridge(
         }
     }
 
-    /** The next connection the bridge authenticated, or null after [seconds]. */
-    fun nextSession(seconds: Long = 20): Session? = authenticated.poll(seconds, TimeUnit.SECONDS)
+    /** The next connection the bridge authenticated, or null after [seconds]; one returned is marked consumed ([SessionMilestones.consumed]). */
+    fun nextSession(seconds: Long = 20): Session? = authenticated.poll(seconds, TimeUnit.SECONDS)?.also { it.milestones.consumed = true }
 
     /** Every message the app sent after `auth`, over all of this bridge's sessions, in session order. */
     fun receivedAll(): List<JSONObject> = sessions.flatMap { it.received }
+
+    /**
+     * A snapshot for a timeout's diagnostic (#152), read only, from any
+     * thread, never from the main looper: whether it listens; the latest
+     * accepted connections (index, phase, socket, thread, and where each
+     * session stands: [SessionMilestones.describe], which tells a session
+     * never published from one published and consumed); the queue
+     * [nextSession] reads; the problems, the latest ones. At most [limit]
+     * entries of each list and 160 characters of each problem, every cut
+     * marked ([Bounded]). Synthetic names only.
+     */
+    fun diagnostic(limit: Int = 8): String {
+        val queued = authenticated.toList()
+        val all = accepted
+        val connections = Bounded.last(all, limit) { c ->
+            "#${c.index} phase=${c.phase} socketClosed=${c.socketClosed} worker=${c.worker?.let { if (it.isAlive) "alive" else "ended" } ?: "none"} " +
+                "session=${c.milestones.describe(inQueue = queued.any { it === c })}"
+        }
+        val issues = problems.toList()
+        return "$name: listening=$listening closing=$closing; accepted ${all.size} $connections; " +
+            "authenticated ${sessions.size}; queued for nextSession ${queued.size}; " +
+            "problems ${issues.size} ${Bounded.last(issues, limit) { Bounded.text(it, 160) }}"
+    }
 
     /**
      * Closes the server socket and every connection accepted, in any phase;
@@ -334,9 +439,12 @@ internal class FakeBridge(
     override fun close() {
         val failures = mutableListOf<Throwable>()
         synchronized(lock) { closed = true }
+        trace("close: started")
         try {
             server.close()
+            trace("close: server socket closed")
         } catch (t: Throwable) {
+            trace("close: server socket not closed: ${t.javaClass.simpleName}")
             failures += t
         }
         val until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(closeWithinMillis)
@@ -356,6 +464,10 @@ internal class FakeBridge(
         accepted.mapNotNull { it.worker }.forEach(::join)
         val open = accepted.filter { !it.socketClosed }.map { "connection ${it.index} (${it.phase})" }
         val alive = threadsAlive
+        trace(
+            "close: ${if (failures.isEmpty() && open.isEmpty() && alive.isEmpty() && server.isClosed) "done" else "incomplete"}; " +
+                "accepted ${accepted.size}, open $open, threads alive $alive, failures ${failures.map { it.javaClass.simpleName }}",
+        )
         if (failures.isNotEmpty() || open.isNotEmpty() || alive.isNotEmpty() || !server.isClosed) {
             throw NotClosed("$name: not closed: sockets open $open, threads alive $alive, listening ${!server.isClosed}").also { e ->
                 failures.forEach(e::addSuppressed)
@@ -377,6 +489,8 @@ internal class FakeBridge(
         val socketClosed: Boolean get() = socket.isClosed
         var number = 0
             private set
+        /** Where its session stands, from its registration to [nextSession] taking it: diagnostics only (#152). */
+        val milestones = SessionMilestones()
         private val input = DataInputStream(socket.getInputStream().buffered())
         private val output: OutputStream = socket.getOutputStream()
         private lateinit var transport: NoiseTransport
@@ -391,46 +505,78 @@ internal class FakeBridge(
         @Volatile private var bridgeClosed = false
 
         fun run() {
+            trace("connection $index: served")
             try {
                 if (refusing) {
                     phase = "refused"
+                    trace("connection $index: refused before the upgrade (refusing set)")
                     return
                 }
                 upgrade()
+                trace("connection $index: websocket upgrade answered (101)")
                 phase = "noise"
                 val responder = NoiseResponder(bridgePrivate)
-                responder.readHello(readBinary() ?: return)
+                val hello = readBinary()
+                if (hello == null) {
+                    trace("connection $index: noise hello not received (stream ended, app closed=$appClosed)")
+                    return
+                }
+                responder.readHello(hello)
+                trace("connection $index: noise hello read")
                 if (!responder.remoteStatic.contentEquals(devicePublic)) {
+                    trace("connection $index: noise failed: static key not the test device's")
                     problems += "$name: a Noise static key that is not the test device's"
                     return
                 }
                 val (reply, session) = responder.answer()
                 transport = session
                 writeFrame(2, reply)
+                trace("connection $index: noise answer sent: handshake done on the bridge's side")
                 phase = "auth"
-                val auth = JSONObject(String(transport.decrypt(readBinary() ?: return), Charsets.UTF_8))
-                if (auth.optString("type") != "auth" || auth.optString("device") != deviceId || !signed(auth.getString("sig"), session.handshakeHash)) {
-                    problems += "$name: first message not a valid auth for $deviceId: type ${auth.optString("type")}"
+                val sealedAuth = readBinary()
+                if (sealedAuth == null) {
+                    trace("connection $index: auth frame not received (stream ended, app closed=$appClosed)")
+                    return
+                }
+                val auth = JSONObject(String(transport.decrypt(sealedAuth), Charsets.UTF_8))
+                trace("connection $index: auth frame decrypted")
+                val rejection = authRejection(auth, deviceId) { sig -> signed(sig, session.handshakeHash) }
+                if (rejection != null) {
+                    trace("connection $index: $rejection")
+                    problems += "$name: $rejection"
                     return
                 }
                 synchronized(this@FakeBridge) {
                     number = sessions.size + 1
                     sessions += this
+                    milestones.registered = true
                 }
                 phase = "authenticated"
-                send(message("authenticated", "person" to "synthetic-person", "capabilities" to JSONArray(script.capabilities)))
+                try {
+                    send(message("authenticated", "person" to "synthetic-person", "capabilities" to JSONArray(script.capabilities)))
+                } catch (e: Exception) {
+                    milestones.authenticatedSendFailed = "${e.javaClass.simpleName}: ${e.message}"
+                    throw e
+                }
+                milestones.authenticatedSent = true
+                trace("connection $index: auth succeeded: session $number, authenticated sent")
                 authenticated += this
+                milestones.published = true
                 while (true) {
                     val plain = readBinary() ?: break
                     val m = JSONObject(String(transport.decrypt(plain), Charsets.UTF_8))
                     received += m
                     respond(m)
                 }
+                trace("connection $index: stream ended after auth (app closed=$appClosed, bridge closed=$bridgeClosed)")
             } catch (e: Exception) {
+                trace("connection $index: failed in phase $phase: ${e.javaClass.simpleName} (closing=$closed, app closed=$appClosed, bridge closed=$bridgeClosed)")
                 if (!closed && !appClosed && !bridgeClosed) problems += "$name: ${e.javaClass.simpleName}: ${e.message}"
             } finally {
+                val at = phase
                 runCatching { socket.close() }.onFailure { problems += "$name: connection $index not closed at its end: $it" }
                 if (phase != "refused") phase = "ended"
+                trace("connection $index: teardown from phase $at, socket closed=${socket.isClosed}")
                 gone.countDown()
             }
         }
@@ -495,10 +641,12 @@ internal class FakeBridge(
             bridgeClosed = true
             val why = reason.toByteArray(Charsets.UTF_8)
             writeFrame(8, byteArrayOf(0x03, 0xE8.toByte()) + why)
+            trace("connection $index: bridge close frame sent in phase $phase")
         }
 
         /** Closes its socket, whatever its phase: its thread's reads and writes then fail, and the thread ends. Throws what failed. */
         fun drop() {
+            trace("connection $index: dropped by close in phase $phase")
             socket.close()
         }
 
@@ -520,6 +668,7 @@ internal class FakeBridge(
             val key = lines.firstNotNullOfOrNull { l ->
                 l.split(":", limit = 2).takeIf { it.size == 2 && it[0].trim().equals("Sec-WebSocket-Key", ignoreCase = true) }?.get(1)?.trim()
             } ?: throw IllegalStateException("not a WebSocket request: ${lines.firstOrNull()}")
+            trace("connection $index: websocket upgrade request read (${lines.size} lines)")
             val accept = Base64.getEncoder().encodeToString(
                 MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray(Charsets.US_ASCII)),
             )
@@ -553,6 +702,7 @@ internal class FakeBridge(
                     9 -> synchronized(this) { writeFrame(10, payload) }
                     8 -> {
                         appClosed = true
+                        trace("connection $index: app close frame received in phase $phase")
                         if (!bridgeClosed) synchronized(this) { writeFrame(8, payload.copyOf(minOf(payload.size, 2))) }
                         // Read until the app closes its side: it has then read all sent before.
                         var next: Int
@@ -584,4 +734,17 @@ internal class FakeBridge(
             output.flush()
         }
     }
+}
+
+/**
+ * The checks run in protocol order. A null result for a stage means it was
+ * skipped. A `sig` that is missing or not a string fails the signature stage
+ * without calling [signed] (#201).
+ */
+internal fun authRejection(auth: JSONObject, deviceId: String, signed: (sig: String) -> Boolean): String? {
+    val type = auth.optString("type") == "auth"
+    val device = if (type) auth.optString("device") == deviceId else null
+    val signature = if (device == true) (auth.opt("sig") as? String)?.let(signed) ?: false else null
+    if (signature == true) return null
+    return "auth rejected: type=$type device=${device ?: "skipped"} signature=${signature ?: "skipped"}"
 }

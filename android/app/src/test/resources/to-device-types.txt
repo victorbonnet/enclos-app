@@ -4,7 +4,7 @@
 # (ProtocolErrorsTest), and it must hold every type of the crate core-ffi pins
 # (core-ffi's tests). Update it from enclos when the pin moves.
 # held_tasks.sync.begin, .item and .end are ahead of the pin: enclos's
-# held_tasks.sync.v1 transaction, read by the app before core-ffi pins it.
+# held_tasks.sync.v1 transaction, read by the app before core-ffi pins it. So are runtime.update.previewed and .state (enclos e4cdcbab).
 ack
 agent.activity
 agent.avatar
@@ -44,6 +44,8 @@ question.closed
 question.result
 routine.response
 runtime.installed
+runtime.update.previewed
+runtime.update.state
 runtimes.list
 sandbox.created
 sandbox.policy
@@ -57,3 +59,8 @@ tool
 typing
 usage
 usage.report
+
+# enclos ADR 0085 (proposed, not on enclos's main yet): what a runtime heard in a spoken turn,
+# and, to the device that sent a message, where the bridge stored it.
+message.heard
+message.stored

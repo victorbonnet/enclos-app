@@ -58,8 +58,20 @@ class StoreTest {
     }
 
     @Test
-    fun version_12_gets_held_task_fences() {
-        val steps = upgrades(12)
+    fun version_12_gets_each_messages_routine_then_its_spoken_mark_and_what_was_heard() {
+        val spoken = listOf("ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0", "ALTER TABLE messages ADD COLUMN heard TEXT")
+        assertEquals(listOf("ALTER TABLE messages ADD COLUMN routine TEXT") + spoken + upgrades(14), upgrades(12))
+        assertEquals("a voice mode test build's version 13 has no routine", listOf("ALTER TABLE messages ADD COLUMN routine TEXT") + spoken + upgrades(14), upgrades(13))
+    }
+
+    @Test
+    fun version_14_gets_each_messages_voice_conversation() {
+        assertEquals(listOf("ALTER TABLE messages ADD COLUMN voice TEXT", "ALTER TABLE messages ADD COLUMN voice_summary INTEGER NOT NULL DEFAULT 0") + upgrades(15), upgrades(14))
+    }
+
+    @Test
+    fun version_15_gets_held_task_fences() {
+        val steps = upgrades(15)
         assertEquals(1, steps.size)
         assertTrue(steps.single().startsWith("CREATE TABLE held_task_fences ("))
     }

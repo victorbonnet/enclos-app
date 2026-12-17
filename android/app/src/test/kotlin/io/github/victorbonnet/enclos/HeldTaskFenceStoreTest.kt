@@ -213,7 +213,7 @@ class HeldTaskFenceStoreTest {
         }
     }
 
-    @Test fun a_version_12_database_gains_the_fences_of_the_cards_it_kept() {
+    @Test fun a_version_15_database_gains_the_fences_of_the_cards_it_kept() {
         val file = context.getDatabasePath(name).apply { parentFile?.mkdirs() }
         SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
             (CREATE.dropLast(1)).forEach(db::execSQL)
@@ -225,7 +225,7 @@ class HeldTaskFenceStoreTest {
             db.insertOrThrow("held_tasks", null, values)
             // A row that does not read: no fence.
             db.insertOrThrow("held_tasks", null, android.content.ContentValues(values).apply { put("task", "t_bad"); put("info", "{") })
-            db.version = 12
+            db.version = 15
         }
         store().use { s ->
             assertEquals(heldTaskFence(card(5)), s.kept().second)

@@ -18,6 +18,95 @@ class HeldTaskAnswerTest {
 
     private val home = Conversation("mac", "lab/runtimes", "home.lab.runtimes", home = true)
 
+    private fun withAttachments(attachments: Any) = heldFromFixture().json().apply {
+        getJSONObject("ask").put("attachments", attachments)
+    }
+
+    @Test fun ask_attachments_keep_their_order_and_metadata_through_the_cache() {
+        val wire = JSONArray(
+            """[
+                {"id":"held-z","mime":"image/png","name":"Résumé 🖼.png","size":26214400},
+                {"id":"held-a","mime":"text/plain","name":"Notes.txt","size":0}
+            ]""",
+        )
+        val expected = listOf(
+            Attachment("held-z", "image/png", "Résumé 🖼.png", 26_214_400L),
+            Attachment("held-a", "text/plain", "Notes.txt", 0L),
+        )
+        val card = HeldTask.from("mac", withAttachments(wire))
+        assertEquals(expected, card.ask!!.attachments)
+
+        val rows = listOf(HeldTaskRow("mac", card.agent, card.task, card.json().toString()))
+        val cached = keptHeldTasks(rows, listOf(home)).first.single()
+        assertEquals(card, cached)
+        val encoded = cached.json().getJSONObject("ask").getJSONArray("attachments")
+        assertEquals(expected.size, encoded.length())
+        expected.forEachIndexed { index, attachment ->
+            val entry = encoded.getJSONObject(index)
+            assertEquals(attachment.id, entry.getString("id"))
+            assertEquals(attachment.mime, entry.getString("mime"))
+            assertEquals(attachment.name, entry.getString("name"))
+            assertEquals(attachment.size, entry.getLong("size"))
+        }
+    }
+
+    @Test fun a_legacy_or_empty_attachment_list_keeps_the_ask_as_before() {
+        val legacy = heldFromFixture()
+        assertTrue(legacy.ask!!.attachments.isEmpty())
+        assertFalse(legacy.json().getJSONObject("ask").has("attachments"))
+        assertEquals(legacy, HeldTask.from("mac", withAttachments(JSONArray())))
+    }
+
+    @Test fun negotiation_can_restore_files_to_the_exact_cached_legacy_projection() {
+        val base = heldFromFixture()
+        val file = Attachment("held-a", "image/png", "Photo.png", 42)
+        val current = base.copy(ask = base.ask!!.copy(blocked = "A".repeat(400), attachments = listOf(file)))
+        val warning = "Files cannot be shown with this question."
+        val legacy = current.copy(ask = current.ask!!.copy(
+            blocked = warning + "\n" + "A".repeat(400 - warning.length - 1), attachments = emptyList(),
+        ))
+        assertEquals(current, newestHeldTask(legacy, current))
+        assertEquals(current, newestHeldTask(current, legacy))
+        val differentChoices = current.copy(ask = current.ask.copy(choices = listOf("Different choice")))
+        assertEquals(legacy, newestHeldTask(legacy, differentChoices))
+        val differentId = current.copy(ask = current.ask.copy(attachments = listOf(file.copy(id = "held-b"))))
+        assertEquals(current, newestHeldTask(current, differentId))
+        val client = HeldTaskClient(send = { true }, connected = { true }, accepts = { it.belongsTo(home) },
+            changed = {}, later = { _, _ -> })
+        client.merge(legacy, cached = true)
+        client.authenticated(current.host, answers = true)
+        client.merge(current)
+        client.synced(current.host)
+        assertEquals(current, client.cards[current.key])
+        assertTrue(client.verified(current))
+    }
+
+    @Test fun malformed_attachment_metadata_refuses_the_card() {
+        fun entry() = JSONObject("""{"id":"held-a","mime":"image/png","name":"Photo.png","size":42}""")
+        val malformed = listOf(
+            entry().apply { remove("id") },
+            entry().put("id", "held-../photo"),
+            entry().put("id", "message-file"),
+            entry().put("mime", "image/png; param=value"),
+            entry().put("mime", false),
+            entry().put("name", "../Photo.png"),
+            entry().put("name", "\u202EPhoto.png"),
+            entry().put("size", "42"),
+            entry().put("size", 42.5),
+            entry().put("size", -1),
+            entry().put("size", 26_214_401),
+        )
+        val badLists = listOf(JSONObject.NULL, JSONObject(), JSONArray().put(1),
+            JSONArray(List(5) { entry().put("id", "held-$it") }),
+            JSONArray().put(entry()).put(entry()),
+        ) + malformed.map { JSONArray().put(it) }
+        for (bad in badLists) {
+            assertThrows(bad.toString(), IllegalArgumentException::class.java) {
+                HeldTask.from("mac", withAttachments(bad))
+            }
+        }
+    }
+
     private class Fixture(val home: Conversation, var supported: Boolean = true) {
         var connected = true
         var sending = true

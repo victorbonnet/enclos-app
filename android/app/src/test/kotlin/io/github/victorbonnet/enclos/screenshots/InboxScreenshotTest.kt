@@ -7,6 +7,7 @@ import io.github.victorbonnet.enclos.AppModel
 import io.github.victorbonnet.enclos.Conversation
 import io.github.victorbonnet.enclos.FakeBridge
 import io.github.victorbonnet.enclos.Line
+import io.github.victorbonnet.enclos.OpenItem
 import io.github.victorbonnet.enclos.Screens
 import io.github.victorbonnet.enclos.endFixture
 import io.github.victorbonnet.enclos.field
@@ -23,7 +24,8 @@ import org.robolectric.annotation.GraphicsMode
  * The Inbox (docs/spec.md, Inbox) as the person sees it, drawn by `just
  * screenshots`: the real first screen, in the real theme, over a made-up
  * host and agents. Light and dark on a small and a large phone, and the
- * small one with the font at 1.3 times.
+ * small one with the font at 1.3 times; and with 100 or 1234 questions
+ * waiting, for the count on the switch.
  *
  * Fixture times are hours before the clock reads when the test starts, so
  * the rows say "2 hours ago" whenever it runs; nothing else here depends on
@@ -95,10 +97,16 @@ class InboxScreenshotTest {
         return model
     }
 
-    private fun draw(look: Look) {
+    /** The Inbox, with [needs] questions from the engineer waiting on the person: the switch's count (docs/spec.md, The first screen). */
+    private fun draw(look: Look, needs: Int = 0) {
         val model = fixture()
+        val since = System.currentTimeMillis() / 1000 - 3 * 3_600L
+        repeat(needs) { i ->
+            val item = OpenItem(host, "q-$i", "question", "lab/engineer", "c-engineer-1", "Which backoff cap?", since - i, expired = false)
+            model.needsYou.items[item.key] = item
+        }
         try {
-            val file = compose.drawn("inbox", look) { Screens(model) { _, _ -> } }
+            val file = compose.drawn(if (needs == 0) "inbox" else "inbox-needs-$needs", look) { Screens(model) { _, _ -> } }
             println("drew ${file.path}")
         } finally {
             model.endFixture()
@@ -111,4 +119,10 @@ class InboxScreenshotTest {
     @Test fun darkLarge() = draw(Look(Phone.Large, dark = true))
     @Test fun lightSmallLargeFont() = draw(Look(Phone.Small, dark = false, fontScale = 1.3f))
     @Test fun darkSmallLargeFont() = draw(Look(Phone.Small, dark = true, fontScale = 1.3f))
+
+    // The switch's count past 99: shown whole, the switch keeping its size.
+    @Test fun lightSmallNeeds100() = draw(Look(Phone.Small, dark = false), needs = 100)
+    @Test fun lightSmallNeeds1234() = draw(Look(Phone.Small, dark = false), needs = 1234)
+    @Test fun lightSmallLargeFontNeeds1234() = draw(Look(Phone.Small, dark = false, fontScale = 1.3f), needs = 1234)
+    @Test fun darkLargeNeeds1234() = draw(Look(Phone.Large, dark = true), needs = 1234)
 }

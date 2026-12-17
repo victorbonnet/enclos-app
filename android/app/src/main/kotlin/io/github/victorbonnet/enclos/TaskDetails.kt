@@ -275,10 +275,15 @@ class TaskDetails(
         open = key
     }
 
+    /** Whether the sheet also displays the held card for a compact conversation line. */
+    var heldCardInSheet by mutableStateOf(false)
+        private set
+
     /** Uses the creator and exact opaque board reference; never a guessed task-list id. */
-    fun showHeld(card: HeldTask) {
+    fun showHeld(card: HeldTask, cardInSheet: Boolean = false) {
         reset()
         held = card
+        heldCardInSheet = cardInSheet
         open = TaskKey(card.host, card.agent.substringBefore('/'), card.task)
     }
 
@@ -290,6 +295,7 @@ class TaskDetails(
     }
 
     private fun reset() {
+        heldCardInSheet = false
         detail = null
         error = null
         loading = false

@@ -181,7 +181,7 @@ class MediaStoreDownloadStore(private val resolver: ContentResolver) : DownloadS
     }
 
     // Throws when the provider cannot answer. The caller treats that as "not proven", never
-    // as a pending row it may safely delete, and consults the file itself.
+    // as a pending row it may safely delete.
     override fun state(uri: Uri): RowState {
         val projection = arrayOf(MediaStore.MediaColumns.IS_PENDING)
         val cursor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -300,7 +300,7 @@ private fun writeThrough(
             output.flush()
         }
         if (!isActive()) return DownloadOutcome.Cancelled
-        val outcome = publish(store, uri, targetName)
+        val outcome = publish(store, uri)
         keepRow = outcome == DownloadOutcome.Saved || outcome == DownloadOutcome.Unconfirmed
         return outcome
     } catch (_: CancellationException) {
@@ -318,15 +318,15 @@ private fun writeThrough(
 
 /**
  * Publishes the written row and says only what the store proves. Saved needs positive
- * evidence: the update said it published the row, the row reads as published, or the
- * file under [name] is there. A row the platform hid from the app, or one the store
- * cannot report on at all, is ambiguous: the platform may have published it under a
- * numbered name, so the caller reports [DownloadOutcome.Unconfirmed] rather than
+ * evidence: the update said it published the row, or the row reads as published. A row
+ * the platform hid from the app, or one the store cannot report on at all, is ambiguous:
+ * the platform may have published it under a numbered name or another file of the same
+ * name may be visible, so the caller reports [DownloadOutcome.Unconfirmed] rather than
  * claiming a save it cannot see or claiming nothing was saved while a file may be
  * there. A row this app can still see as pending is not published: the failure that
  * interrupted the publish is reported, and the caller removes the row.
  */
-private fun publish(store: DownloadStore, uri: Uri, name: String): DownloadOutcome {
+private fun publish(store: DownloadStore, uri: Uri): DownloadOutcome {
     return try {
         if (store.finish(uri)) return DownloadOutcome.Saved
         // No row updated: only a row still visibly pending is a definite failure.
@@ -340,14 +340,13 @@ private fun publish(store: DownloadStore, uri: Uri, name: String): DownloadOutco
         // The provider may have published the row before throwing.
         when (rowState(store, uri)) {
             RowState.Done -> DownloadOutcome.Saved
-            RowState.Gone, null -> if (savedFileThere(store, name)) DownloadOutcome.Saved else DownloadOutcome.Unconfirmed
+            RowState.Gone, null -> DownloadOutcome.Unconfirmed
             else -> throw e
         }
     } catch (e: Exception) {
         when (rowState(store, uri)) {
             RowState.Done -> DownloadOutcome.Saved
-            // Gone, or the store cannot say: the file under the intended name is the last word.
-            RowState.Gone, null -> if (savedFileThere(store, name)) DownloadOutcome.Saved else DownloadOutcome.Unconfirmed
+            RowState.Gone, null -> DownloadOutcome.Unconfirmed
             else -> failureOf(e)
         }
     }
@@ -360,15 +359,6 @@ private fun rowState(store: DownloadStore, uri: Uri): RowState? = try {
     throw e
 } catch (_: Exception) {
     null
-}
-
-/** Whether the saved file itself is there, which is the last word the person has. */
-private fun savedFileThere(store: DownloadStore, name: String): Boolean = try {
-    store.exists(name)
-} catch (e: CancellationException) {
-    throw e
-} catch (_: Exception) {
-    false
 }
 
 /**

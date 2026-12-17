@@ -17,19 +17,7 @@ import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.*
 import java.util.concurrent.CopyOnWriteArrayList
 
-/**
- * The policy request screen as production draws it ([PolicyRequestLayout] with [PolicyRequestDetails] and
- * [PolicyDecisions]: its glass top bar, details and decisions, gated as the screen gates them: below the height
- * that holds them whole, the taller-window notice and Back) with a synthetic request only: no AppModel,
- * host, store or network. Its controls only record which one was tapped ([tapped]); nothing is decided,
- * closed or asked. Extras: `dark`, `font` (scale), `long` (long text, private-address and restart warnings,
- * a resolved scope and a known conversation), `state` (`pending`, `offline`: pending on a host not
- * connected, with an error; `unavailable`: pending, cannot be approved; `applying`; `failed`, with an error;
- * `approved`), `height` (dp; the layout's height, at the bottom of the window, as a shorter window would give
- * it; 0, the default: the whole window).
- * The optional boolean `shortPrivateConversation` selects the short private-address fixture with the
- * production consent/supplemental split. Its value models whether the conversation is available locally.
- */
+/** Synthetic policy request probe. Its controls record taps without sending requests. */
 class PolicyRequestProbeActivity : ComponentActivity() {
     /** The label of each control tapped, in order. */
     val tapped = CopyOnWriteArrayList<String>()
@@ -58,9 +46,6 @@ class PolicyRequestProbeActivity : ComponentActivity() {
         val ask: (String) -> Unit = { tapped += "Ask Worker why" }
         val hasConversation = if (shortPrivate) intent.getBooleanExtra("shortPrivateConversation", false) else long
         val openConversation: (() -> Unit)? = if (hasConversation) ({ tapped += "Open conversation" }) else null
-        val supplemental: (@Composable ColumnScope.() -> Unit)? = if (shortPrivate) {
-            { PolicyRequestLinks(request, agentLabel, worker, askedWrote = true, ask, openConversation) }
-        } else null
         val error = if (state == "offline" || state == "failed") "Nothing was sent. The screen lock was cancelled." else null
         setContent {
             EnclosTheme(dark = dark) {
@@ -68,12 +53,16 @@ class PolicyRequestProbeActivity : ComponentActivity() {
                     // A shorter window: the layout `height` tall, at the bottom, over the page's ground.
                     Box(Modifier.fillMaxSize().background(palette.bg)
                         .then(if (height > 0) Modifier.wrapContentHeight(Alignment.Bottom).height(height.dp) else Modifier)) {
-                        PolicyRequestLayout(back = { tapped += "Back" }, answers = decisionControlsDrawn(request, null), decisions = {
-                            PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
-                                decide = { approve -> tapped += if (approve) "Approve" else "Deny" }, close = { tapped += "Close request" })
-                        }, supplemental = supplemental) {
-                            if (shortPrivate) PolicyConsentDetails(request, agentLabel)
-                            else PolicyRequestDetails(request, agentLabel, worker, askedWrote = true, ask, openConversation)
+                        PolicyRequestLayout(back = { tapped += "Back" },
+                            consentKey = policyConsentKey(request, "Worker"),
+                            decisions = { reviewed, answerable ->
+                                PolicyDecisions(request, operation = null, live = state != "offline", closable = true, error = error,
+                                    consentReviewed = reviewed, answerable = answerable,
+                                    decide = { approve -> tapped += if (approve) "Approve" else "Deny" }, close = { tapped += "Close request" })
+                            },
+                            supplemental = { PolicyRequestLinks(request, agentLabel, worker, askedWrote = true, ask, openConversation) },
+                        ) {
+                            PolicyConsentDetails(request, agentLabel)
                         }
                     }
                 }

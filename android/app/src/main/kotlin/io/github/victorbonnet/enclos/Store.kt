@@ -43,9 +43,14 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
 
     // SQLiteOpenHelper runs it in one transaction: the new tables and their first fences, or none.
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
-        upgrades(old).forEach(db::execSQL)
-        // 13: each kept card's fence, from the card (a row that no longer reads has none).
-        if (old < 13) {
+        upgrades(old).forEach { step ->
+            val (table, column) = ADDED.find(step)?.destructured ?: return@forEach db.execSQL(step)
+            // Two builds gave version 13 to different columns: the one a table has already is left as it is.
+            val has = db.rawQuery("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", arrayOf(table, column)).use { it.moveToFirst() }
+            if (!has) db.execSQL(step)
+        }
+        // 16: each kept card's fence, from the card (a row that no longer reads has none).
+        if (old < 16) {
             val rows = db.rawQuery("SELECT host, agent, task, info FROM held_tasks", null).use { c ->
                 c.rows { HeldTaskRow(it.getString(0), it.getString(1), it.getString(2), it.getString(3)) }
             }
@@ -160,6 +165,10 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             heldTask = c.getStringOrNull(10),
             suggestedReplies = c.getStringOrNull(11)?.let { runCatching { suggestedReplies(JSONArray(it)) }.getOrDefault(emptyList()) }.orEmpty(),
             taskEvent = taskEvent,
+            routine = if (kind == "notify") c.getStringOrNull(13)?.let { runCatching { RoutineRef.from(JSONObject(it)) }.getOrNull() } else null,
+            spoken = c.getInt(14) != 0,
+            heard = c.getStringOrNull(15),
+            voice = c.getStringOrNull(16)?.let { VoiceRef(it, summary = c.getInt(17) != 0) },
         )
     }
 
@@ -236,8 +245,18 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             put("held_task", line.heldTask)
             put("suggested_replies", JSONArray(line.suggestedReplies).toString())
             put("task_event", line.taskEvent?.json()?.toString())
+            put("routine", line.routine?.json()?.toString())
+            put("spoken", if (line.spoken) 1 else 0)
+            put("heard", line.heard)
+            put("voice", line.voice?.id)
+            put("voice_summary", if (line.voice?.summary == true) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    /** What the runtime heard in [host]'s spoken message [seq]: its words from now on. */
+    fun heard(host: String, seq: Long, text: String) {
+        writableDatabase.update("messages", ContentValues().apply { put("heard", text) }, "host = ? AND seq = ? AND spoken = 1", arrayOf(host, seq.toString()))
     }
 
     fun openItems(host: String, items: List<OpenItem>, coverage: Map<String, String> = emptyMap()) {
@@ -407,8 +426,11 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
     }
 
     private companion object {
+        /** The table and the column of a step that adds one. */
+        val ADDED = Regex("""^ALTER TABLE (\w+) ADD COLUMN (\w+)""")
+
         /** A message's columns, its conversation first, as [line] reads them. */
-        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event"
+        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, routine, spoken, heard, voice, voice_summary"
     }
 
     private fun android.database.Cursor.getStringOrNull(i: Int) = if (isNull(i)) null else getString(i)
@@ -436,10 +458,23 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
         list.map { JSONObject().put("id", it.id).put("mime", it.mime).put("name", it.name).put("size", it.size) },
     ).toString()
 
-    /** The ids of the files of every message kept from [host], to delete them when it is forgotten. */
-    fun attachmentIds(host: String, conversation: String? = null): List<String> =
-        readableDatabase.rawQuery("SELECT attachments FROM messages WHERE host = ? AND (? IS NULL OR conversation = ?) AND attachments IS NOT NULL", arrayOf(host, conversation, conversation)).use { c ->
-            val ids = mutableListOf<String>()
+    /** The ids of the files of every message and held task kept from [host], to delete them when it is forgotten. */
+    fun attachmentIds(host: String, conversation: String? = null): List<String> {
+        val ids = mutableListOf<String>()
+        val (messageSql, heldSql, args) = if (conversation == null) {
+            Triple(
+                "SELECT attachments FROM messages WHERE host = ? AND attachments IS NOT NULL",
+                "SELECT info FROM held_tasks WHERE host = ?",
+                arrayOf(host),
+            )
+        } else {
+            Triple(
+                "SELECT attachments FROM messages WHERE host = ? AND conversation = ? AND attachments IS NOT NULL",
+                "SELECT info FROM held_tasks WHERE host = ? AND conversation = ?",
+                arrayOf(host, conversation),
+            )
+        }
+        readableDatabase.rawQuery(messageSql, args).use { c ->
             while (c.moveToNext()) {
                 try {
                     attachments(c.getString(0)).mapTo(ids) { it.id }
@@ -447,8 +482,17 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
                     // A row that cannot be read names no file to delete.
                 }
             }
-            ids
         }
+        readableDatabase.rawQuery(heldSql, args).use { c ->
+            while (c.moveToNext()) {
+                runCatching { HeldTask.from(host, JSONObject(c.getString(0))) }
+                    .getOrNull()
+                    ?.ask?.attachments
+                    ?.mapTo(ids) { it.id }
+            }
+        }
+        return ids
+    }
 
     private fun attachments(json: String?): List<Attachment> {
         val a = JSONArray(json ?: return emptyList())
@@ -481,7 +525,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
 }
 
 /** The database's version: [upgrades] brings an older one to it. */
-internal const val STORE_VERSION = 13
+internal const val STORE_VERSION = 16
 
 /** A new database, at [STORE_VERSION]. */
 internal val CREATE = listOf(
@@ -489,7 +533,8 @@ internal val CREATE = listOf(
         "home INTEGER NOT NULL DEFAULT 0, members TEXT, archived INTEGER NOT NULL DEFAULT 0, revision INTEGER NOT NULL DEFAULT 0)",
     // `seq` is the bridge's, increasing per host.
     "CREATE TABLE messages (host TEXT NOT NULL, seq INTEGER NOT NULL, conversation TEXT NOT NULL, sender TEXT NOT NULL, " +
-        "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, " +
+        "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, routine TEXT, " +
+        "spoken INTEGER NOT NULL DEFAULT 0, heard TEXT, voice TEXT, voice_summary INTEGER NOT NULL DEFAULT 0, " +
         "PRIMARY KEY (host, seq))",
     "CREATE INDEX messages_of ON messages (conversation, seq)",
     "CREATE TABLE agents (host TEXT NOT NULL, name TEXT NOT NULL, runtime TEXT NOT NULL, capabilities TEXT NOT NULL, " +
@@ -563,7 +608,22 @@ internal fun upgrades(old: Int): List<String> = buildList {
     if (old < 11) add("ALTER TABLE open_item_hosts ADD COLUMN policy_coverage TEXT")
     // 12: a task line's task and what happened to it (enclos ADR 0071).
     if (old < 12) add("ALTER TABLE messages ADD COLUMN task_event TEXT")
-    // 13: held cards' fences; [Store.onUpgrade] writes those of the cards already kept.
-    if (old < 13) add(HELD_TASK_FENCES)
+    // 13: the routine a message is the result of.
+    if (old < 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
+    // 14: a spoken turn, and what the runtime heard in the person's voice clip (enclos ADR 0085). Test
+    // builds of voice mode called these two their version 13, and have no `routine`: it is asked for
+    // again here, and [Store.onUpgrade] adds only the columns a table lacks.
+    if (old < 14) {
+        if (old == 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
+        add("ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0")
+        add("ALTER TABLE messages ADD COLUMN heard TEXT")
+    }
+    // 15: the voice conversation a message is part of.
+    if (old < 15) {
+        add("ALTER TABLE messages ADD COLUMN voice TEXT")
+        add("ALTER TABLE messages ADD COLUMN voice_summary INTEGER NOT NULL DEFAULT 0")
+    }
+    // 16: held cards' fences; [Store.onUpgrade] writes those of the cards already kept.
+    if (old < 16) add(HELD_TASK_FENCES)
 
 }
