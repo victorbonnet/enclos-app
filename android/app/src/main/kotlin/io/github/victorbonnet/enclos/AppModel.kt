@@ -2027,6 +2027,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         voice.left(conversation)
         outgoing.leave(conversation)
         if (conversation !in drafts || !lines[conversation].isNullOrEmpty()) return
+        // A call left on goes on in it: its first words may not be stored yet.
+        if (voice.active?.id == conversation) return
         // An initiated file send owns this conversation even before its first echo,
         // including an unknown outcome awaiting an explicit retry or discard.
         if (outgoing.files.owns(conversation)) return

@@ -2,6 +2,7 @@ package io.github.victorbonnet.enclos
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
@@ -17,7 +18,8 @@ import java.io.File
  * synthesized and the app fetched as any attachment, and the cues, short
  * tones made here ([notesOf]). Both play as the assistant's sound, which
  * Android routes as it routes media: to the car or a Bluetooth speaker
- * when one is connected, else the phone's. The app chooses no route.
+ * when one is connected, else the phone's; or to the phone's [speaker],
+ * when the person asks for it.
  *
  * A reply asks for the audio focus while it plays, letting others lower
  * their sound rather than stop. It is lowered itself while another app
@@ -36,6 +38,17 @@ internal class VoiceAudio(context: Context) {
     private val tones = mutableMapOf<VoiceCue, ShortArray>()
 
     @Volatile private var replyUntil = 0L
+
+    /** Whether the phone's own speaker plays, whatever is connected. Changes what plays at once. */
+    @Volatile var speaker = false
+        set(value) {
+            field = value
+            runCatching { player?.preferredDevice = chosen() }
+        }
+
+    /** The device to play on; none leaves it to Android. */
+    private fun chosen(): AudioDeviceInfo? = if (!speaker) null
+    else manager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
 
     /** Whether a reply or a cue sounds now: the microphone may hear it. Read from the capture's thread. */
     val loud: Boolean get() = replying || SystemClock.elapsedRealtime() < cueUntil
@@ -79,6 +92,7 @@ internal class VoiceAudio(context: Context) {
                 setOnPreparedListener {
                     if (current === mine) {
                         speaking = true
+                        it.preferredDevice = chosen()
                         it.start()
                     }
                 }
@@ -115,6 +129,7 @@ internal class VoiceAudio(context: Context) {
                 .setBufferSizeInBytes(pcm.size * 2)
                 .build()
             track.write(pcm, 0, pcm.size)
+            track.preferredDevice = chosen()
             track.play()
             // The microphone hears it a little longer than it lasts.
             cueUntil = SystemClock.elapsedRealtime() + ms + 200

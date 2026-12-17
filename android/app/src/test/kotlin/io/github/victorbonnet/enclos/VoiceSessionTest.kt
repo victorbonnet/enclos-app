@@ -137,7 +137,8 @@ class VoiceSessionTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val host = Host()
     private val phone = FakeVoicePhone()
-    private val session = VoiceSession(scope, host, phone)
+    private val session = VoiceSession(scope, host, phone, clock = { now })
+    private var now = 1_000L
     private val c = Conversation("h", "box/agent", "c-1").also { host.conversations += it }
     private val key = ConversationKey("h", "c-1")
     private var seq = 10L
@@ -164,6 +165,18 @@ class VoiceSessionTest {
     /** The person's spoken message as the bridge stored it, with a clip of [samples] samples. */
     private fun stored(samples: Int, heard: String? = null) =
         Line(++seq, "person", "", "message", 0, attachments = listOf(Attachment("clip-$seq", VOICE_MIME, VOICE_NAME, 44L + samples * 2)), spoken = true, heard = heard)
+
+    @Test fun the_call_lasts_from_the_agents_first_answer() {
+        assertNull(session.start(c))
+        now += 5_000
+        assertNull("it has not answered", session.seconds)
+        receive(reply("Nothing new.", "catch-up"))
+        now += 7_900
+        assertEquals(7L, session.seconds)
+        session.stop()
+        assertNull(session.start(c))
+        assertNull("a new call counts from its own answer", session.seconds)
+    }
 
     /** Voice mode open, its catch-up answered aloud and played to its end. */
     private fun open() {

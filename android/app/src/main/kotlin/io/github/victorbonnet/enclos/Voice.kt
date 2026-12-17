@@ -82,6 +82,8 @@ data class VoiceState(
     val heard: String? = null,
     /** The agent's last reply, as text. */
     val reply: String? = null,
+    /** That reply answered a spoken turn with no audio: the person has to read it. */
+    val silent: Boolean = false,
     /** A question or a runtime approval of this conversation waits to be answered on the screen. */
     val waiting: Boolean = false,
     /** Why the last turn was not sent or the last reply not played. */
@@ -176,7 +178,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         }
         queued++
         wordsToCome = false
-        state = state.copy(phase = VoicePhase.Working, heard = null, reply = null, problem = null)
+        state = state.copy(phase = VoicePhase.Working, heard = null, reply = null, silent = false, problem = null)
         return listOf(VoiceAction.SendClip(wav))
     }
 
@@ -237,7 +239,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
                 toPlay.addLast(Waiting(audio, line.text.ifBlank { null }))
                 return emptyList()
             }
-            state = state.copy(reply = line.text.ifBlank { null }, problem = null)
+            state = state.copy(reply = line.text.ifBlank { null }, silent = false, problem = null)
             // The person is speaking: what they interrupt before it starts is shown, not played.
             if (state.phase == VoicePhase.Hearing || state.paused) return emptyList()
             state = state.copy(phase = VoicePhase.Speaking)
@@ -252,7 +254,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
             else state = state.copy(reply = line.text, problem = null)
             return emptyList()
         }
-        state = state.copy(reply = line.text, problem = null)
+        state = state.copy(reply = line.text, silent = pending > 0, problem = null)
         if (pending == 0) return emptyList()
         // The reply to a spoken turn, with nothing to play: a cue, and its text on the screen.
         settledOne()

@@ -1935,7 +1935,8 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
             // Voice mode ended by itself here (its microphone failed, its agent takes no spoken turn any more): why.
             val voiceEnded = model.voice.ended?.takeIf { it.key == ConversationKey(conversation.host, id) }?.why
             val voiceContext = androidx.compose.ui.platform.LocalContext.current
-            val offersVoice = live && model.offersVoice(conversation) &&
+            // While its call is on, the bar over the screen leads back to it.
+            val offersVoice = live && model.voice.active != ConversationKey(conversation.host, id) && model.offersVoice(conversation) &&
                 ConversationKey(conversation.host, id).let { it !in model.deletion.pending && it !in model.deletion.deleted }
             FileComposer(model, conversation) { attach, filesReady ->
             Composer(

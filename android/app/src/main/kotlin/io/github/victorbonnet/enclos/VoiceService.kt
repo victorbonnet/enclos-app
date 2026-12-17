@@ -64,8 +64,8 @@ class VoiceService : Service() {
     private fun notification(agent: String?): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         manager?.createNotificationChannel(
-            NotificationChannel(CHANNEL, "Voice mode", NotificationManager.IMPORTANCE_LOW).apply {
-                description = "Shown while voice mode is on, with Stop"
+            NotificationChannel(CHANNEL, "Calls", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "Shown during a call with an agent, with a way to end it"
             },
         )
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -73,18 +73,18 @@ class VoiceService : Service() {
         // On the lock screen, when the person's system setting hides sensitive content: not which agent.
         val public = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Voice mode is on")
+            .setContentTitle("On a call")
             .build()
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Voice mode is on")
-            .setContentText(if (agent != null) "Talking with $agent. The microphone is open." else "The microphone is open.")
+            .setContentTitle("On a call")
+            .setContentText(if (agent != null) "With $agent. The microphone is open." else "The microphone is open.")
             .setCategory(Notification.CATEGORY_SERVICE)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setPublicVersion(public)
             .setOngoing(true)
             .setContentIntent(open)
-            .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_notification), "Stop", stop).build())
+            .addAction(Notification.Action.Builder(android.graphics.drawable.Icon.createWithResource(this, R.drawable.ic_notification), "End", stop).build())
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
         return builder.build()
     }

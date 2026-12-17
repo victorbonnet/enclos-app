@@ -31,6 +31,10 @@ import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import io.github.victorbonnet.enclos.ui.LocalAgentPictures
@@ -352,8 +356,6 @@ internal fun Screens(model: AppModel, ask: Ask) {
         val to = if (target is Route.Chat && target.about == null && open is Route.Chat && open.id == target.id) open else target
         // Voice mode is its conversation's: opening or closing it does not leave the conversation.
         val leaving = open.conversation?.takeIf { it != to.conversation }
-        // Leaving the voice view, however, ends voice mode.
-        if (open is Route.Voice && to != open) model.voice.stop()
         // Going anywhere drops a notification's conversation still to open:
         // it does not take the person away later, once it syncs.
         model.openedConversation.value = null
@@ -377,7 +379,6 @@ internal fun Screens(model: AppModel, ask: Ask) {
             progress.collect { event -> routes.seekTo(event.progress, up) }
             saved = up.save()
             val leaving = routes.currentState
-            if (leaving is Route.Voice) model.voice.stop()
             routes.animateTo(up)
             if (leaving is Route.Chat) model.left(leaving.id)
         } catch (_: CancellationException) {
@@ -406,9 +407,13 @@ internal fun Screens(model: AppModel, ask: Ask) {
     LaunchedEffect(notified, held) {
         if (notified != null && held) go(Route.Chat(notified.id))
     }
-    // Voice mode opened in the conversation shown: its voice view, over it.
+    // A call made from the conversation shown: its view, over it, once. The person may leave it with the call on.
     val spoken = model.voice.active
+    var called by rememberSaveable { mutableStateOf<String?>(null) }
     LaunchedEffect(spoken) {
+        val call = spoken?.let { "${it.host}/${it.id}" }
+        if (call == called) return@LaunchedEffect
+        called = call
         val open = routes.targetState
         if (spoken != null && open is Route.Chat && open.id == spoken.id) go(Route.Voice(open.id, open.about))
     }
@@ -434,7 +439,14 @@ internal fun Screens(model: AppModel, ask: Ask) {
     BackHandler(enabled = !onFullScreen && views.settledPage != View.Conversations.ordinal) { onView(View.Conversations) }
 
     // The status bar's room is each screen's own: its top bar is glass that fills it (`GlassScaffold`).
-    Box(Modifier.fillMaxSize().background(palette.bg)) {
+    Column(Modifier.fillMaxSize().background(palette.bg)) {
+        // A call left on: said over every other screen, whose top bar then leaves the status bar's room to it.
+        val call = spoken?.takeIf { showing !is Route.Voice }?.let { key -> model.conversations.firstOrNull { it.host == key.host && it.id == key.id } }
+        if (call != null) CallBar(
+            model.agentLabel("${call.host}/${call.agent}"), model.voice.muted, { model.voice.seconds },
+            open = { go(Route.Voice(call.id, (showing as? Route.Chat)?.takeIf { it.id == call.id }?.about)) }, end = model.voice::stop,
+        )
+        Box(Modifier.weight(1f).fillMaxWidth().then(if (call != null) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
         transition.AnimatedContent(transitionSpec = { routeMove(forward = targetState.depth > initialState.depth) }) { route ->
             val line = palette.line
             // A full screen's left edge is a hairline, so it reads crisply
@@ -533,6 +545,7 @@ internal fun Screens(model: AppModel, ask: Ask) {
         NeedsYouSheet(model, openChat = { go(Route.Chat(it)) }, openApproval = { go(Route.ApprovalPage(it)) })
         // A task opened from any screen: its sheet over it.
         TaskSheet(model, openChat = { go(Route.Chat(it)) })
+        }
     }
 }
 

@@ -8,6 +8,10 @@ import org.junit.Test
 
 /** What voice mode does on each event: sending, playing, cues, and what its screen shows. */
 class VoiceModeTest {
+    @Test fun a_calls_length_reads_as_a_phones() {
+        assertEquals(listOf("00:00", "00:07", "12:34", "1:02:03"), listOf(-1L, 7L, 754L, 3_723L).map(::callLength))
+    }
+
     private val clip = Attachment("a1", "audio/wav", "turn.wav", 96_044)
     private val audio = Attachment("a2", "audio/mpeg", "reply.mp3", 20_000)
     private var seq = 40L
@@ -29,7 +33,7 @@ class VoiceModeTest {
         val mode = mode()
         assertEquals(listOf(VoiceAction.SendText("Catch me up.")), mode.opened())
         assertEquals(VoicePhase.Listening, mode.state.phase)
-        assertEquals("Listening · catch-up on its way", voicePhaseLabel(mode.state))
+        assertEquals("Calling. You can speak already", voicePhaseLabel(mode.state))
         assertTrue("no cue while nobody waits", mode.stillWorking(true).isEmpty())
         // A sound that was no turn: it listens again, whether or not the catch-up came.
         mode.speechStarted(); mode.speechDropped()
@@ -131,8 +135,10 @@ class VoiceModeTest {
         mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
         assertEquals(listOf(cue(VoiceCue.TextReply)), mode.message(textReply("I could not speak this.")))
         assertEquals(VoicePhase.Listening to "I could not speak this.", mode.state.phase to mode.state.reply)
+        assertTrue("the view says there is something to read", mode.state.silent)
         // A second message of the agent's that answers no turn makes no sound.
         assertTrue(mode.message(textReply("One more thing.")).isEmpty())
+        assertFalse(mode.state.silent)
     }
 
     @Test fun a_spoken_reply_without_words_takes_them_from_the_message_that_follows() {
@@ -278,7 +284,7 @@ class VoiceModeTest {
 
     @Test fun a_microphone_that_fails_ends_voice_mode_saying_why() {
         val mode = mode().apply { opened(); message(spokenReply()) }
-        val why = "Voice mode ended: the microphone could not be used."
+        val why = "The call ended: the microphone could not be used."
         assertEquals(listOf(VoiceAction.StopPlaying, cue(VoiceCue.Error), VoiceAction.End(why)), mode.failed(why))
         assertEquals(why, mode.state.problem)
     }

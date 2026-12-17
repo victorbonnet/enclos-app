@@ -96,9 +96,6 @@ internal class TurnDetector(private val settings: TurnSettings = TurnSettings())
         onset = 0; gap = 0; silent = 0; sounding = 0
     }
 
-    /** What speech must be louder than now, with nothing playing. */
-    val bar: Double get() = bar(playing = false)
-
     /** What speech must be louder than, in the room as it is known. */
     private fun bar(playing: Boolean) =
         if (playing) maxOf(settings.minLevelWhilePlaying, noise * settings.overNoiseWhilePlaying)

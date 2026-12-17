@@ -38,14 +38,14 @@ internal fun VoiceConversationLine(talk: VoiceTalk, coming: Boolean, open: () ->
             .clip(Shapes.bubbleIn)
             .background(p.surface)
             .border(BorderStroke(1.dp, p.line), Shapes.bubbleIn)
-            .clickable(role = Role.Button, onClickLabel = "Open the voice conversation", onClick = open)
+            .clickable(role = Role.Button, onClickLabel = "Open what was said", onClick = open)
             .defaultMinSize(minHeight = 48.dp)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Glyph(Glyphs.mic, p.accent, Modifier.padding(top = 2.dp), size = 16.dp)
+        Glyph(Glyphs.call, p.accent, Modifier.padding(top = 2.dp), size = 16.dp)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Voice conversation · ${talk.length}", style = Type.label, color = p.text)
+            Text("Call · ${talk.length}", style = Type.label, color = p.text)
             val summary = talk.summary
             if (summary != null) {
                 Text(remember(summary) { Markdown.plain(summary) }, style = Type.small, color = p.text)
@@ -85,7 +85,7 @@ internal fun VoiceTranscript(agent: String, runtime: String, talk: VoiceTalk, ba
             AppBar {
                 IconButton(Glyphs.back, "Back", back)
                 Column(Modifier.weight(1f)) {
-                    Text("Voice conversation", style = Type.heading, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text("Call", style = Type.heading, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text("$agent · ${Times.day(talk.time)} · ${talk.length}", style = Type.meta, color = p.textMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }

@@ -47,6 +47,11 @@ data class Palette(
     val panelText: Color,
     val panelMuted: Color,
     val lime: Color,
+    /** The call's light, over `panel-deep`: a green between it and `lime`, and a dark one under both. An addition to the design's set. */
+    val leaf: Color = Color(0xFF7FB069),
+    val hill: Color = Color(0xFF1F5A43),
+    /** Ends a call, with white on it. An addition to the design's set. */
+    val hangUp: Color = Color(0xFFD2412F),
     /** The one primary action, outgoing bubbles. */
     val buttonBg: Color,
     val buttonText: Color,

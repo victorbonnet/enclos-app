@@ -31,8 +31,11 @@ internal interface VoicePhone {
     val level: Float get() = 0f
     /** Whether the open microphone has given nothing but zeros for a while: the phone's microphone access is off, or another app holds it. */
     val silent: Boolean get() = false
-    /** The microphone's loudest level of the last second, the room's, and what counts as speech: levels only, for a test build. */
-    val hearing: String? get() = null
+
+    /** Where the agent is heard now. */
+    val output: VoiceOutput get() = VoiceOutput.Speaker
+    /** From the headphones to the phone's speaker, or back. Nothing without headphones. */
+    fun switchOutput() {}
 
     /** Plays [file], then calls [done] once: whether it played, or could not be. */
     fun play(file: File, done: (played: Boolean) -> Unit)
@@ -40,6 +43,9 @@ internal interface VoicePhone {
     fun stopPlaying()
     fun cue(cue: VoiceCue)
 }
+
+/** Where the agent is heard. [SpeakerChosen]: the phone's speaker, by the person's choice, with headphones connected. */
+internal enum class VoiceOutput { Speaker, SpeakerChosen, Headphones, Bluetooth }
 
 /** The phone's own: [VoiceCapture], [VoiceAudio] and [VoiceService]. */
 internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
@@ -52,37 +58,51 @@ internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
     override fun microphoneGranted() = app.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
     override fun keepOn(agent: String, stop: () -> Unit) = VoiceService.start(app, agent, stop)
-    override fun letGo() = VoiceService.stop()
+    override fun letGo() {
+        // The choice was this call's.
+        audio.speaker = false
+        VoiceService.stop()
+    }
 
     @Suppress("MissingPermission") // [VoiceSession.start] opens it only once [microphoneGranted].
     override fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit) {
         capture?.stop()
-        capture = VoiceCapture(app, playing = { audio.loud }, echoing = { audio.replying && !private() }, onEvent = onEvent, onPaused = onPaused, onFailed = onFailed).also { it.start() }
+        capture = VoiceCapture(app, playing = { audio.loud }, echoing = { audio.replying && output.let { it == VoiceOutput.Speaker || it == VoiceOutput.SpeakerChosen } }, onEvent = onEvent, onPaused = onPaused, onFailed = onFailed).also { it.start() }
     }
 
     override val level: Float get() = capture?.level ?: 0f
     override val silent: Boolean get() = capture?.silent ?: false
-    override val hearing: String? get() = capture?.hearing
 
-    @Volatile private var privateAt = 0L
-    @Volatile private var privateNow = false
+    @Volatile private var lookedAt = 0L
+    @Volatile private var connected = VoiceOutput.Speaker
 
-    /** Whether sound goes to the person's ears alone (headphones, a headset, a hearing aid), so that the microphone hears none of it. Looked up at most twice a second. */
-    private fun private(): Boolean {
+    /** Headphones, a headset, a hearing aid: the microphone hears none of it. Looked up at most twice a second. */
+    override val output: VoiceOutput get() {
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - privateAt < 500) return privateNow
-        privateAt = now
-        val outputs = app.getSystemService(android.media.AudioManager::class.java)?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
-        privateNow = outputs.any { it.type in PRIVATE_OUTPUTS }
-        return privateNow
+        if (lookedAt == 0L || now - lookedAt >= 500) {
+            lookedAt = now
+            val types = app.getSystemService(android.media.AudioManager::class.java)?.getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).orEmpty().map { it.type }
+            connected = when {
+                types.any { it in BLUETOOTH } -> VoiceOutput.Bluetooth
+                types.any { it in WIRED } -> VoiceOutput.Headphones
+                else -> VoiceOutput.Speaker
+            }
+        }
+        return if (connected != VoiceOutput.Speaker && audio.speaker) VoiceOutput.SpeakerChosen else connected
+    }
+
+    override fun switchOutput() {
+        if (output != VoiceOutput.Speaker) audio.speaker = !audio.speaker
     }
 
     private companion object {
-        val PRIVATE_OUTPUTS = setOf(
+        val WIRED = setOf(
             android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-            android.media.AudioDeviceInfo.TYPE_USB_HEADSET, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO, android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
-            android.media.AudioDeviceInfo.TYPE_HEARING_AID,
+            android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+        )
+        val BLUETOOTH = setOf(
+            android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_HEARING_AID,
         )
     }
 

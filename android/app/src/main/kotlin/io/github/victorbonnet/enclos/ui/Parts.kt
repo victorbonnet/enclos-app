@@ -608,10 +608,10 @@ fun Composer(
             )
             if (onVoice != null) Box(
                 Modifier.size(48.dp).clip(Shapes.control)
-                    .clickable(onClickLabel = "Open voice mode", role = Role.Button, onClick = onVoice)
-                    .semantics { contentDescription = "Voice mode" },
+                    .clickable(onClickLabel = "Call the agent", role = Role.Button, onClick = onVoice)
+                    .semantics { contentDescription = "Call" },
                 contentAlignment = Alignment.Center,
-            ) { Glyph(Glyphs.mic, p.accent) }
+            ) { Glyph(Glyphs.call, p.accent) }
             val enabled = (value.isNotBlank() || hasFiles) && canSend
             val ground by animateColorAsState(if (enabled) p.buttonBg else p.surface, Motion.change(), label = "send")
             val arrow by animateColorAsState(if (enabled) p.buttonText else p.textFaint, Motion.change(), label = "arrow")

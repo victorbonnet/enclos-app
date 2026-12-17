@@ -1,5 +1,6 @@
 package io.github.victorbonnet.enclos
 
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -68,6 +69,7 @@ internal class VoiceSession(
     private val host: VoiceHost,
     /** The phone's audio and service; a test gives another, before voice mode opens. */
     internal var phone: VoicePhone,
+    private val clock: () -> Long = SystemClock::elapsedRealtime,
 ) {
     /** The conversation in voice mode; none while it is off. */
     var active by mutableStateOf<ConversationKey?>(null)
@@ -121,8 +123,15 @@ internal class VoiceSession(
     /** The microphone is open and gives no sound at all: the phone, or another app, keeps it closed to this one. */
     val silent: Boolean get() = !muted && phone.silent
 
-    /** What the microphone hears, in numbers, for a test build's view. */
-    val hearing: String? get() = if (muted) null else phone.hearing
+    /** Where the agent is heard, and the change to the other. */
+    val output: VoiceOutput get() = phone.output
+    fun switchOutput() = phone.switchOutput()
+
+    /** When the agent came on the line: its first answer, or the person's first turn sent. In [clock]'s milliseconds. */
+    private var answered by mutableStateOf<Long?>(null)
+
+    /** How long the agent has been on the line, in seconds; none before it is. */
+    val seconds: Long? get() = answered?.let { (clock() - it) / 1000 }
 
     /** Closes the microphone ([on]) or opens it again; what was being said when it closes is dropped. */
     fun mute(on: Boolean) {
@@ -162,7 +171,7 @@ internal class VoiceSession(
     fun start(c: Conversation): String? {
         val key = ConversationKey(c.host, c.id)
         if (active == key) return null
-        if (!host.offersVoice(c)) return "This agent takes no spoken turns."
+        if (!host.offersVoice(c)) return "This agent takes no calls."
         if (!host.connected(c.host)) return "Not connected to ${c.host}."
         if (!phone.microphoneGranted()) return MICROPHONE_REFUSED
         // A turn is sent as the conversation's one message with files: one left unsettled would refuse every turn.
@@ -174,7 +183,7 @@ internal class VoiceSession(
         }
         stop()
         ended = null
-        if (!phone.keepOn(host.agentLabel(c), ::stop)) return "Voice mode could not start."
+        if (!phone.keepOn(host.agentLabel(c), ::stop)) return "The call could not start."
         val machine = VoiceMode(phone.catchUp, phone.stopWords)
         mode = machine
         voice = host.opened(c)
@@ -232,6 +241,7 @@ internal class VoiceSession(
         unclaimed.clear()
         missed = null
         muted = false
+        answered = null
         state = VoiceState()
         if (!closing && was != null) host.closed(was.host)
     }
@@ -409,6 +419,7 @@ internal class VoiceSession(
         val machine = mode ?: return
         val actions = machine.event()
         state = machine.state
+        if (answered == null && (!state.catchingUp || state.phase == VoicePhase.Working || state.phase == VoicePhase.Speaking)) answered = clock()
         for (action in actions) {
             if (mode !== machine) return
             when (action) {
@@ -447,9 +458,9 @@ internal class VoiceSession(
         listOf(VoiceCue.Error, VoiceCue.Attention, VoiceCue.TextReply).firstOrNull { it == a || it == b }
 
     companion object {
-        const val MICROPHONE_REFUSED = "Voice mode needs the microphone. Allow it in the app's settings."
-        const val MICROPHONE_FAILED = "Voice mode ended: the microphone could not be used."
-        const val AGENT_TAKES_NONE = "Voice mode ended: this agent takes no spoken turns now."
+        const val MICROPHONE_REFUSED = "A call needs the microphone. Allow it in the app's settings."
+        const val MICROPHONE_FAILED = "The call ended: the microphone could not be used."
+        const val AGENT_TAKES_NONE = "The call ended: this agent takes no calls now."
         const val FILE_MESSAGE_FIRST = "Retry or discard the original file message first."
         /** Turns that may wait for the one being sent; one more is refused, and said. */
         const val MOST_WAITING = 3

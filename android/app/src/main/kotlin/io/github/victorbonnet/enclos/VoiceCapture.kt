@@ -54,9 +54,6 @@ internal class VoiceCapture(
     @Volatile var silent = false
         private set
 
-    /** The last second's loudest level, the room's and the bar of speech. */
-    @Volatile var hearing: String? = null
-        private set
     private var thread: Thread? = null
 
     /** Opens the microphone. The person granted it before ([Manifest.permission.RECORD_AUDIO]). */
@@ -106,7 +103,6 @@ internal class VoiceCapture(
             var peak = 0.0
             var deaf = false
             var zeros = 0
-            var loudest = 0.0
             while (running) {
                 val frame = ShortArray(samples)
                 var got = 0
@@ -145,11 +141,6 @@ internal class VoiceCapture(
                 val event = detector.feed(frame, playing())
                 val loud = detector.level
                 level = shownLevel(loud)
-                loudest = maxOf(loudest, loud)
-                if (frames % 50 == 0) {
-                    hearing = "mic ${loudest.toInt()} · room ${detector.noise.toInt()} · speech from ${detector.bar.toInt()}"
-                    loudest = 0.0
-                }
                 peak = maxOf(peak, loud)
                 // Every five seconds, levels only: whether the microphone gives sound, and the room it is compared with.
                 if (frames % 250 == 0) {

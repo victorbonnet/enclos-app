@@ -44,7 +44,7 @@ class VoiceConversationsTest {
 
     @Test fun a_chat_shows_a_voice_conversation_as_one_line_where_it_ended() {
         val shown = chatLines(talk + typed(6, "Thanks"))
-        assertEquals(listOf("Hello", "Voice conversation", "Thanks"), shown.map { it.text })
+        assertEquals(listOf("Hello", "Call", "Thanks"), shown.map { it.text })
         assertTrue(shown[1].voiceLine)
         assertEquals(Drawn.Voice, drawnAs(shown[1]))
         val summed = chatLines(talk + request(6) + summary(7, "You agreed to ship."))
@@ -60,13 +60,13 @@ class VoiceConversationsTest {
     @Test fun what_waits_for_the_person_stays_in_the_chat() {
         val question = Line(6, "agent", "Which one?", "question", 360, question = "q1", voice = VoiceRef("v1"))
         val held = Line(7, "agent", "Held.", "notify", 420, heldTask = "t1", voice = VoiceRef("v1"))
-        assertEquals(listOf("Hello", "Voice conversation", "Which one?", "Held."), chatLines(talk + question + held).map { it.text })
+        assertEquals(listOf("Hello", "Call", "Which one?", "Held."), chatLines(talk + question + held).map { it.text })
         assertEquals(2, unreadAmong(talk + question + held, 0))
     }
 
     @Test fun only_the_summary_is_unread_and_previewed() {
         assertEquals(0, unreadAmong(talk, 0))
-        assertEquals("Voice conversation", previewOf(talk)?.text)
+        assertEquals("Call", previewOf(talk)?.text)
         val summed = talk + request(6) + summary(7, "You agreed to ship.")
         assertEquals(1, unreadAmong(summed, 0))
         assertEquals("You agreed to ship.", previewOf(summed)?.text)

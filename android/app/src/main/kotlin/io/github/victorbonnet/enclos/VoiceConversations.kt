@@ -76,7 +76,7 @@ internal fun voiceTalks(lines: List<Line>): Map<String, VoiceTalk> =
 
 /**
  * What a conversation shows of [lines]: the messages of a voice conversation are one line, where the
- * last of them is, whose text is its summary or, without one, "Voice conversation".
+ * last of them is, whose text is its summary or, without one, "Call".
  */
 internal fun chatLines(lines: List<Line>, talks: Map<String, VoiceTalk> = voiceTalks(lines)): List<Line> {
     if (talks.isEmpty()) return lines
@@ -86,7 +86,7 @@ internal fun chatLines(lines: List<Line>, talks: Map<String, VoiceTalk> = voiceT
         if (!line.inVoice) return@mapNotNull line
         val id = line.voice!!.id
         if (last[id] != line.seq) return@mapNotNull null
-        Line(line.seq, "agent", talks.getValue(id).summary ?: "Voice conversation", VOICE_LINE, line.time, voice = VoiceRef(id))
+        Line(line.seq, "agent", talks.getValue(id).summary ?: "Call", VOICE_LINE, line.time, voice = VoiceRef(id))
     }
 }
 

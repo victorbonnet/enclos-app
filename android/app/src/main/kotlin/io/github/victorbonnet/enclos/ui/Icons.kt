@@ -65,10 +65,20 @@ object Glyphs {
     val usage = glyph("usage", strokes = listOf("M5 20v-7M12 20V5M19 20v-11"))
     /** Pointing right: something that opens. */
     val chevron = glyph("chevron", strokes = listOf("M9 6l6 6-6 6"))
-    /** Voice mode: a microphone on its stand. An addition to the design's set. */
+    /** Call the agent: a handset. An addition to the design's set. */
+    val call = glyph("call", strokes = listOf("M4 4h5l2 5-3 2c1 2.4 2.6 4 5 5l2-3 5 2v5h-3C10 20 4 14 4 7z"))
+    /** End the call: the handset put down. An addition to the design's set. */
+    val hangUp = glyph("hangUp", fills = listOf("M2 16v-4C7 7 17 7 22 12v4l-6 1v-4c-2.6-.8-5.4-.8-8 0v4z"))
+    /** The microphone on its stand, as it is. An addition to the design's set. */
     val mic = glyph("mic", strokes = listOf(rect(9f, 3f, 6f, 10f), "M5 10v7h14v-7", "M12 17v4M8 21h8"))
-    /** Stop: a filled square. An addition to the design's set. */
+    /** Leave the call's view: two arrows meeting. These four are additions to the design's set. */
+    val minimise = glyph("minimise", strokes = listOf("M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5"))
+    val speaker = glyph("speaker", strokes = listOf("M4 9h4l5-5v16l-5-5H4z", "M16.5 8.5v7M20 6v12"))
+    val headphones = glyph("headphones", strokes = listOf("M4 14V5h16v9", rect(3f, 14f, 4f, 6f), rect(17f, 14f, 4f, 6f)))
+    val bluetooth = glyph("bluetooth", strokes = listOf("M6 7l11 10-5 4V3l5 4L6 17"))
+    /** The microphone, off. */
     val micOff = glyph("micOff", strokes = listOf(rect(9f, 3f, 6f, 10f), "M5 10v7h14v-7", "M12 17v4M8 21h8", "M4 3l16 18"))
+    /** Stop: a filled square. An addition to the design's set. */
     val stop = glyph("stop", fills = listOf(rect(6f, 6f, 12f, 12f)))
     /** Clear a field: an addition to the design's set. */
     val clear = glyph("clear", strokes = listOf("M6 6l12 12M18 6L6 18"))
