@@ -135,9 +135,12 @@ class InboxCurrentTasksTest {
             val engineerTask = task("t-engineer", assignee = "org/engineer", title = "Review the build", conversation = null)
             model.tasks.received(engineerTask)
             model.activities.received(host, activityMessage(engineerTask.assignee, engineerTask.id))
+            model.activities.received(host, JSONObject().put("agent", "org/designer").put("since", now).put("doing", JSONArray(listOf(JSONObject().put("kind", "answering").put("conversation", "home.org.designer")))))
             compose.waitForIdle()
 
             assertEquals(engineerTask, model.activeTask("$host/org/engineer"))
+            assertEquals("answering", model.activityOf("$host/org/designer")?.label)
+            compose.onNodeWithText("answering").assertExists()
             assertTrue(topOf("Designer") < topOf("PM"))
             assertTrue(topOf("PM") < topOf("Engineer"))
             compose.onNodeWithText("Build green.").assertExists()

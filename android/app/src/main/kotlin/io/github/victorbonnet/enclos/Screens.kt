@@ -617,8 +617,8 @@ private fun Modifier.branch(color: Color, last: Boolean) = drawBehind {
 /**
  * An agent in the inbox: its initial (pulsing while it works), its name,
  * then working (the wave) or how long ago it last said something, and a
- * chevron; under the name, its Home's last message on one line (or, while
- * it works, what it does), and Home's unread
+ * chevron; under the name, its Home's last message on one line (or, when
+ * no current task is known but the agent reports other work, that activity), and Home's unread
  * count. Tapping it opens its Home; a long press opens its [menu]. With
  * conversations under it, the tree's trunk starts below the initial.
  */
@@ -682,6 +682,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val shown = entry.homeMatch ?: last
                 val text = when {
+                    activity != null && model.activeTask(entry.address) == null && entry.homeMatch == null -> activity.label ?: "working"
                     // Current-task details live in Agents; keep Inbox's communication preview visible.
                     shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
