@@ -151,12 +151,44 @@ class ExportedComponentsTest {
             actions = (0 until f.countActions()).map { f.getAction(it) },
             categories = (0 until f.countCategories()).map { f.getCategory(it) },
             schemes = (0 until f.countDataSchemes()).map { f.getDataScheme(it) },
+            authorities = (0 until f.countDataAuthorities()).map { i ->
+                val authority = f.getDataAuthority(i)
+                "${authority.host}:${authority.port}"
+            },
+            paths = (0 until f.countDataPaths()).map { i ->
+                val path = f.getDataPath(i)
+                "${path.path}:${path.type}"
+            },
+            schemeSpecificParts = (0 until f.countDataSchemeSpecificParts()).map { i ->
+                val part = f.getDataSchemeSpecificPart(i)
+                "${part.path}:${part.type}"
+            },
             types = (0 until f.countDataTypes()).map { f.getDataType(it) },
+            priority = f.priority,
         )
     }.toSet()
 
-    private fun filter(vararg actions: String) = signature(actions.toList(), emptyList(), emptyList(), emptyList())
+    private fun filter(vararg actions: String) = signature(
+        actions = actions.toList(),
+        categories = emptyList(),
+        schemes = emptyList(),
+        authorities = emptyList(),
+        paths = emptyList(),
+        schemeSpecificParts = emptyList(),
+        types = emptyList(),
+        priority = 0,
+    )
 
-    private fun signature(actions: List<String>, categories: List<String>, schemes: List<String>, types: List<String>) =
-        "actions=${actions.sorted()} categories=${categories.sorted()} schemes=${schemes.sorted()} types=${types.sorted()}"
+    private fun signature(
+        actions: List<String>,
+        categories: List<String>,
+        schemes: List<String>,
+        authorities: List<String>,
+        paths: List<String>,
+        schemeSpecificParts: List<String>,
+        types: List<String>,
+        priority: Int,
+    ) = "actions=${actions.sorted()} categories=${categories.sorted()} schemes=${schemes.sorted()} " +
+        "authorities=${authorities.sorted()} paths=${paths.sorted()} schemeSpecificParts=${schemeSpecificParts.sorted()} " +
+        "types=${types.sorted()} priority=$priority"
 }
