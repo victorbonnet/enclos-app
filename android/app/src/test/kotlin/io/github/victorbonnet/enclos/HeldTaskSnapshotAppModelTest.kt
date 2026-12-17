@@ -216,6 +216,42 @@ class HeldTaskSnapshotAppModelTest {
         assertNull(model.heldTasks.unavailable(card))
     }
 
+    private fun FakeBridge.authenticateQuiet() =
+        deliver("authenticated", "person" to "fixture-person", "capabilities" to JSONArray(listOf(HELD_TASK_ANSWER, HELD_TASK_DECISIONS)))
+
+    @Test fun a_quiet_host_s_sync_end_checks_the_agent_of_a_first_card_still_being_written() {
+        bridge.authenticateQuiet()
+        // The card's write is still queued when the sync ends; Needs you has no row for it.
+        assertNull(bridge.connection.receivePlain(frame("held_task", "held_task" to card.json()).toString()))
+        assertNull(bridge.connection.receivePlain(frame("synced").toString()))
+        assertTrue(model.heldTasks.cards.isEmpty())
+        model.flushSaving()
+        assertEquals(card, model.heldTasks.cards[card.key])
+        assertEquals(listOf(card.agent), bridge.ofType("held_tasks.status").map { it.getString("agent") })
+    }
+
+    @Test fun a_quiet_host_s_sync_end_checks_the_agent_of_a_card_already_shown_once() {
+        bridge.authenticateQuiet()
+        bridge.deliver("held_task", "held_task" to card.json())
+        assertEquals(card, model.heldTasks.cards[card.key])
+        // The same card again, its write queued with the sync's end: the agent is still asked once.
+        assertNull(bridge.connection.receivePlain(frame("held_task", "held_task" to card.json()).toString()))
+        assertNull(bridge.connection.receivePlain(frame("synced").toString()))
+        model.flushSaving()
+        assertEquals(listOf(card.agent), bridge.ofType("held_tasks.status").map { it.getString("agent") })
+    }
+
+    @Test fun a_sync_end_dropped_with_its_connection_asks_no_status() {
+        bridge.authenticateQuiet()
+        assertNull(bridge.connection.receivePlain(frame("held_task", "held_task" to card.json()).toString()))
+        assertNull(bridge.connection.receivePlain(frame("synced").toString()))
+        // Dispatched, then the connection ends before the writes run.
+        shadowOf(Looper.getMainLooper()).idle()
+        model.heldTasks.ended(host)
+        model.flushSaving()
+        assertTrue(bridge.ofType("held_tasks.status").isEmpty())
+    }
+
     @Test fun a_live_card_the_phone_cannot_keep_is_not_shown_and_the_kept_one_is_not_current() {
         bridge.authenticate(snapshots = false)
         bridge.deliver("held_task", "held_task" to card.json())

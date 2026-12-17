@@ -1651,15 +1651,17 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 approvalsFresh[host.name] = true
                 dropTasks(tasks.synced(host.name))
                 questions.synced(host.name)
-                // Applied once the held cards sent before it are kept and shown.
-                heldTasks.synced(host.name)
-                pause.synced(host.name)
                 // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.
-                if (quietDecisions.quiet(host.name)) {
+                fun holding(): Set<String> = if (!quietDecisions.quiet(host.name)) emptySet() else
                     (heldTasks.cards.values.filter { it.host == host.name && it.state == HeldTaskState.Held }.map { it.agent } +
-                        needsYou.items.values.filter { it.host == host.name && it.kind == "held_task" }.mapNotNull { it.agent })
-                        .distinct().forEach { quietDecisions.refresh(host.name, it) }
-                }
+                        needsYou.items.values.filter { it.host == host.name && it.kind == "held_task" }.mapNotNull { it.agent }).toSet()
+                val checked = mutableSetOf<String>()
+                // Applied once the held cards sent before it are kept and shown: then the agents of
+                // cards that were still being written (a first card, with no Needs you row) are checked too.
+                heldTasks.synced(host.name) { (holding() - checked).forEach { quietDecisions.refresh(host.name, it) } }
+                pause.synced(host.name)
+                checked += holding()
+                checked.forEach { quietDecisions.refresh(host.name, it) }
                 conversations.filter { it.host == host.name && it.id in unsettledRead }.forEach { c ->
                     val newest = lines[c.id]?.lastOrNull()?.seq ?: 0L
                     val seq = settledRead(lastRead[c.id] ?: 0L, unsettledRead.remove(c.id) ?: 0L, newest)

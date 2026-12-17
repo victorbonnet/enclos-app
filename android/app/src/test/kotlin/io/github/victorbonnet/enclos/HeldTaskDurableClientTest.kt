@@ -174,6 +174,216 @@ class HeldTaskDurableClientTest {
         }
     }
 
+    /** Every action of [card] is off now and sends nothing. */
+    private fun Pipe.assertNoAction(card: HeldTask) {
+        assertFalse(client.canResume(card))
+        assertFalse(client.canAnswer(card))
+        assertNull(client.resume(card))
+        assertNull(client.answer(card, HeldTaskAnswer.Agent))
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun a_conflicting_card_waiting_for_its_write_already_turns_the_kept_card_s_actions_off() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            p.live(held.copy(stateWire = "released"))
+            // Not written yet: the kept card stays shown, but it is no longer current.
+            assertEquals(held, p.client.cards[held.key])
+            p.assertNoAction(held)
+            // Written, its callback not run yet: still off.
+            p.drainWrites()
+            p.assertNoAction(held)
+            p.drainCallbacks()
+            assertEquals(held, p.client.cards[held.key])
+            assertEquals(held.revision, p.client.conflicts[held.key])
+            p.assertNoAction(held)
+        }
+    }
+
+    @Test fun a_newer_terminal_card_waiting_for_its_write_already_turns_the_kept_card_s_actions_off() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            val resumed = held.copy(revision = 4, stateWire = "resumed")
+            p.live(resumed)
+            assertEquals(held, p.client.cards[held.key])
+            p.assertNoAction(held)
+            p.drainWrites()
+            p.assertNoAction(held)
+            p.drainCallbacks()
+            assertEquals(resumed, p.client.cards[held.key])
+            assertEquals(resumed, p.kept())
+            assertTrue(p.sent.isEmpty())
+        }
+    }
+
+    @Test fun a_conflicting_card_whose_write_fails_still_leaves_the_kept_card_without_actions() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            p.failWrites()
+            p.live(held.copy(stateWire = "released"))
+            p.assertNoAction(held)
+            p.drain()
+            assertEquals(held, p.client.cards[held.key])
+            p.assertNoAction(held)
+        }
+    }
+
+    @Test fun the_kept_card_received_again_after_a_queued_conflict_is_current_once_written() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            p.live(held.copy(stateWire = "released"))
+            p.live(held)
+            // Both wait: the conflict came first, so no action yet.
+            p.assertNoAction(held)
+            p.drain()
+            assertNull(p.client.conflicts[held.key])
+            assertTrue(p.client.canResume(held))
+        }
+    }
+
+    @Test fun a_replay_received_before_a_doubt_does_not_settle_it_when_its_write_ends_later() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            val id = p.client.resume(held)!!
+            // The same card again, received before the doubt; its write waits.
+            p.live(held)
+            assertTrue(p.client.failure("mac", id, "unconfirmed"))
+            p.client.synced("mac")
+            p.drain()
+            assertEquals(true, p.client.uncertain[held.key])
+            assertFalse(p.client.canResume(held))
+            assertEquals("mac did not send this task when it synced. The task may have resumed.", p.client.notes[held.key])
+            assertEquals(1, p.sent.size)
+        }
+    }
+
+    @Test fun a_replay_received_before_a_doubt_does_not_settle_it_even_once_written_before_the_doubt_s_sync() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            val id = p.client.resume(held)!!
+            p.live(held)
+            // Written before the doubt; its callback runs after.
+            p.drainWrites()
+            assertTrue(p.client.failure("mac", id, "unconfirmed"))
+            p.client.synced("mac")
+            p.drain()
+            assertEquals(true, p.client.uncertain[held.key])
+            assertFalse(p.client.canResume(held))
+        }
+    }
+
+    @Test fun the_same_card_received_after_a_doubt_settles_it_once_written() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            val id = p.client.resume(held)!!
+            assertTrue(p.client.failure("mac", id, "unconfirmed"))
+            p.live(held)
+            p.client.synced("mac")
+            // Not written yet: the doubt holds.
+            assertEquals(true, p.client.uncertain[held.key])
+            p.drain()
+            assertNull(p.client.uncertain[held.key])
+            assertEquals("Checked: mac still lists it as held.", p.client.notes[held.key])
+            assertTrue(p.client.canResume(held))
+            // Nothing was sent again on its own.
+            assertEquals(1, p.sent.size)
+        }
+    }
+
+    /** A `held_task` of [card] this app cannot read: no title. */
+    private fun Pipe.unreadable(card: HeldTask) =
+        client.received("mac", JSONObject().put("type", "held_task").put("held_task", card.json().apply { remove("title") }))
+
+    @Test fun a_newer_unreadable_card_while_the_first_card_s_write_waits_leaves_it_without_actions() {
+        val p = pipe()
+        p.store.use {
+            p.client.authenticated("mac", answers = true)
+            p.live(held)
+            p.unreadable(held.copy(revision = 4))
+            p.client.synced("mac")
+            p.drain()
+            assertEquals(held, p.client.cards[held.key])
+            assertEquals(4L, p.client.unreadable[held.key])
+            assertEquals("mac sent a newer version of this task that this app cannot read. Update the app to resume it.", p.client.unavailable(held))
+            p.assertNoAction(held)
+            // A readable card of that revision ends it.
+            val newer = held.copy(revision = 4)
+            p.live(newer)
+            p.client.synced("mac")
+            p.drain()
+            assertNull(p.client.unreadable[held.key])
+            assertTrue(p.client.canResume(newer))
+        }
+    }
+
+    @Test fun a_newer_unreadable_card_between_the_first_card_s_write_and_its_callback_leaves_it_without_actions() {
+        val p = pipe()
+        p.store.use {
+            p.client.authenticated("mac", answers = true)
+            p.live(held)
+            p.drainWrites()
+            p.unreadable(held.copy(revision = 4))
+            p.client.synced("mac")
+            p.drain()
+            assertEquals(4L, p.client.unreadable[held.key])
+            p.assertNoAction(held)
+        }
+    }
+
+    @Test fun an_abandoned_snapshot_does_not_hide_a_newer_unreadable_live_card() {
+        val p = pipe()
+        p.store.use {
+            p.current(held)
+            p.client.authenticated("mac", answers = true, snapshots = true)
+            val states = JSONArray(listOf("held", "answered"))
+            fun snapshot(type: String) = JSONObject().put("type", type).put("sync_id", "hts-2").put("scope_version", 1).put("states", states)
+            p.client.received("mac", snapshot("held_tasks.sync.begin"))
+            p.client.received("mac", snapshot("held_tasks.sync.item").put("index", 0).put("held_task", held.copy(revision = 5).json()))
+            p.unreadable(held.copy(revision = 4))
+            // synced abandons an incomplete snapshot; its staged rev 5 must not erase the rev 4 guard.
+            p.client.synced("mac")
+            p.drain()
+            assertEquals(held, p.client.cards[held.key])
+            assertEquals(4L, p.client.unreadable[held.key])
+            p.assertNoAction(held)
+        }
+    }
+
+    @Test fun a_newer_readable_card_while_the_first_card_s_write_waits_is_current_once_written() {
+        val p = pipe()
+        p.store.use {
+            p.client.authenticated("mac", answers = true)
+            p.live(held)
+            val newer = held.copy(revision = 4)
+            p.live(newer)
+            p.client.synced("mac")
+            p.drain()
+            assertEquals(newer, p.client.cards[held.key])
+            assertNull(p.client.unreadable[held.key])
+            assertTrue(p.client.canResume(newer))
+        }
+    }
+
+    @Test fun an_older_unreadable_card_while_the_first_card_s_write_waits_changes_nothing() {
+        val p = pipe()
+        p.store.use {
+            p.client.authenticated("mac", answers = true)
+            p.live(held)
+            p.unreadable(held.copy(revision = 2))
+            p.client.synced("mac")
+            p.drain()
+            assertNull(p.client.unreadable[held.key])
+            assertTrue(p.client.canResume(held))
+        }
+    }
+
     @Test fun a_failed_write_changes_nothing_shown_or_kept_and_the_kept_card_is_not_current() {
         val p = pipe()
         p.store.use {
