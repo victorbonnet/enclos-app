@@ -533,16 +533,33 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         connected = ::connected,
         // Kept even before its Home is known: a sync sends a held card, never its first message again.
         accepts = { card -> paired.any { it.name == card.host } && ConversationKey(card.host, card.conversation) !in deletion.deleted },
-        changed = { card -> save { heldTask(card) } },
+        // Saved by [persist] before shown.
+        changed = {},
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) == true },
         dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },
         quiet = { card ->
             quietDecisions.gate(card, needsYou.items[heldItemKey(card)], needsYou.freshHosts[card.host] == true)
         },
-        // A complete snapshot's cards: one SQLite transaction, all or none.
-        committed = { cards -> save { heldTasks(cards) } },
+        committed = {},
+        persist = ::persistHeldTasks,
     )
+
+    /**
+     * Writes held cards with their fences, a live card or a complete snapshot's: one SQLite
+     * transaction, all or none, on [saving] after every write asked before it; then [done], on
+     * the main thread, in that same order, with what was made of each, or null when the write
+     * failed (its type only is logged, never a card's text).
+     */
+    private fun persistHeldTasks(cards: List<HeldTask>, done: (List<HeldTaskOutcome>?) -> Unit) = saving.execute {
+        val outcomes = if (cards.isEmpty()) emptyList() else try {
+            store.heldTasks(cards)
+        } catch (e: RuntimeException) {
+            android.util.Log.w("enclos", "held tasks not kept on the phone: ${e.javaClass.simpleName}")
+            null
+        }
+        ui { done(outcomes) }
+    }
 
     /**
      * The person asked to check a held decision again: a fresh index and that agent's status,
@@ -1771,15 +1788,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 approvalsFresh[host.name] = true
                 dropTasks(tasks.synced(host.name))
                 questions.synced(host.name)
-                heldTasks.synced(host.name)
+                // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.
+                fun holding(): Set<String> = if (!quietDecisions.quiet(host.name)) emptySet() else
+                    (heldTasks.cards.values.filter { it.host == host.name && it.state == HeldTaskState.Held }.map { it.agent } +
+                        needsYou.items.values.filter { it.host == host.name && it.kind == "held_task" }.mapNotNull { it.agent }).toSet()
+                val checked = mutableSetOf<String>()
+                // Applied once the held cards sent before it are kept and shown: then the agents of
+                // cards that were still being written (a first card, with no Needs you row) are checked too.
+                heldTasks.synced(host.name) { (holding() - checked).forEach { quietDecisions.refresh(host.name, it) } }
                 pause.synced(host.name)
                 voiceSummaries.synced()
-                // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.
-                if (quietDecisions.quiet(host.name)) {
-                    (heldTasks.cards.values.filter { it.host == host.name && it.state == HeldTaskState.Held }.map { it.agent } +
-                        needsYou.items.values.filter { it.host == host.name && it.kind == "held_task" }.mapNotNull { it.agent })
-                        .distinct().forEach { quietDecisions.refresh(host.name, it) }
-                }
+                checked += holding()
+                checked.forEach { quietDecisions.refresh(host.name, it) }
                 conversations.filter { it.host == host.name && it.id in unsettledRead }.forEach { c ->
                     val newest = lines[c.id]?.lastOrNull()?.seq ?: 0L
                     val seq = settledRead(lastRead[c.id] ?: 0L, unsettledRead.remove(c.id) ?: 0L, newest)

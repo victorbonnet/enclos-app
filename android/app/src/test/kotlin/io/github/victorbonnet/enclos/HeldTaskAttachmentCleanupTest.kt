@@ -453,6 +453,7 @@ class HeldTaskAttachmentCleanupTest {
             repairedBridge = openHost("mac")
             deliver(repairedBridge, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
             deliver(repairedBridge, "held_task", "held_task" to card.json())
+            model.flushSaving()
             model.fetchHeldAttachment(card, heldAtt, replaceCached = false)
         } finally {
             release.countDown()
@@ -595,12 +596,13 @@ class HeldTaskAttachmentCleanupTest {
         }
         val expectedMsg = File(cacheFolder("mac", msgAtt.id), Attachments.fileName(msgAtt.name))
         val expectedHeld = File(cacheFolder("mac", heldAtt.id), Attachments.fileName(heldAtt.name))
+        lateinit var repairedBridge: FakeBridge
         try {
             assertTrue("saving executor reached the gate", entered.await(5, TimeUnit.SECONDS))
             assertTrue(model.forgetHost("mac"))
 
             // Re-pair and request the same IDs/names before saving's delayed cleanup runs.
-            val repairedBridge = openHost("mac")
+            repairedBridge = openHost("mac")
             deliverMessageWithAttachment(repairedBridge, "home.lab.main", 1, msgAtt)
             deliver(repairedBridge, "held_task", "held_task" to card.json())
             model.fetch("mac", msgAtt)
@@ -608,29 +610,41 @@ class HeldTaskAttachmentCleanupTest {
             model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
 
-            val askedIds = repairedBridge.ofType("attachment.get").map { it.getString("attachment") }.toSet()
             assertEquals(
-                "re-paired host must send attachment.get instead of reusing old cached files",
-                setOf(msgAtt.id, heldAtt.id),
-                askedIds,
+                "re-paired host must send attachment.get for message while held card waits on saving",
+                setOf(msgAtt.id),
+                repairedBridge.ofType("attachment.get").map { it.getString("attachment") }.toSet(),
             )
             assertTrue("message attachment must be Loading, not old cache Ready", model.files[AttachmentKey("mac", msgAtt.id)] is FileState.Loading)
-            assertTrue("held attachment must be Loading, not old cache Ready", model.files[AttachmentKey("mac", heldAtt.id)] is FileState.Loading)
 
             deliverAttachmentData(repairedBridge, msgAtt, "new-msg-bytes")
-            deliverAttachmentData(repairedBridge, heldAtt, "new-held-data")
             model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
             shadowOf(Looper.getMainLooper()).idle()
 
             assertEquals(FileState.Ready(expectedMsg), model.files[AttachmentKey("mac", msgAtt.id)])
-            assertEquals(FileState.Ready(expectedHeld), model.files[AttachmentKey("mac", heldAtt.id)])
             assertEquals("new-msg-bytes", expectedMsg.readText())
-            assertEquals("new-held-data", expectedHeld.readText())
         } finally {
             release.countDown()
         }
         gate.get(5, TimeUnit.SECONDS)
         drain()
+
+        // Once saving's cleanup and the repaired card's durable fence commit, the held attachment fetches fresh bytes.
+        assertEquals(card, model.heldTasks.cards[card.key])
+        model.fetchHeldAttachment(card, heldAtt, replaceCached = false)
+        drain()
+
+        assertTrue(
+            "re-paired host must send attachment.get for held attachment instead of reusing old cached file",
+            repairedBridge.ofType("attachment.get").any { it.getString("attachment") == heldAtt.id },
+        )
+        assertTrue("held attachment must be Loading, not old cache Ready", model.files[AttachmentKey("mac", heldAtt.id)] is FileState.Loading)
+
+        deliverAttachmentData(repairedBridge, heldAtt, "new-held-data")
+        drain()
+
+        assertEquals(FileState.Ready(expectedHeld), model.files[AttachmentKey("mac", heldAtt.id)])
+        assertEquals("new-held-data", expectedHeld.readText())
 
         assertEquals("re-paired message file state survives delayed saving cleanup", FileState.Ready(expectedMsg), model.files[AttachmentKey("mac", msgAtt.id)])
         assertEquals("re-paired held file state survives delayed saving cleanup", FileState.Ready(expectedHeld), model.files[AttachmentKey("mac", heldAtt.id)])

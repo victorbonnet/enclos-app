@@ -111,6 +111,7 @@ class HeldQuestionFramedIngressTest {
             expired = false, version = "held:1")
         deliver("open_items", "revision" to 1, "reset" to true, "complete" to true, "items" to JSONArray().put(row.json()))
         deliver("synced")
+        model.flushSaving()
         val ask = checkNotNull(model.heldTasks.cards[HeldTaskKey(host, agent, task)]?.ask) { "the framed card was not kept" }
         assertEquals(images.map { it.first }, ask.attachments.map { it.id })
         // What a tap on the Needs you row opens.

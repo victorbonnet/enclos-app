@@ -74,6 +74,15 @@ internal fun fixtureModel(): AppModel {
     return model
 }
 
+/**
+ * Runs what [AppModel] queued on its saving thread (held cards are written there before they are
+ * shown), then what those writes posted back to the main thread, twice for writes they queue.
+ */
+internal fun AppModel.flushSaving() = repeat(2) {
+    field<ExecutorService>("saving").submit {}.get(5, TimeUnit.SECONDS)
+    shadowOf(Looper.getMainLooper()).idle()
+}
+
 /** What the ViewModel's own end does, then its executors drained and its store closed. */
 internal fun AppModel.endFixture() {
     AppModel::class.java.getDeclaredMethod("onCleared").apply { isAccessible = true }.invoke(this)

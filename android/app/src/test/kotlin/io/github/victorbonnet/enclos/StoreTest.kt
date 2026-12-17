@@ -70,6 +70,13 @@ class StoreTest {
     }
 
     @Test
+    fun version_15_gets_held_task_fences() {
+        val steps = upgrades(15)
+        assertEquals(1, steps.size)
+        assertTrue(steps.single().startsWith("CREATE TABLE held_task_fences ("))
+    }
+
+    @Test
     fun version_1_goes_through_each_step_in_order() {
         assertEquals(listOf("ALTER TABLE conversations ADD COLUMN home INTEGER NOT NULL DEFAULT 0") + upgrades(2), upgrades(1))
         assertEquals(emptyList<String>(), upgrades(STORE_VERSION))
