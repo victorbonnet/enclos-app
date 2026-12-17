@@ -62,6 +62,8 @@ fun HeldTaskAnswerPanel(
     lastKnownPerson: Boolean = false,
     showQuietReason: Boolean = true,
     showTaskTitle: Boolean = true,
+    /** Actions shown above Details, in view: those of a hold the person can neither answer nor resume. */
+    actions: (@Composable ColumnScope.() -> Unit)? = null,
     attachmentStates: Map<AttachmentKey, FileState> = emptyMap(),
     canFetchAttachments: Boolean = false,
     fetchAttachment: (Attachment, Boolean) -> Unit = { _, _ -> },
@@ -205,6 +207,7 @@ fun HeldTaskAnswerPanel(
             }
         }
         client.notes[card.key]?.let { Text(it, style = Type.small, color = p.textMuted) }
+        actions?.invoke(this)
         TextLink(if (open) "Hide details" else "Details") { open = !open }
         if (open) {
             Text("Task ${card.task}", style = Type.small, color = p.textMuted)
