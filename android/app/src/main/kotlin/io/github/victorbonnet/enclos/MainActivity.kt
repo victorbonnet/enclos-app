@@ -72,6 +72,8 @@ internal sealed interface Route {
     data class Chat(val id: String, val about: String? = null) : Route
     /** Voice mode for the conversation [id], over its screen: Back returns to it, as it was opened ([about]). */
     data class Voice(val id: String, val about: String? = null) : Route
+    /** All of the voice conversation [voice] of the conversation [id], opened from its line there. */
+    data class VoiceTranscript(val id: String, val voice: String, val about: String? = null) : Route
     /** An agent's page (`host/sandbox/agent`), opened from its sandbox's page when [inSandbox]. */
     data class AgentPage(val address: String, val inSandbox: Boolean = false) : Route
     data class RoutinesPage(val address: String, val fromAgent: Boolean = false, val inSandbox: Boolean = false) : Route
@@ -94,6 +96,7 @@ internal sealed interface Route {
         this is AskWhy -> ApprovalPage(key)
         this is Chat && about != null -> ApprovalPage(about)
         this is Voice -> Chat(id, about)
+        this is VoiceTranscript -> Chat(id, about)
         this is RoutinesPage && fromAgent -> AgentPage(address, inSandbox)
         this is ModelPage -> AgentPage(address, inSandbox)
         this is FeaturePage -> AgentPage(address, inSandbox)
@@ -102,7 +105,7 @@ internal sealed interface Route {
     }
 
     /** The conversation it shows, if it shows one. */
-    val conversation: String? get() = (this as? Chat)?.id ?: (this as? Voice)?.id
+    val conversation: String? get() = (this as? Chat)?.id ?: (this as? Voice)?.id ?: (this as? VoiceTranscript)?.id
 
     /** How deep it is: a move to a deeper route goes forward. */
     val depth: Int get() = when {
@@ -121,6 +124,7 @@ internal sealed interface Route {
         is Chat -> about?.let { "request-chat:${joined(it, id)}" } ?: "chat:$id"
         // Voice mode does not outlive the app: restored, it is its conversation.
         is Voice -> Chat(id, about).save()
+        is VoiceTranscript -> "voice-transcript:${joined(id, voice)}"
         is AgentPage -> if (inSandbox) "sandbox-agent:$address" else "agent:$address"
         is RoutinesPage -> (if (inSandbox) "sandbox-agent-routines:" else if (fromAgent) "agent-routines:" else "routines:") + address
         is ModelPage -> (if (inSandbox) "sandbox-agent-model:" else "agent-model:") + address
@@ -146,6 +150,7 @@ internal sealed interface Route {
             saved.startsWith("host:") -> HostPage(saved.removePrefix("host:"))
             saved.startsWith("chat:") -> Chat(saved.removePrefix("chat:"))
             saved.startsWith("ask-why:") -> split(saved.removePrefix("ask-why:"))?.let { (key, agent) -> AskWhy(key, agent) } ?: Tabs
+            saved.startsWith("voice-transcript:") -> split(saved.removePrefix("voice-transcript:"))?.let { (id, voice) -> VoiceTranscript(id, voice) } ?: Tabs
             saved.startsWith("request-chat:") -> split(saved.removePrefix("request-chat:"))?.let { (about, id) -> Chat(id, about) } ?: Tabs
             saved.startsWith("agent:") -> AgentPage(saved.removePrefix("agent:"))
             saved.startsWith("sandbox-agent:") -> AgentPage(saved.removePrefix("sandbox-agent:"), inSandbox = true)
@@ -469,8 +474,9 @@ internal fun Screens(model: AppModel, ask: Ask) {
                             initial = askWhyQuestion(request),
                         )
                     }
-                    is Route.Chat -> ConversationScreen(model, route.id, back = { go(route.up) })
+                    is Route.Chat -> ConversationScreen(model, route.id, back = { go(route.up) }, openVoice = { go(Route.VoiceTranscript(route.id, it, route.about)) })
                     is Route.Voice -> VoiceScreen(model, route.id, back = { go(route.up) })
+                    is Route.VoiceTranscript -> VoiceTranscriptScreen(model, route.id, route.voice, back = { go(route.up) })
                     Route.Settings -> SettingsScreen(model, back = { go(Route.Tabs) }, pair = { go(Route.Pair) }, ask = ask, openHost = { go(Route.HostPage(it, fromSettings = true)) })
                     Route.NewChat -> NewChatScreen(model, back = { go(Route.Tabs) }, opened = { go(Route.Chat(it)) })
                     is Route.AgentPage -> AgentScreen(model, route.address, back = { go(route.up) }, openChat = { go(Route.Chat(it)) }, start = start, openRoutines = { go(Route.RoutinesPage(route.address, fromAgent = true, inSandbox = route.inSandbox)) }, openModel = { go(Route.ModelPage(route.address, inSandbox = route.inSandbox)) }, openFeatures = { go(Route.FeaturePage(route.address, inSandbox = route.inSandbox)) })

@@ -1698,7 +1698,7 @@ internal fun TaskLineItem(
 
 /** One conversation with one agent: messages both ways, and what the agent sent on its own. */
 @Composable
-fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
+fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit = {}, back: () -> Unit) {
     val savedOwner = rememberSaveable(id) { ArrayList(model.draftOwner(id).orEmpty()) }
     // Restore once on entry to this model, before mounting the result launchers.
     if (model.ready) remember(model, id) { model.restoreDraftOwner(savedOwner); true }
@@ -1711,7 +1711,9 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
     }
     // An agent's spoken message with no words is its audio alone, played in voice mode: no bubble.
     val received = model.lines[id].orEmpty()
-    val lines = remember(received) { received.filterNot { it.unshown } }
+    // A voice conversation is one line, which opens all of it.
+    val talks = remember(received) { voiceTalks(received) }
+    val lines = remember(received) { chatLines(received, talks).filterNot { it.unshown } }
     // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
@@ -1815,7 +1817,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 items = count
             }
     }
-    LaunchedEffect(lines.size, working) {
+    LaunchedEffect(received.size, working) {
         model.markRead(id)
         // The list is anchored at the newest: follow what arrives, unless
         // the person scrolled up to read.
@@ -2070,6 +2072,12 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                                 Files(conversation.host, line.attachments, model.files) { model.fetch(conversation.host, it) }
                             }
                         }
+                        return@item
+                    }
+                    val talk = line.voice?.takeIf { drawn == Drawn.Voice }?.let { talks[it.id] }
+                    if (talk != null) {
+                        val owed = model.voiceSummaries.owes(talk.id) && talk.spokenTo(model.voice.phone.stopWords)
+                        Arriving { VoiceConversationLine(talk, coming = owed || (talk.asked && working)) { openVoice(talk.id) } }
                         return@item
                     }
                     val compact = model.compactHeldTask(conversation, line, introductions)

@@ -92,6 +92,8 @@ data class Line(
     val heard: String? = null,
     /** With `kind: notify`, the routine it is the result of, when the runtime says which. */
     val routine: RoutineRef? = null,
+    /** The voice conversation it is part of, on a bridge that keeps it ([chatLines]). */
+    val voice: VoiceRef? = null,
 )
 
 /** A file of a message, fetched from the bridge when it is shown. */
@@ -323,7 +325,7 @@ internal fun unreadAmong(lines: List<Line>, read: Long, quietHold: (Line) -> Boo
     lines.count { it.from == "agent" && !it.quiet && it.seq > read && !quietHold(it) }
 
 /** The message the inbox previews among [lines]: the last one that is not [quiet], else the last one. */
-internal fun previewOf(lines: List<Line>): Line? = lines.lastOrNull { !it.quiet } ?: lines.lastOrNull()
+internal fun previewOf(lines: List<Line>): Line? = chatLines(lines).let { shown -> shown.lastOrNull { !it.quiet } ?: shown.lastOrNull() }
 
 /** When the agent last spoke among [lines], in seconds since the Unix epoch: its last message that is not [quiet], if it has a time. */
 internal fun lastSpoke(lines: List<Line>): Long? = lines.lastOrNull { it.from == "agent" && !it.quiet }?.time?.takeIf { it > 0 }
@@ -589,8 +591,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun closed(host: String) {
             if (!foreground && pushOn()) connections[host]?.close()
         }
-        override fun sendText(c: Conversation, text: String) = sendSpokenText(c, text)
-        override fun sendClip(c: Conversation, wav: ByteArray) = sendSpokenClip(c, wav)
+        override fun opened(c: Conversation): String? {
+            if (!hostSupports(c.host, VOICE_CONVERSATIONS)) return null
+            return UUID.randomUUID().toString().also { voiceSummaries.opened(ConversationKey(c.host, c.id), it) }
+        }
+        override fun sendText(c: Conversation, text: String, voice: String?) = sendSpokenText(c, text, voice)
+        override fun sendClip(c: Conversation, wav: ByteArray, voice: String?) = sendSpokenClip(c, wav, voice)
         override fun clip(c: Conversation) = outgoing.files.phase(FileKey(c.host, c.id))
         override fun dismissClip(c: Conversation, id: String) = outgoing.files.dismissSpoken(FileKey(c.host, c.id), id)
         override fun fetch(host: String, audio: Attachment) = this@AppModel.fetch(host, audio)
@@ -600,6 +606,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun waiting(c: Conversation) = questions.questions.values.count { it.belongsTo(c) && it.state == QuestionState.Pending }
         override fun agentLabel(c: Conversation) = this@AppModel.agentLabel("${c.host}/${c.agent}")
     }, AndroidVoicePhone(application))
+
+    /** The requests for a summary sent, to know their refusal: the person wrote none of them, so it is said nowhere. */
+    private val summaryRequests = mutableSetOf<String>()
+
+    /** Asks for the summary of each voice conversation this phone opened, once it ended and the agent is idle. */
+    internal val voiceSummaries: VoiceSummaries by lazy {
+        VoiceSummaries(viewModelScope, object : SummaryHost {
+            override val stopWords get() = voice.phone.stopWords
+            override fun free(key: ConversationKey): Boolean {
+                val c = conversations.firstOrNull { it.host == key.host && it.id == key.id } ?: return false
+                return voice.active != key && connected(key.host) && hostSupports(key.host, VOICE_CONVERSATIONS) &&
+                    offersVoice(c) && !working(key.id) && key !in deletion.pending && key !in deletion.deleted
+            }
+            override fun lines(conversation: String) = this@AppModel.lines[conversation].orEmpty()
+            override fun ask(key: ConversationKey, voice: String): Boolean {
+                val text = getApplication<Application>().getString(R.string.voice_sum_up)
+                val frame = message("message.send", "conversation" to key.id, "text" to text, "voice" to voiceField(VoiceRef(voice, summary = true)))
+                return (transmit(key.host, listOf(frame)) ?: return false).let { summaryRequests += it; true }
+            }
+        }, application.getSharedPreferences("voice-summaries", Context.MODE_PRIVATE))
+    }
 
     private data class ArchiveKey(val host: String, val conversation: String)
     private val archiveRequests = mutableMapOf<String, ArchiveKey>()
@@ -1742,6 +1769,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 questions.synced(host.name)
                 heldTasks.synced(host.name)
                 pause.synced(host.name)
+                voiceSummaries.synced()
                 // A quiet host: each agent with a hold on this phone is checked once per sync, never on a timer.
                 if (quietDecisions.quiet(host.name)) {
                     (heldTasks.cards.values.filter { it.host == host.name && it.state == HeldTaskState.Held }.map { it.agent } +
@@ -1907,6 +1935,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 // A message with files, by its id, before or after its receipt: final for a
                 // refusal the bridge names, else of unknown delivery.
                 // A spoken turn's words (the catch-up asked for) the bridge refused: said in voice mode, put in no field.
+                if (summaryRequests.remove(m.optString("of"))) return
                 if (voice.refused(host.name, m.optString("of"), m.optString("code"), bridgeReason(m.optString("message")))) {
                     unanswered.refused(m.optString("of"))?.let { stillAwaiting(it) }
                     return
@@ -2349,11 +2378,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * voice mode's own request, never the person's draft, so it is put in no field if it does not
      * go. Returns its frame's id, or none when it was not handed to the connection.
      */
-    internal fun sendSpokenText(c: Conversation, text: String): String? {
+    internal fun sendSpokenText(c: Conversation, text: String, voice: String? = null): String? {
         if (!offersVoice(c) || !connected(c.host)) return null
         val key = ConversationKey(c.host, c.id)
         if (key in deletion.pending || key in deletion.deleted) return null
-        val frames = messageFrames(c, text, spoken = true)
+        val frames = messageFrames(c, text, spoken = true, voice)
         if (!fits(frames.last())) return null
         val id = transmit(c.host, frames) ?: return null
         awaitAnswer(id, c.id)
@@ -2366,9 +2395,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * bridge sends it back, so a `conversation.new` lost with the connection goes again. The
      * last is the message.
      */
-    private fun messageFrames(c: Conversation, text: String, spoken: Boolean = false): List<JSONObject> {
+    private fun messageFrames(c: Conversation, text: String, spoken: Boolean = false, voice: String? = null): List<JSONObject> {
         val named = conversations.firstOrNull { it.id == c.id } ?: c
-        return firstSent(named, c.id in drafts, text, spoken).map { message(it.type, *it.fields.toTypedArray()) }
+        return firstSent(named, c.id in drafts, text, spoken, voice).map { message(it.type, *it.fields.toTypedArray()) }
     }
 
     /**
@@ -2390,12 +2419,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * any message with files ([sendFiles]), with its receipt, refusals and unknown delivery. Why
      * it did not start, or `null`.
      */
-    internal fun sendSpokenClip(c: Conversation, wav: ByteArray): String? {
+    internal fun sendSpokenClip(c: Conversation, wav: ByteArray, voice: String? = null): String? {
         val state = outgoing.files
         if (state.busy(c.host)) return "Wait for the current message."
         if (!state.budget.reserve(wav.size)) return "The phone holds too many files to send."
         val clip = SendFile(VOICE_NAME, VOICE_MIME, wav)
-        if (state.beginSpoken(FileKey(c.host, c.id), clip) == null) {
+        if (state.beginSpoken(FileKey(c.host, c.id), clip, voice) == null) {
             clip.releaseFrom(state.budget)
             return "Retry or discard the original file message first."
         }
@@ -2485,6 +2514,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val begin = message("message.begin", "conversation" to c.id, "text" to send.text,
             "files" to send.files.map { it.declaration() }).put("id", send.id)
         if (send.spoken) begin.put("spoken", true)
+        send.voice?.let { begin.put("voice", voiceField(VoiceRef(it))) }
         if (!fits(begin)) return notBegun("Message is too long.")
         val connection = connections[c.host] ?: return notBegun("Not connected.")
         if (c.id in drafts) {
@@ -3090,8 +3120,15 @@ fun lineIn(m: JSONObject): Line {
         heard = heardIn(m.opt("heard")),
         // Only a message the agent sent on its own is a routine's result.
         routine = if (kind == "notify") RoutineRef.from(m.opt("routine")) else null,
+        voice = voiceRef(m.opt("voice")),
     )
 }
+
+/** The voice conversation a message names; none when it names none the app can read: it then shows in its conversation. */
+internal fun voiceRef(value: Any?): VoiceRef? = (value as? JSONObject)?.let { v -> protocolId(v.opt("id"))?.let { VoiceRef(it, v.optBoolean("summary")) } }
+
+/** [voice] as the protocol carries it. */
+internal fun voiceField(voice: VoiceRef): JSONObject = JSONObject().put("id", voice.id).apply { if (voice.summary) put("summary", true) }
 
 /** What a runtime heard in a voice clip, as shown: hidden characters dropped; none when it is not text or holds no words. */
 internal fun heardIn(value: Any?): String? = (value as? String)?.let { Visible.stripped(it).trim() }?.ifEmpty { null }
@@ -3141,7 +3178,7 @@ internal data class OutgoingFrame(val type: String, val fields: List<Pair<String
  * (`conversation.new` first), and with the name the person gave it
  * meanwhile, right after, so the bridge's unnamed confirmation does not stay.
  */
-internal fun firstSent(conversation: Conversation, draft: Boolean, text: String, spoken: Boolean = false): List<OutgoingFrame> = buildList {
+internal fun firstSent(conversation: Conversation, draft: Boolean, text: String, spoken: Boolean = false, voice: String? = null): List<OutgoingFrame> = buildList {
     if (draft) {
         add(OutgoingFrame("conversation.new", listOf("conversation" to conversation.id, "agent" to conversation.agent)))
         if (conversation.titledBy == "person" && conversation.title != null) {
@@ -3149,5 +3186,6 @@ internal fun firstSent(conversation: Conversation, draft: Boolean, text: String,
         }
     }
     // A spoken turn's words, to answer aloud (enclos `docs/protocol.md`, Spoken turns).
-    add(OutgoingFrame("message.send", listOf("conversation" to conversation.id, "text" to text) + if (spoken) listOf("spoken" to true) else emptyList()))
+    add(OutgoingFrame("message.send", listOf("conversation" to conversation.id, "text" to text) + (if (spoken) listOf("spoken" to true) else emptyList()) +
+        listOfNotNull(voice?.let { "voice" to voiceField(VoiceRef(it)) })))
 }

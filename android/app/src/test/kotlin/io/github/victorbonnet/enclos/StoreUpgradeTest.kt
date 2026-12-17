@@ -144,6 +144,18 @@ class StoreUpgradeTest {
     }
 
     @Test
+    fun a_message_is_kept_with_its_voice_conversation() {
+        old(14, tablesAt(14))
+        Store(context).use { store ->
+            store.message("mac", "c1", Line(8, "agent", "Nothing new.", "reply", 1_700_000_001, spoken = true, voice = VoiceRef("v1")))
+            store.message("mac", "c1", Line(9, "agent", "You agreed to ship.", "reply", 1_700_000_002, voice = VoiceRef("v1", summary = true)))
+        }
+        for (lines in Store(context).use { listOf(it.recent().lines.getValue("c1"), it.lines().getValue("c1")) }) {
+            assertEquals(listOf(null, VoiceRef("v1"), VoiceRef("v1", summary = true)), lines.map { it.voice })
+        }
+    }
+
+    @Test
     fun a_routines_result_is_kept_with_its_routine_and_one_unreadable_reads_as_on_its_own() {
         old(12, tablesAt(12))
         val routine = RoutineRef("86bd7f8a34da", "runtime-daily-check")

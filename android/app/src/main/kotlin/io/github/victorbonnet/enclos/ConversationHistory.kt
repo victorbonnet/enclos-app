@@ -13,18 +13,20 @@ import androidx.compose.ui.layout.onPlaced
 import kotlin.math.roundToInt
 
 /** How a conversation draws a line of its history. */
-internal enum class Drawn { Status, TaskLine, Bubble }
+internal enum class Drawn { Status, TaskLine, Voice, Bubble }
 
 /**
  * How [line] is drawn in its conversation: the runtime about itself as a
  * status line (one with files as a message, so they show); the runtime about
- * one of its tasks as a task line (enclos ADR 0071), never a bubble; anything
+ * one of its tasks as a task line (enclos ADR 0071), never a bubble; a whole
+ * voice conversation as its one line ([chatLines]); anything
  * else as a bubble, a `task_event` the app could not read, kept as a
  * `notify`, included.
  */
 internal fun drawnAs(line: Line): Drawn = when {
     line.status && line.attachments.isEmpty() -> Drawn.Status
     line.taskEvent != null -> Drawn.TaskLine
+    line.voiceLine -> Drawn.Voice
     else -> Drawn.Bubble
 }
 

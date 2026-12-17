@@ -22,10 +22,12 @@ internal interface VoiceHost {
     fun busy(host: String): Boolean
     /** Voice mode ended, which kept [host]'s connection up with the app off the screen: it need not stay for it. */
     fun closed(host: String)
-    /** Sends a spoken turn's words; the id of its frame, or none when it did not go. */
-    fun sendText(c: Conversation, text: String): String?
-    /** Sends a spoken turn's voice clip as a message with one file; why it did not start, or `null`. */
-    fun sendClip(c: Conversation, wav: ByteArray): String?
+    /** Voice mode opens in [c]: the id of its new voice conversation, or none on a bridge that keeps none. */
+    fun opened(c: Conversation): String?
+    /** Sends a spoken turn's words, part of [voice]; the id of its frame, or none when it did not go. */
+    fun sendText(c: Conversation, text: String, voice: String?): String?
+    /** Sends a spoken turn's voice clip as a message with one file, part of [voice]; why it did not start, or `null`. */
+    fun sendClip(c: Conversation, wav: ByteArray, voice: String?): String?
     /** The conversation's one message with files, which a voice clip is while it goes. */
     fun clip(c: Conversation): FilePhase
     fun dismissClip(c: Conversation, id: String)
@@ -80,6 +82,8 @@ internal class VoiceSession(
         private set
 
     private var mode: VoiceMode? = null
+    /** This voice conversation's id, which each of its turns names; none on a bridge that keeps none. */
+    private var voice: String? = null
     private var jobs: Job? = null
     private var playing: Job? = null
     /** Counts what was asked to play or to stop: what an earlier reply's fetch or player says later is not this one's. */
@@ -173,6 +177,7 @@ internal class VoiceSession(
         if (!phone.keepOn(host.agentLabel(c), ::stop)) return "Voice mode could not start."
         val machine = VoiceMode(phone.catchUp, phone.stopWords)
         mode = machine
+        voice = host.opened(c)
         active = key
         listen()
         step { opened() }
@@ -217,6 +222,7 @@ internal class VoiceSession(
         phone.stopPlaying()
         phone.letGo()
         mode = null
+        voice = null
         active = null
         turns.clear()
         texts.clear()
@@ -362,7 +368,7 @@ internal class VoiceSession(
             val phase = host.clip(c)
             if (host.busy(c.host) || phase is FilePhase.Sending || phase is FilePhase.AwaitingAck || phase is FilePhase.Preparing) return
             turns.removeFirst()
-            val why = host.sendClip(c, next)
+            val why = host.sendClip(c, next, voice)
             if (why != null) {
                 // Never handed over, so never said to be sent: an error cue, and why on the screen.
                 step { turnDropped(why) }
@@ -407,7 +413,7 @@ internal class VoiceSession(
             if (mode !== machine) return
             when (action) {
                 is VoiceAction.SendText -> {
-                    val id = conversation()?.let { host.sendText(it, action.text) }
+                    val id = conversation()?.let { host.sendText(it, action.text, voice) }
                     if (id != null) texts += id else step { notSent("Not sent: not connected.") }
                 }
                 is VoiceAction.SendClip -> {

@@ -103,12 +103,18 @@ class VoiceSessionTest {
         override fun connected(host: String) = connected
         override fun busy(host: String) = busy
         override fun closed(host: String) { closed += host }
-        override fun sendText(c: Conversation, text: String): String { texts += text; return "text-${texts.size}" }
-        override fun sendClip(c: Conversation, wav: ByteArray): String? {
+        /** The voice conversations opened, and the one each text and clip sent named. */
+        var keepsVoice = true
+        val opened = mutableListOf<String>()
+        val named = mutableListOf<String?>()
+        override fun opened(c: Conversation): String? = if (keepsVoice) "voice-${opened.size + 1}".also { opened += it } else null
+        override fun sendText(c: Conversation, text: String, voice: String?): String { texts += text; named += voice; return "text-${texts.size}" }
+        override fun sendClip(c: Conversation, wav: ByteArray, voice: String?): String? {
             // As [SendingFiles]: one message with files at a time, on the host and in the conversation.
             if (busy) return "Wait for the current message."
             if (phase != FilePhase.Draft) return VoiceSession.FILE_MESSAGE_FIRST
             clips += wav
+            named += voice
             phase = FilePhase.Sending(FileSend("clip-${clips.size}", c.host, c.id, "", listOf(SendFile(VOICE_NAME, VOICE_MIME, wav)), spoken = true), 0)
             return null
         }
@@ -206,6 +212,23 @@ class VoiceSessionTest {
         assertNull(session.start(c))
         assertFalse("a new voice conversation starts with the microphone on", session.muted)
         assertTrue(phone.listening)
+    }
+
+    @Test fun every_turn_names_its_voice_conversation_and_each_opening_starts_another() {
+        open()
+        phone.say(1_600)
+        assertEquals("the catch-up and the clip", listOf<String?>("voice-1", "voice-1"), host.named)
+        assertNull("a second tap opens no other", session.start(c))
+        session.stop()
+        host.receipt()
+        assertNull(session.start(c))
+        assertEquals(listOf("voice-1", "voice-2"), host.opened)
+        assertEquals("voice-2", host.named.last())
+        session.stop()
+        // A bridge that keeps none: spoken turns as before.
+        host.keepsVoice = false
+        assertNull(session.start(c))
+        assertNull(host.named.last())
     }
 
     @Test fun a_second_tap_on_the_voice_button_leaves_voice_mode_as_it_is() {

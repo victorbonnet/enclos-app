@@ -295,7 +295,7 @@ class PickerResultOwnershipTest {
             } else original.newConversation(agent)
             val owner = original.conversations.single { it.id == id }
             val tester = StateRestorationTester(compose)
-            tester.setContent { EnclosTheme(dark = false) { ConversationScreen(current, id, {}) } }
+            tester.setContent { EnclosTheme(dark = false) { ConversationScreen(current, id) {} } }
             compose.waitForIdle()
             compose.onNodeWithContentDescription("Attach files").performClick()
             compose.onNodeWithText(source).performClick()

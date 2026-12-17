@@ -82,6 +82,20 @@ class VoiceTurnSendTest {
         }
     }
 
+    @Test fun turns_name_their_voice_conversation_and_a_message_reads_it() {
+        val voice = "4f1c2a90-7b1e-4c53-9d0a-2f6f0a6f1b11"
+        withAgent(listOf("voice")) { model, c, bridge ->
+            assertNotNull(model.sendSpokenText(c, "Catch me up.", voice))
+            assertEquals(shape(fixture("from_device_message_send_voice")), shape(bridge.ofType("message.send").single()))
+            assertNull(model.sendSpokenClip(c, wav(ShortArray(3 * 16_000)), voice))
+            settle { model.outgoing.files.phase(FileKey(c.host, c.id)) is FilePhase.AwaitingAck }
+            assertEquals(shape(fixture("from_device_message_begin_voice")), shape(bridge.ofType("message.begin").single()))
+        }
+        assertEquals(VoiceRef(voice, summary = true), lineIn(fixture("to_device_message_voice_summary")).voice)
+        assertNull("one the app cannot read shows in its conversation",
+            lineIn(fixture("to_device_message_voice_summary").put("voice", JSONObject().put("id", ""))).voice)
+    }
+
     @Test fun a_typed_message_is_never_marked_spoken() {
         val c = Conversation("h", "box/agent", "c-42")
         assertFalse(firstSent(c, false, "hello").single().fields.any { it.first == "spoken" })

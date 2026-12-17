@@ -83,6 +83,8 @@ internal class FileSend(
     val id: String, val host: String, val conversation: String, val text: String, val files: List<SendFile>,
     /** A spoken turn: its one file is a voice clip, sent with `spoken` (enclos `docs/protocol.md`, Spoken turns). */
     val spoken: Boolean = false,
+    /** The voice conversation a spoken turn is part of, on a bridge that keeps it. */
+    val voice: String? = null,
 )
 
 internal sealed interface FilePhase {
@@ -239,10 +241,10 @@ internal class SendingFiles(val budget: PreparedBudget = PreparedBudget.process)
      * A spoken turn's voice clip ([clip], its bytes reserved in [budget]) becomes [key]'s operation,
      * beside its draft, which it leaves as it is. None when another operation owns the conversation.
      */
-    fun beginSpoken(key: FileKey, clip: SendFile): FileSend? {
+    fun beginSpoken(key: FileKey, clip: SendFile, voice: String? = null): FileSend? {
         val now = get(key)
         if (now.phase != FilePhase.Draft) return null
-        val send = FileSend(UUID.randomUUID().toString(), key.host, key.conversation, "", listOf(clip), spoken = true)
+        val send = FileSend(UUID.randomUUID().toString(), key.host, key.conversation, "", listOf(clip), spoken = true, voice = voice)
         put(key, now.copy(phase = FilePhase.Sending(send, 0)))
         return send
     }

@@ -155,6 +155,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             routine = if (kind == "notify") c.getStringOrNull(13)?.let { runCatching { RoutineRef.from(JSONObject(it)) }.getOrNull() } else null,
             spoken = c.getInt(14) != 0,
             heard = c.getStringOrNull(15),
+            voice = c.getStringOrNull(16)?.let { VoiceRef(it, summary = c.getInt(17) != 0) },
         )
     }
 
@@ -232,6 +233,8 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             put("routine", line.routine?.json()?.toString())
             put("spoken", if (line.spoken) 1 else 0)
             put("heard", line.heard)
+            put("voice", line.voice?.id)
+            put("voice_summary", if (line.voice?.summary == true) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_IGNORE)
     }
@@ -379,7 +382,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
         val ADDED = Regex("""^ALTER TABLE (\w+) ADD COLUMN (\w+)""")
 
         /** A message's columns, its conversation first, as [line] reads them. */
-        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, routine, spoken, heard"
+        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, routine, spoken, heard, voice, voice_summary"
     }
 
     private fun android.database.Cursor.getStringOrNull(i: Int) = if (isNull(i)) null else getString(i)
@@ -452,7 +455,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
 }
 
 /** The database's version: [upgrades] brings an older one to it. */
-internal const val STORE_VERSION = 14
+internal const val STORE_VERSION = 15
 
 /** A new database, at [STORE_VERSION]. */
 internal val CREATE = listOf(
@@ -461,7 +464,7 @@ internal val CREATE = listOf(
     // `seq` is the bridge's, increasing per host.
     "CREATE TABLE messages (host TEXT NOT NULL, seq INTEGER NOT NULL, conversation TEXT NOT NULL, sender TEXT NOT NULL, " +
         "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, routine TEXT, " +
-        "spoken INTEGER NOT NULL DEFAULT 0, heard TEXT, " +
+        "spoken INTEGER NOT NULL DEFAULT 0, heard TEXT, voice TEXT, voice_summary INTEGER NOT NULL DEFAULT 0, " +
         "PRIMARY KEY (host, seq))",
     "CREATE INDEX messages_of ON messages (conversation, seq)",
     "CREATE TABLE agents (host TEXT NOT NULL, name TEXT NOT NULL, runtime TEXT NOT NULL, capabilities TEXT NOT NULL, " +
@@ -535,6 +538,11 @@ internal fun upgrades(old: Int): List<String> = buildList {
         if (old == 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
         add("ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0")
         add("ALTER TABLE messages ADD COLUMN heard TEXT")
+    }
+    // 15: the voice conversation a message is part of.
+    if (old < 15) {
+        add("ALTER TABLE messages ADD COLUMN voice TEXT")
+        add("ALTER TABLE messages ADD COLUMN voice_summary INTEGER NOT NULL DEFAULT 0")
     }
 
 }
