@@ -42,6 +42,7 @@ class CurrentTasksScreenshotTest {
     private val host = "enclos-org"
     private val engineer = Agent(host, "org/engineer", "hermes", listOf("tasks"), displayName = "Engineer")
     private val designer = Agent(host, "org/designer", "hermes", listOf("tasks"), displayName = "Designer")
+    private val engineerHome = Conversation(host, engineer.name, "home.org.engineer", home = true)
     private val conversation = Conversation(host, engineer.name, "c-release", title = "Release checks")
     private val now = System.currentTimeMillis() / 1000
     private val running = AgentTask(host, "release", "Check the release build", engineer.name, null, conversation.id, TaskState.Running, now - 480, null)
@@ -63,7 +64,6 @@ class CurrentTasksScreenshotTest {
             },
             at = now,
         )
-        val engineerHome = Conversation(host, engineer.name, "home.org.engineer", home = true)
         val designerHome = Conversation(host, designer.name, "home.org.designer", home = true)
         model.conversations.addAll(listOf(engineerHome, designerHome, conversation))
         model.lines[engineerHome.id] = listOf(Line(1, "agent", "The release candidate is ready.", "reply", now - 2400))
@@ -89,9 +89,11 @@ class CurrentTasksScreenshotTest {
     @Test fun inbox() {
         val model = fixture()
         try {
+            model.steps[engineerHome.id] = listOf(Step("step-engineer", "build", null))
             val file = compose.drawn("current-tasks-inbox", Look(Phone.Small, false)) { Screens(model) { _, _ -> } }
             compose.onNodeWithText(running.title).assertDoesNotExist()
-            compose.onNodeWithText("The release candidate is ready.").assertExists()
+            compose.onNodeWithText("The release candidate is ready.", useUnmergedTree = true).assertIsDisplayed()
+            compose.onNodeWithText("build", useUnmergedTree = true).assertIsDisplayed()
             compose.onNodeWithText("working on a task").assertDoesNotExist()
             compose.onNodeWithText("Needs you").assertExists()
             compose.onNodeWithText("Release checks").performClick()

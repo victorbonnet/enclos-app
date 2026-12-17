@@ -619,7 +619,8 @@ private fun Modifier.branch(color: Color, last: Boolean) = drawBehind {
  * then working (the wave) or how long ago it last said something, and a
  * chevron; under the name, its Home's last message on one line (or, when
  * no current task is known, the agent's conversation work or runtime activity),
- * and Home's unread count. Tapping it opens its Home; a long press opens its [menu]. With
+ * and Home's unread count. With a known current task, a Home tool step appears
+ * below the preview. Tapping it opens its Home; a long press opens its [menu]. With
  * conversations under it, the tree's trunk starts below the initial.
  */
 @Composable
@@ -668,6 +669,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
     ) {
         AgentInitial(name, busy, side = 32.dp, photo = entry.photo)
         Column(Modifier.weight(1f)) {
+            val knownTask = model.activeTask(entry.address) != null
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(name, style = Type.name, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                 if (busy) {
@@ -680,7 +682,6 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
             }
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val at = working.firstOrNull()
-                val knownTask = model.activeTask(entry.address) != null
                 val shown = entry.homeMatch ?: last
                 val text = when {
                     at != null && !knownTask && entry.homeMatch == null -> model.doing(at.id) ?: "working"
@@ -699,6 +700,17 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                     modifier = Modifier.weight(1f),
                 )
                 if (unread > 0) UnreadBadge(unread)
+            }
+            if (knownTask && home != null) {
+                model.doing(home.id)?.let { tool ->
+                    Text(
+                        tool,
+                        style = Type.small,
+                        color = p.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
             // Under the name, as the row's own options; here, it takes no room in the row.
             DropdownMenu(menuOpen, { menuOpen = false }, offset = DpOffset((-8).dp, (-4).dp), modifier = Modifier.background(p.bg)) {
