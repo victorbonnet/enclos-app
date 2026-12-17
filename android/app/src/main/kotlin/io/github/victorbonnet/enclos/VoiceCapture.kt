@@ -140,10 +140,11 @@ internal class VoiceCapture(
                     continue
                 }
                 deaf = false
-                val loud = rms(frame)
-                level = shownLevel(loud)
-                zeros = if (loud == 0.0) zeros + 1 else 0
+                zeros = if (frame.all { it == 0.toShort() }) zeros + 1 else 0
                 silent = zeros >= settings.frames(SILENT_MS)
+                val event = detector.feed(frame, playing())
+                val loud = detector.level
+                level = shownLevel(loud)
                 loudest = maxOf(loudest, loud)
                 if (frames % 50 == 0) {
                     hearing = "mic ${loudest.toInt()} · room ${detector.noise.toInt()} · speech from ${detector.bar.toInt()}"
@@ -155,7 +156,7 @@ internal class VoiceCapture(
                     android.util.Log.i("enclos", "voice: microphone peak ${peak.toInt()} over 5 s, room ${detector.noise.toInt()}")
                     peak = 0.0
                 }
-                detector.feed(frame, playing())?.let { event ->
+                event?.let {
                     android.util.Log.i("enclos", "voice: " + when (event) {
                         TurnEvent.Started -> "speech started"
                         TurnEvent.Dropped -> "speech dropped, too short"

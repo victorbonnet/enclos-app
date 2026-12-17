@@ -64,6 +64,7 @@ internal fun voicePhaseLabel(state: VoiceState, muted: Boolean = false): String 
     state.phase == VoicePhase.Working -> "Thinking"
     muted -> "Microphone off"
     state.phase == VoicePhase.Hearing -> "Hearing you"
+    state.catchingUp -> "Listening · catch-up on its way"
     else -> "Listening"
 }
 

@@ -76,6 +76,8 @@ enum class VoiceCue {
 /** What voice mode shows. */
 data class VoiceState(
     val phase: VoicePhase = VoicePhase.Listening,
+    /** The catch-up asked for as voice mode opened has not come: the person may speak without waiting for it. */
+    val catchingUp: Boolean = false,
     /** What the runtime heard in the person's last turn. */
     val heard: String? = null,
     /** The agent's last reply, as text. */
@@ -135,11 +137,14 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     /** A reply waiting to be played: its audio, and its words once known. */
     private class Waiting(val audio: Attachment, var text: String?)
 
-    /** Voice mode opened: the agent is asked for a catch-up, to answer aloud. */
+    /**
+     * Voice mode opened: the agent is asked for a catch-up, to answer aloud. It may take a
+     * while, and the person need not wait for it: meanwhile voice mode listens, and says so.
+     */
     fun opened(): List<VoiceAction> {
         pending = 1
         idle = 0
-        state = state.copy(phase = VoicePhase.Working)
+        state = state.copy(phase = VoicePhase.Listening, catchingUp = true)
         return listOf(VoiceAction.SendText(catchUp))
     }
 
@@ -194,7 +199,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
 
     /** A turn handed to the connection did not reach the agent, or may not have: [why], in words safe to show. */
     fun notSent(why: String): List<VoiceAction> {
-        pending = (pending - 1).coerceAtLeast(0)
+        settledOne()
         state = state.copy(problem = why)
         if (state.phase == VoicePhase.Working) rest()
         return listOf(VoiceAction.Cue(VoiceCue.Error))
@@ -225,7 +230,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         if (line.kind != "reply") return emptyList()
         val audio = line.spokenAudio
         if (audio != null) {
-            pending = (pending - 1).coerceAtLeast(0)
+            settledOne()
             wordsToCome = line.text.isBlank()
             // One plays already: this one plays after it, and shows its words then.
             if (state.phase == VoicePhase.Speaking) {
@@ -250,7 +255,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         state = state.copy(reply = line.text, problem = null)
         if (pending == 0) return emptyList()
         // The reply to a spoken turn, with nothing to play: a cue, and its text on the screen.
-        pending--
+        settledOne()
         if (state.phase == VoicePhase.Working) rest()
         return listOf(VoiceAction.Cue(VoiceCue.TextReply))
     }
@@ -268,6 +273,11 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
      * no longer waited for; one that still waits to go to the host is.
      */
     fun stillWorking(working: Boolean): List<VoiceAction> {
+        if (state.phase == VoicePhase.Listening && state.catchingUp) {
+            // Nobody waits in silence for it, so no cue; an agent that stopped without it sends none.
+            if (working) idle = 0 else if (++idle >= 2) settledOne()
+            return emptyList()
+        }
         if (state.phase != VoicePhase.Working) return emptyList()
         if (working) {
             idle = 0
@@ -276,6 +286,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         }
         if (++idle < 2) return emptyList()
         pending = 0
+        state = state.copy(catchingUp = false)
         rest()
         return emptyList()
     }
@@ -338,7 +349,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         val doubted = pending > 0
         queued = 0
         pending = 0
-        state = state.copy(problem = when {
+        state = state.copy(catchingUp = false, problem = when {
             dropped == 1 -> "$DISCONNECTED Your last turn was not sent: say it again."
             dropped > 1 -> "$DISCONNECTED $dropped turns were not sent: say them again."
             doubted -> "$DISCONNECTED Your last turn may not have reached the agent."
@@ -348,9 +359,15 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         return List(dropped + if (doubted) 1 else 0) { VoiceAction.Cue(VoiceCue.Error) }
     }
 
-    /** Back to waiting for a turn still to go or a reply still to come, else to listening. */
+    /** One of what was asked is answered, or will not be: the catch-up first, as it was asked first. */
+    private fun settledOne() {
+        pending = (pending - 1).coerceAtLeast(0)
+        state = state.copy(catchingUp = false)
+    }
+
+    /** Back to waiting for a turn still to go or a reply still to come, else to listening. The catch-up is not waited for. */
     private fun rest() {
-        state = state.copy(phase = if (pending > 0 || queued > 0) VoicePhase.Working else VoicePhase.Listening)
+        state = state.copy(phase = if (pending > (if (state.catchingUp) 1 else 0) || queued > 0) VoicePhase.Working else VoicePhase.Listening)
     }
 
     companion object {

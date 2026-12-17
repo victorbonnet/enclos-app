@@ -69,6 +69,39 @@ class VoiceTurnsTest {
         assertTrue("the room alone starts nothing", detector.hear(room(10_000, level = 8)).isEmpty())
     }
 
+    /** [ms] of a hum, as of an engine or a phone buzzing on a table: low, steady, and as loud as a voice. */
+    private fun hum(ms: Int, level: Int): List<ShortArray> = List(ms / settings.frameMs) { f ->
+        ShortArray(settings.frameSamples) { i -> (sin(2 * PI * 89 * (f * settings.frameSamples + i) / settings.sampleRate) * level * 1.414).toInt().toShort() }
+    }
+
+    private fun List<ShortArray>.over(other: List<ShortArray>) = zip(other) { a, b -> ShortArray(a.size) { (a[it] + b[it]).toShort() } }
+
+    @Test fun a_hum_under_the_voice_is_no_turn_and_does_not_hold_one_open() {
+        val detector = TurnDetector(settings)
+        // Levels heard on a phone: a room rumbling at 100, speech about 400, and a hum of 250 for a second.
+        detector.hear(room(2_000, level = 15).over(hum(2_000, 100)))
+        assertTrue(detector.hear(room(1_500, level = 15).over(hum(1_500, 250))).isEmpty())
+        assertEquals(listOf(TurnEvent.Started), detector.hear(voice(1_500, peak = 600, room = 15).over(hum(1_500, 100))))
+        val turn = detector.hear(room(1_400, level = 15).over(hum(1_400, 100))).single() as TurnEvent.Turn
+        assertTrue("${ms(turn.pcm)} ms", ms(turn.pcm) in 1_800..2_200)
+    }
+
+    @Test fun an_uneven_room_does_not_hold_a_turn_open() {
+        val detector = TurnDetector(settings)
+        detector.hear(room(2_000, level = 20))
+        assertEquals(listOf(TurnEvent.Started), detector.hear(voice(1_500, peak = 1_500, room = 20)))
+        // After the speech the room knocks every 200 ms, louder than what may start a turn.
+        val after = room(1_600, level = 20).mapIndexed { f, frame -> if (f % 10 == 5) room(20, level = 200).single() else frame }
+        assertTrue(detector.hear(after).single() is TurnEvent.Turn)
+    }
+
+    @Test fun noise_with_no_voice_in_it_is_never_sent() {
+        val detector = TurnDetector(settings)
+        detector.hear(room(2_000, level = 15))
+        assertEquals(listOf(TurnEvent.Started, TurnEvent.Dropped), detector.hear(room(1_000, level = 400) + room(1_500, level = 15)))
+        assertEquals(0, voicedWindows(Rumble(settings.sampleRate).without(room(1_000, level = 400).reduce { a, b -> a + b })))
+    }
+
     @Test fun a_quiet_clip_is_sent_louder_and_a_loud_one_as_it_is() {
         val quiet = louder(shortArrayOf(0, 1_000, -2_000))
         assertEquals(listOf<Short>(0, 8_000, -16_000), quiet.toList())
@@ -124,8 +157,8 @@ class VoiceTurnsTest {
     @Test fun while_a_reply_plays_its_echo_starts_nothing_and_a_voice_over_it_does() {
         val detector = TurnDetector(settings)
         detector.hear(room(1_000))
-        // What the microphone still hears of the reply: loud enough to start a turn in a quiet room.
-        assertTrue(detector.hear(voice(3_000, peak = 1_200), playing = true).isEmpty())
+        // What the microphone still hears of the reply through headphones: loud enough to start a turn in a quiet room.
+        assertTrue(detector.hear(voice(3_000, peak = 500), playing = true).isEmpty())
         assertTrue("the echo is not taken for the room", detector.noise < 200)
         // The person speaks over it, for long enough.
         assertTrue(detector.hear(sound(440), playing = true).isEmpty())

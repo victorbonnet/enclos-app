@@ -25,11 +25,25 @@ class VoiceModeTest {
         playbackEnded()
     }
 
-    @Test fun opening_asks_for_a_catch_up_and_waits_for_it() {
+    @Test fun opening_asks_for_a_catch_up_and_listens_meanwhile() {
         val mode = mode()
-        assertEquals(VoicePhase.Listening, mode.state.phase)
         assertEquals(listOf(VoiceAction.SendText("Catch me up.")), mode.opened())
+        assertEquals(VoicePhase.Listening, mode.state.phase)
+        assertEquals("Listening · catch-up on its way", voicePhaseLabel(mode.state))
+        assertTrue("no cue while nobody waits", mode.stillWorking(true).isEmpty())
+        // A sound that was no turn: it listens again, whether or not the catch-up came.
+        mode.speechStarted(); mode.speechDropped()
+        assertEquals(VoicePhase.Listening, mode.state.phase)
+        mode.speechStarted(); mode.turnRecorded(ByteArray(1)); mode.turnSent()
         assertEquals(VoicePhase.Working, mode.state.phase)
+        assertEquals(listOf(VoiceAction.Play(audio)), mode.message(spokenReply()))
+        assertFalse(mode.state.catchingUp)
+    }
+
+    @Test fun a_catch_up_that_never_comes_is_no_longer_waited_for() {
+        val mode = mode().apply { opened(); stillWorking(false); stillWorking(false) }
+        assertFalse(mode.state.catchingUp)
+        assertTrue("a later message is no reply to it", mode.message(textReply("A routine ran.")).isEmpty())
     }
 
     @Test fun a_spoken_reply_is_played_and_shown_then_the_microphone_listens() {

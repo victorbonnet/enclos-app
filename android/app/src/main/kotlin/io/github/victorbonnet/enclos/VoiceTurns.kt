@@ -27,13 +27,18 @@ internal data class TurnSettings(
     val tailMs: Int = 200,
     /**
      * Speech is this many times louder than the room's noise, and never quieter than [minLevel].
-     * Android has its recognition microphone give an RMS of 2,500 for 90 dB of sound: speech at
-     * arm's length, 60 to 70 dB, is 80 to 250, and a quiet room under 10.
+     * Levels are those of the sound above the rumble ([Rumble]). Android has its recognition
+     * microphone give an RMS of 2,500 for 90 dB of sound: speech at arm's length, 60 to 70 dB, is
+     * 80 to 250 before that, and a quiet room under 10.
      */
     val overNoise: Double = 3.0,
-    val minLevel: Double = 60.0,
+    val minLevel: Double = 45.0,
     val overNoiseWhilePlaying: Double = 5.0,
-    val minLevelWhilePlaying: Double = 1_500.0,
+    val minLevelWhilePlaying: Double = 300.0,
+    /** In a turn, what is this much quieter than its loud speech is silence, however loud the room. */
+    val silenceUnderSpeech: Double = 0.2,
+    /** In a turn, sound shorter than this in a silence (a knock, a gust) does not break it. */
+    val blipMs: Int = 60,
 ) {
     val frameSamples: Int get() = sampleRate * frameMs / 1000
     fun frames(ms: Int): Int = (ms + frameMs - 1) / frameMs
@@ -51,18 +56,26 @@ internal sealed interface TurnEvent {
 
 /**
  * Finds the person's turns in the microphone's sound by its energy, a
- * frame ([TurnSettings.frameSamples] samples) at a time. The room's noise
- * is the quietest the last two seconds were: speech dips to it between
+ * frame ([TurnSettings.frameSamples] samples) at a time, without the
+ * rumble under a voice ([Rumble]). The room's noise is what the quietest
+ * fifth of the last two seconds stayed under: speech dips to it between
  * words, a car's steady noise never goes below itself. Speech is what
  * stays well above it: long enough, it starts a turn, and a long enough
  * silence ends it. A room that only got louder (an engine starting) may
- * start one, which is dropped once the room is known: it held no speech.
+ * start one, which is dropped once the room is known, or because nothing
+ * in it has a voice's pitch ([voicedWindows]): sent, a speech-to-text
+ * would make words of it, and the agent would drop its work to answer them.
  */
 internal class TurnDetector(private val settings: TurnSettings = TurnSettings()) {
     /** The room's noise, as followed so far. */
-    var noise = 100.0
+    var noise = 30.0
         private set
-    /** The levels of the last frames heard with nothing playing, the room's noise being their lowest. */
+
+    /** The last frame's level, without the rumble. */
+    var level = 0.0
+        private set
+    private val rumble = Rumble(settings.sampleRate)
+    /** The levels of the last frames heard with nothing playing, the room's noise being among their lowest. */
     private val recent = ArrayDeque<Double>()
     private var speaking = false
     /** Frames kept, each with its level: before a turn, the pre-roll and what may be its start; in a turn, all of it. */
@@ -71,15 +84,16 @@ internal class TurnDetector(private val settings: TurnSettings = TurnSettings())
     /** Before a turn: frames of speech in what may be its start, and of quiet since the last one. */
     private var onset = 0
     private var gap = 0
-    /** In a turn: frames of silence since the last speech. */
+    /** In a turn: frames of silence since the last speech, and of sound in a row, too few yet to be speech. */
     private var silent = 0
+    private var sounding = 0
 
     /** Forgets what was being said: the microphone's sound was not the person's to send. What is known of the room stays. */
     fun reset() {
         speaking = false
         kept.clear()
         levels.clear()
-        onset = 0; gap = 0; silent = 0
+        onset = 0; gap = 0; silent = 0; sounding = 0
     }
 
     /** What speech must be louder than now, with nothing playing. */
@@ -96,7 +110,7 @@ internal class TurnDetector(private val settings: TurnSettings = TurnSettings())
      * and the room's noise is not followed.
      */
     fun feed(frame: ShortArray, playing: Boolean = false): TurnEvent? {
-        val level = rms(frame)
+        level = rms(rumble.without(frame))
         if (!playing) follow(level)
         val over = bar(playing)
         kept.addLast(frame)
@@ -107,12 +121,13 @@ internal class TurnDetector(private val settings: TurnSettings = TurnSettings())
             if (onset == 0) while (kept.size > settings.frames(settings.preRollMs)) { kept.removeFirst(); levels.removeFirst() }
             if (onset < settings.frames(if (playing) settings.startWhilePlayingMs else settings.startMs)) return null
             speaking = true
-            silent = 0
+            silent = 0; sounding = 0
             onset = 0; gap = 0
             return TurnEvent.Started
         }
         // Once speaking, a softer syllable still counts: the end is a real silence.
-        if (level > over * 0.6) silent = 0 else silent++
+        if (level > maxOf(over * 0.6, loudest() * settings.silenceUnderSpeech)) sounding++ else sounding = 0
+        if (sounding >= settings.frames(settings.blipMs)) silent = 0 else silent++
         val long = kept.size >= settings.frames(settings.maxTurnMs)
         if (silent < settings.frames(settings.endSilenceMs) && !long) return null
         // Counted against the room as it is known now: what only seemed speech when it began is none.
@@ -124,27 +139,81 @@ internal class TurnDetector(private val settings: TurnSettings = TurnSettings())
         var at = 0
         kept.forEach { it.copyInto(pcm, at); at += it.size }
         reset()
-        return if (enough) TurnEvent.Turn(pcm) else TurnEvent.Dropped
+        return if (enough && voicedWindows(Rumble(settings.sampleRate).without(pcm), settings.sampleRate) >= VOICED_WINDOWS) TurnEvent.Turn(pcm) else TurnEvent.Dropped
     }
+
+    /** How loud the turn's speech is: what its loudest tenth is above. */
+    private fun loudest(): Double = levels.sorted()[levels.size * 9 / 10]
 
     private fun follow(level: Double) {
         recent.addLast(level)
         if (recent.size > settings.frames(NOISE_WINDOW_MS)) recent.removeFirst()
-        noise = (noise * 0.9 + recent.min() * 0.1).coerceIn(20.0, 4_000.0)
+        noise = (noise * 0.9 + recent.sorted()[recent.size / 5] * 0.1).coerceIn(10.0, 4_000.0)
     }
 
     private companion object {
         const val NOISE_WINDOW_MS = 2_000
+        /** Windows with a voice's pitch that a turn holds at least: about a tenth of a second. */
+        const val VOICED_WINDOWS = 3
+    }
+}
+
+/**
+ * Takes out of a microphone's sound what lies under a voice's words: the
+ * hum of an engine, a phone buzzing on a table, the wind. It is often
+ * louder than a person at arm's length, and nearly all below 200 Hz, where
+ * speech needs nothing. Used to find the speech only: a turn is sent as it
+ * was recorded. Two high-pass filters, one after the other, which remember
+ * the frame before.
+ */
+internal class Rumble(sampleRate: Int) {
+    private val w = 2 * PI * 200.0 / sampleRate
+    private val alpha = sin(w) / sqrt(2.0)
+    private val b = (1 + kotlin.math.cos(w)) / 2 / (1 + alpha)
+    private val a1 = -2 * kotlin.math.cos(w) / (1 + alpha)
+    private val a2 = (1 - alpha) / (1 + alpha)
+    /** Each filter's last two samples in, and out. */
+    private val held = Array(2) { DoubleArray(4) }
+
+    fun without(frame: ShortArray): DoubleArray {
+        val out = DoubleArray(frame.size) { frame[it].toDouble() }
+        for (h in held) for (i in out.indices) {
+            val x = out[i]
+            val y = b * (x - 2 * h[0] + h[1]) - a1 * h[2] - a2 * h[3]
+            h[1] = h[0]; h[0] = x
+            h[3] = h[2]; h[2] = y
+            out[i] = y
+        }
+        return out
+    }
+}
+
+/**
+ * How many windows of [sound] (64 ms each, half overlapping) repeat
+ * themselves at the pitch of a voice, 80 to 400 times a second, as vowels
+ * do and noise does not.
+ */
+internal fun voicedWindows(sound: DoubleArray, sampleRate: Int = VOICE_SAMPLE_RATE): Int {
+    val size = sampleRate * 64 / 1000
+    return (0..sound.size - size step size / 2).count { at ->
+        (sampleRate / 400..sampleRate / 80).any { lag ->
+            var both = 0.0
+            var one = 0.0
+            var other = 0.0
+            for (i in at until at + size - lag step 2) {
+                both += sound[i] * sound[i + lag]
+                one += sound[i] * sound[i]
+                other += sound[i + lag] * sound[i + lag]
+            }
+            one > 0 && other > 0 && both > 0.6 * sqrt(one * other)
+        }
     }
 }
 
 /** A frame's level: the root of the mean of its samples' squares. */
-internal fun rms(frame: ShortArray): Double {
-    if (frame.isEmpty()) return 0.0
-    var sum = 0.0
-    for (s in frame) sum += s.toDouble() * s
-    return sqrt(sum / frame.size)
-}
+internal fun rms(frame: ShortArray): Double = rms(DoubleArray(frame.size) { frame[it].toDouble() })
+
+internal fun rms(frame: DoubleArray): Double = if (frame.isEmpty()) 0.0 else sqrt(frame.sumOf { it * it } / frame.size)
 
 /** How loud [level] (a frame's [rms]) shows, from 0 to 1, as the ear has it: a quiet room is 0, speech at arm's length near a half, a raised voice 1. */
 internal fun shownLevel(level: Double): Float =
