@@ -79,6 +79,9 @@ class AgentsCountScreenshotTest {
             if (workingOnly) compose.onNodeWithText("Working only").performClick()
             if (query.isNotEmpty()) compose.onNodeWithContentDescription("Search sandboxes and agents").performTextInput(query)
             compose.waitForIdle()
+            // Let the switch press indication settle before capturing the ordinary state.
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.waitForIdle()
             if (frame.startsWith("08-")) {
                 compose.onNodeWithContentDescription("0 working, agents shown at work").assertExists().assertIsDisplayed()
                 compose.onNodeWithText("Engineer").assertExists()
