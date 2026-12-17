@@ -2,6 +2,8 @@ package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.focus.FocusManager
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -73,13 +75,18 @@ class AgentsCountScreenshotTest {
         try {
             RuntimeEnvironment.setQualifiers("+${phone.qualifiers}")
             RuntimeEnvironment.setFontScale(fontScale)
-            compose.setContent { EnclosTheme(dark = dark) { Screens(model) { _, _ -> } } }
+            lateinit var focusManager: FocusManager
+            compose.setContent {
+                focusManager = LocalFocusManager.current
+                EnclosTheme(dark = dark) { Screens(model) { _, _ -> } }
+            }
             compose.onNodeWithContentDescription("Agents").performClick()
             compose.waitForIdle()
             if (workingOnly) compose.onNodeWithText("Working only").performClick()
             if (query.isNotEmpty()) compose.onNodeWithContentDescription("Search sandboxes and agents").performTextInput(query)
             compose.waitForIdle()
-            // Let the switch press indication settle before capturing the ordinary state.
+            // Capture an ordinary unfocused, settled state after synthetic interaction.
+            compose.runOnIdle { focusManager.clearFocus(force = true) }
             compose.mainClock.advanceTimeBy(1_000)
             compose.waitForIdle()
             if (frame.startsWith("08-")) {
