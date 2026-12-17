@@ -1283,6 +1283,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         fetching.keys.removeAll { it.host == host.name }
         asked.values.removeAll { it.host == host.name }
         files.keys.filter { it.host == host.name }.forEach { files.remove(it) }
+        if (paired.none { it.name != host.name && Attachments.hostFolder(it.name) == Attachments.hostFolder(host.name) }) {
+            disk.execute { hostAttachmentFolder(host.name).deleteRecursively() }
+        }
         forget(host.name)
         // Its pushes too: a bridge paired again may count from the start.
         Notifier.forget(getApplication(), host.name)
@@ -2120,14 +2123,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val disk = Executors.newSingleThreadExecutor()
 
     // cache/attachments/<host>/<id>/<name>: the id checked (Attachments.validId), the host and name made plain.
+    private fun hostAttachmentFolder(host: String) =
+        java.io.File(java.io.File(getApplication<Application>().cacheDir, "attachments"), Attachments.hostFolder(host))
     private fun folderOf(host: String, a: Attachment) =
-        java.io.File(java.io.File(java.io.File(getApplication<Application>().cacheDir, "attachments"), Attachments.hostFolder(host)), a.id)
+        java.io.File(hostAttachmentFolder(host), a.id)
     private fun fileOf(host: String, a: Attachment) = java.io.File(folderOf(host, a), Attachments.fileName(a.name))
     private fun partOf(host: String, a: Attachment) = java.io.File(folderOf(host, a), ".part")
 
     /** The folder of [host]'s attachment [id], to delete; none for an id that is not one folder's name. */
     private fun attachmentFolder(host: String, id: String) =
-        if (attachmentFolderName(id)) java.io.File(java.io.File(java.io.File(getApplication<Application>().cacheDir, "attachments"), Attachments.hostFolder(host)), id) else null
+        if (attachmentFolderName(id)) java.io.File(hostAttachmentFolder(host), id) else null
 
     fun canFetchHeldAttachments(card: HeldTask): Boolean =
         connected(card.host) && hostSupports(card.host, HELD_TASK_ATTACHMENTS) &&
@@ -2784,23 +2789,30 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         fetching.keys.removeAll { it.host == name }
         asked.values.removeAll { it.host == name }
         files.keys.filter { it.host == name }.forEach { files.remove(it) }
-        // Queue known deletions immediately on disk so they run FIFO before any future re-pair's disk work.
-        if (knownAttached.isNotEmpty()) {
-            disk.execute { knownAttached.forEach { attachmentFolder(name, it)?.deleteRecursively() } }
-        }
-        // Also delete attachment files only present in SQLite (not read into memory yet), before
-        // the store forgets them ([forget] queues that next), fenced so a later re-pair's files stay safe.
-        saving.execute {
-            val kept = try {
-                store.attachmentIds(name)
-            } catch (e: android.database.SQLException) {
-                emptyList()
+        val sharedHostFolder = paired.any { Attachments.hostFolder(it.name) == Attachments.hostFolder(name) }
+        if (!sharedHostFolder) {
+            // Queue host-wide cache deletion immediately on disk so it runs FIFO before any
+            // future re-pair's disk work, even when persisted-only cleanup on saving is delayed.
+            disk.execute { hostAttachmentFolder(name).deleteRecursively() }
+        } else {
+            // Another paired host sanitizes to the same folder: delete only this host's IDs.
+            if (knownAttached.isNotEmpty()) {
+                disk.execute { knownAttached.forEach { attachmentFolder(name, it)?.deleteRecursively() } }
             }
-            val extra = kept.toSet() - knownAttached
-            if (extra.isNotEmpty()) {
-                disk.execute {
-                    if (hostGeneration(name) == forgetGen) {
-                        extra.forEach { attachmentFolder(name, it)?.deleteRecursively() }
+            // Also delete attachment files only present in SQLite (not read into memory yet), before
+            // the store forgets them ([forget] queues that next), fenced so a later re-pair's files stay safe.
+            saving.execute {
+                val kept = try {
+                    store.attachmentIds(name)
+                } catch (e: android.database.SQLException) {
+                    emptyList()
+                }
+                val extra = kept.toSet() - knownAttached
+                if (extra.isNotEmpty()) {
+                    disk.execute {
+                        if (hostGeneration(name) == forgetGen) {
+                            extra.forEach { attachmentFolder(name, it)?.deleteRecursively() }
+                        }
                     }
                 }
             }

@@ -494,6 +494,77 @@ class HeldTaskAttachmentCleanupTest {
         assertEquals("new-paired-ok", expectedFile.readText())
     }
 
+    @Test fun repair_fetches_new_bytes_when_persisted_only_old_cache_cleanup_is_delayed_by_saving() {
+        val oldBridge = openHost("mac")
+        val msgAtt = Attachment("msg-persisted-cache-1", "text/plain", "report.txt", 13)
+        val heldAtt = Attachment("held-persisted-cache-1", "text/plain", "plan.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_persisted_cache", heldAtt)
+
+        deliverMessageWithAttachment(oldBridge, "home.lab.main", 1, msgAtt)
+        deliver(oldBridge, "held_task", "held_task" to card.json())
+        drain()
+
+        // Seed old pairing's cached files on disk and evict in-memory message/card state so
+        // forgetHost cannot find them in memory and relies on persisted/disk cleanup.
+        seedCachedFile("mac", msgAtt, "old-msg-bytes")
+        seedCachedFile("mac", heldAtt, "old-held-data")
+        model.lines.remove("home.lab.main")
+        model.heldTasks.cards.remove(card.key)
+
+        val saving = model.field<ExecutorService>("saving")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gate = saving.submit {
+            entered.countDown()
+            check(release.await(15, TimeUnit.SECONDS)) { "saving gate was not released" }
+        }
+        val expectedMsg = File(cacheFolder("mac", msgAtt.id), Attachments.fileName(msgAtt.name))
+        val expectedHeld = File(cacheFolder("mac", heldAtt.id), Attachments.fileName(heldAtt.name))
+        try {
+            assertTrue("saving executor reached the gate", entered.await(5, TimeUnit.SECONDS))
+            assertTrue(model.forgetHost("mac"))
+
+            // Re-pair and request the same IDs/names before saving's delayed cleanup runs.
+            val repairedBridge = openHost("mac")
+            deliverMessageWithAttachment(repairedBridge, "home.lab.main", 1, msgAtt)
+            deliver(repairedBridge, "held_task", "held_task" to card.json())
+            model.fetch("mac", msgAtt)
+            model.fetchHeldAttachment(card, heldAtt, replaceCached = false)
+            model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val askedIds = repairedBridge.ofType("attachment.get").map { it.getString("attachment") }.toSet()
+            assertEquals(
+                "re-paired host must send attachment.get instead of reusing old cached files",
+                setOf(msgAtt.id, heldAtt.id),
+                askedIds,
+            )
+            assertTrue("message attachment must be Loading, not old cache Ready", model.files[AttachmentKey("mac", msgAtt.id)] is FileState.Loading)
+            assertTrue("held attachment must be Loading, not old cache Ready", model.files[AttachmentKey("mac", heldAtt.id)] is FileState.Loading)
+
+            deliverAttachmentData(repairedBridge, msgAtt, "new-msg-bytes")
+            deliverAttachmentData(repairedBridge, heldAtt, "new-held-data")
+            model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            assertEquals(FileState.Ready(expectedMsg), model.files[AttachmentKey("mac", msgAtt.id)])
+            assertEquals(FileState.Ready(expectedHeld), model.files[AttachmentKey("mac", heldAtt.id)])
+            assertEquals("new-msg-bytes", expectedMsg.readText())
+            assertEquals("new-held-data", expectedHeld.readText())
+        } finally {
+            release.countDown()
+        }
+        gate.get(5, TimeUnit.SECONDS)
+        drain()
+
+        assertEquals("re-paired message file state survives delayed saving cleanup", FileState.Ready(expectedMsg), model.files[AttachmentKey("mac", msgAtt.id)])
+        assertEquals("re-paired held file state survives delayed saving cleanup", FileState.Ready(expectedHeld), model.files[AttachmentKey("mac", heldAtt.id)])
+        assertTrue("re-paired message cached file must not be deleted", expectedMsg.isFile)
+        assertTrue("re-paired held cached file must not be deleted", expectedHeld.isFile)
+        assertEquals("new-msg-bytes", expectedMsg.readText())
+        assertEquals("new-held-data", expectedHeld.readText())
+    }
+
     @Test fun conversation_deletion_retirement_survives_normal_reconnect() {
         val bridge = openHost("mac")
         val heldAtt = Attachment("held-del-reconn-1", "text/plain", "gone.txt", 13)
