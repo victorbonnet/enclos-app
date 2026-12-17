@@ -127,6 +127,17 @@ class PolicyRequestPageTest {
     private fun notice() = compose.onNodeWithText(POLICY_TALLER_NOTICE)
     private fun decisionsShown() = compose.onAllNodes(hasText("Deny") and hasClickAction()).fetchSemanticsNodes().isNotEmpty()
 
+    @Test fun an_unavailable_request_without_a_reason_shows_only_the_general_explanation() {
+        request = short.copy(available = false, reason = null, change = "")
+        show()
+
+        compose.onNodeWithText(POLICY_CANNOT_APPROVE).assertIsDisplayed()
+        compose.onNodeWithText("Reason").assertDoesNotExist()
+        approve().assertDoesNotExist()
+        deny().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf("Deny"), calls) }
+    }
+
     private fun scroll(pixels: Float) {
         page().performSemanticsAction(SemanticsActions.ScrollBy) { assertTrue(it(0f, pixels)) }
         compose.waitForIdle()
@@ -432,16 +443,23 @@ class PolicyRequestPageTest {
     }
 
     @Config(qualifiers = TALL)
-    @Test fun a_scope_the_phone_cannot_approve_can_still_be_denied_beside_the_consent() {
-        request = short.copy(available = false)
+    @Test fun an_unavailable_request_shows_the_hosts_step_verbatim_and_can_be_denied() {
+        val reason = "Host step [unrecognized]: open the sandbox settings.\nThen retry from the host."
+        request = short.copy(available = false, reason = reason, restart = true)
         width = 412.dp
         show()
         val fit = fitHeight(high = TALL_DP)
-        approve().assertIsDisplayed().assertIsNotEnabled()
-            .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, POLICY_CANNOT_APPROVE))
-        deny().assertIsDisplayed().assertIsEnabled()
+
+        compose.onNodeWithText(POLICY_CANNOT_APPROVE).assertIsDisplayed()
+        compose.onNodeWithText(reason).assertIsDisplayed()
+        compose.onNodeWithText("Approve").assertDoesNotExist()
+        compose.onNodeWithText("Approve & restart").assertDoesNotExist()
+        deny().assertIsDisplayed().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(listOf("Deny"), calls) }
+
         compose.runOnIdle { height = (fit - 1).dp }
         assertNoDecisions()
+        compose.onNodeWithText(reason).assertIsDisplayed()
     }
 
     @Config(qualifiers = TALL)
