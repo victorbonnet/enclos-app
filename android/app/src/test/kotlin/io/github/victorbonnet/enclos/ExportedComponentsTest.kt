@@ -164,6 +164,12 @@ class ExportedComponentsTest {
                 "${part.path}:${part.type}"
             },
             types = (0 until f.countDataTypes()).map { f.getDataType(it) },
+            uriRelativeFilterGroups = (0 until f.countUriRelativeFilterGroups()).map { i ->
+                val group = f.getUriRelativeFilterGroup(i)
+                "action=${group.action} filters=${group.uriRelativeFilters.map { filter ->
+                    "${filter.uriPart}:${filter.patternType}:${filter.filter}"
+                }.sorted()}"
+            },
             priority = f.priority,
         )
     }.toSet()
@@ -176,6 +182,7 @@ class ExportedComponentsTest {
         paths = emptyList(),
         schemeSpecificParts = emptyList(),
         types = emptyList(),
+        uriRelativeFilterGroups = emptyList(),
         priority = 0,
     )
 
@@ -187,8 +194,9 @@ class ExportedComponentsTest {
         paths: List<String>,
         schemeSpecificParts: List<String>,
         types: List<String>,
+        uriRelativeFilterGroups: List<String>,
         priority: Int,
     ) = "actions=${actions.sorted()} categories=${categories.sorted()} schemes=${schemes.sorted()} " +
         "authorities=${authorities.sorted()} paths=${paths.sorted()} schemeSpecificParts=${schemeSpecificParts.sorted()} " +
-        "types=${types.sorted()} priority=$priority"
+        "types=${types.sorted()} uriRelativeFilterGroups=${uriRelativeFilterGroups.sorted()} priority=$priority"
 }
