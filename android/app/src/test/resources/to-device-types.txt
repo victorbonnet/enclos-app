@@ -59,3 +59,8 @@ tool
 typing
 usage
 usage.report
+
+# enclos ADR 0085 (proposed, not on enclos's main yet): what a runtime heard in a spoken turn,
+# and, to the device that sent a message, where the bridge stored it.
+message.heard
+message.stored

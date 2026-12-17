@@ -584,7 +584,7 @@ private fun GroupRow(model: AppModel, c: Conversation, match: Line?, query: Stri
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val text = when {
                         last == null -> "${handles.size} agents: ${handles.joinToString(" ") { "@$it" }}"
-                        last.from != "agent" -> "You: ${last.text}"
+                        last.from != "agent" -> "You: ${last.shownText}"
                         else -> (last.agent?.let { "${model.agentLabel(it)}: " } ?: "") + remember(last.text) { words(last) }
                     }
                     Text(
@@ -689,7 +689,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                     showActivity && activity != null && (!knownTask || narrowed) -> activity.label ?: "working"
                     shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
-                    else -> "You: ${shown.text}"
+                    else -> "You: ${shown.shownText}"
                 }
                 Text(
                     if (entry.homeMatch != null) highlighted(text, query, p.accent) else AnnotatedString(text),
@@ -1087,7 +1087,7 @@ private fun Preview(shown: Line?, found: Boolean, query: String, unread: Boolean
         shown == null -> none
         shown.status -> statusText(statusFrom, shown.text)
         shown.from == "agent" -> remember(shown.text) { words(shown) }
-        else -> "You: ${shown.text}"
+        else -> "You: ${shown.shownText}"
     }
     Text(
         if (found) highlighted(words, query, p.accent) else AnnotatedString(words),
@@ -1800,7 +1800,7 @@ internal fun TaskLineItem(
 
 /** One conversation with one agent: messages both ways, and what the agent sent on its own. */
 @Composable
-fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
+fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit = {}, back: () -> Unit) {
     val savedOwner = rememberSaveable(id) { ArrayList(model.draftOwner(id).orEmpty()) }
     // Restore once on entry to this model, before mounting the result launchers.
     if (model.ready) remember(model, id) { model.restoreDraftOwner(savedOwner); true }
@@ -1811,7 +1811,11 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
         model.refusedGroups[id]?.let { GroupRefused(it, back) }
         return
     }
-    val lines = model.lines[id].orEmpty()
+    // An agent's spoken message with no words is its audio alone, played in voice mode: no bubble.
+    val received = model.lines[id].orEmpty()
+    // A voice conversation is one line, which opens all of it.
+    val talks = remember(received) { voiceTalks(received) }
+    val lines = remember(received) { chatLines(received, talks).filterNot { it.unshown } }
     // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
@@ -1915,7 +1919,7 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 items = count
             }
     }
-    LaunchedEffect(lines.size, working) {
+    LaunchedEffect(received.size, working) {
         model.markRead(id)
         // The list is anchored at the newest: follow what arrives, unless
         // the person scrolled up to read.
@@ -2022,6 +2026,20 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
             // that could not go (too long) stays, saying why.
             val notSent = model.outgoing.notSent[id]?.let { "Not sent: $it." }
             val away = if (live) null else "Not connected to ${conversation.host}: send once it's back."
+            // Voice mode, where the agent takes spoken turns and a message can go: one tap asks for the
+            // microphone if the person has not given it, then opens it at once; the voice view follows
+            // the mode being on (Screens).
+            var voiceRefused by remember { mutableStateOf<String?>(null) }
+            val startVoice = { voiceRefused = model.voice.start(conversation) }
+            val askMicrophone = rememberLauncherForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) { granted ->
+                if (granted) startVoice() else voiceRefused = VoiceSession.MICROPHONE_REFUSED
+            }
+            // Voice mode ended by itself here (its microphone failed, its agent takes no spoken turn any more): why.
+            val voiceEnded = model.voice.ended?.takeIf { it.key == ConversationKey(conversation.host, id) }?.why
+            val voiceContext = androidx.compose.ui.platform.LocalContext.current
+            // While its call is on, the bar over the screen leads back to it.
+            val offersVoice = live && model.voice.active != ConversationKey(conversation.host, id) && model.offersVoice(conversation) &&
+                ConversationKey(conversation.host, id).let { it !in model.deletion.pending && it !in model.deletion.deleted }
             FileComposer(model, conversation) { attach, filesReady ->
             Composer(
                 draft,
@@ -2033,7 +2051,11 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                 canSend = live && filesReady,
                 hasFiles = model.outgoing.files.draft(FileKey(conversation.host, id)).isNotEmpty(),
                 attachment = attach,
-                notice = listOfNotNull(unsent, notSent, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
+                onVoice = if (!offersVoice) null else ({
+                    if (voiceContext.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) startVoice()
+                    else askMicrophone.launch(android.Manifest.permission.RECORD_AUDIO)
+                }),
+                notice = listOfNotNull(unsent, notSent, voiceRefused, voiceEnded, model.outgoing.notes[id], away).joinToString(" ").ifEmpty { null },
             ) {
                 // Cleared once handed to the connection; else it stays, to send again.
                 unsent = model.send(conversation, draft.trim())
@@ -2155,6 +2177,12 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                         }
                         return@item
                     }
+                    val talk = line.voice?.takeIf { drawn == Drawn.Voice }?.let { talks[it.id] }
+                    if (talk != null) {
+                        val owed = model.voiceSummaries.owes(talk.id) && talk.spokenTo(model.voice.phone.stopWords)
+                        Arriving { VoiceConversationLine(talk, coming = owed || (talk.asked && working)) { openVoice(talk.id) } }
+                        return@item
+                    }
                     val compact = model.compactHeldTask(conversation, line, introductions)
                     if (compact != null) {
                         Arriving {
@@ -2172,14 +2200,16 @@ fun ConversationScreen(model: AppModel, id: String, back: () -> Unit) {
                             ?.let { model.heldTasks.current(conversation, it) }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Bubble(
-                            text = line.text,
+                            text = line.shownText,
+                            spoken = line.spoken,
                             time = Times.clock(line.time),
                             outgoing = line.from != "agent",
                             header = if (line.kind == "notify" && !conversation.group) ownHeader(line.routine) else null,
                             speaker = line.agent?.let(model::agentLabel),
                             // `host/sandbox/agent`, its host known here: the rest is the member.
                             speakerPhoto = line.agent?.let { PhotoKey(conversation.host, it.removePrefix("${conversation.host}/")) },
-                            files = line.attachments.takeIf { it.isNotEmpty() }?.let { attached ->
+                            // A spoken message's file is its audio: not shown as a file.
+                            files = line.shownAttachments.takeIf { it.isNotEmpty() }?.let { attached ->
                                 { Files(conversation.host, attached, model.files) { model.fetch(conversation.host, it) } }
                             },
                             content = question?.let { known -> {

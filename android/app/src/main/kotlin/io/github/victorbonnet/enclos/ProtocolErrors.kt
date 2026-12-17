@@ -22,7 +22,7 @@ internal const val PROTOCOL_VERSION = 1L
 internal val BRIDGE_TYPES: Set<String> = setOf(
     "ack", "agent.activity", "artefact.data", "artefacts.list", "agent.avatar", "agent.name", "agents.list", "agents.removed.list", "approval", "attachment.data", "audit.list",
     "authenticated", "commands", "conversation", "conversation.deleted", "error", "feature_progress", "group.state", "held_task", HELD_TASK_BOARD_LINK, "held_task.result",
-    "held_tasks.status", "held_tasks.sync.begin", "held_tasks.sync.item", "held_tasks.sync.end", "message", "model.response",
+    "held_tasks.status", "held_tasks.sync.begin", "held_tasks.sync.item", "held_tasks.sync.end", "message", "message.heard", "message.stored", "model.response",
     "open_items", "operation.progress", "pair.accepted", "pair.refused", "pause.result", "pause.state", "question", "question.result", "question.closed", "open_item.dismissed", "routine.response",
     "runtime.installed", "runtime.update.previewed", "runtime.update.state", "runtimes.list", "sandbox.created", "sandbox.policy", "sandbox.policy.preview",
     "sandboxes.list", "synced", "task", "task.detail", "task.removed", "tool", "typing", "usage", "usage.report",

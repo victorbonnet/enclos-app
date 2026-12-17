@@ -94,9 +94,10 @@ val Line.taskLine: Boolean get() = taskEvent != null
  * The runtime speaking, not the agent: a status line or a task line. Quiet:
  * never unread, the inbox previews the last other message when there is one
  * ([previewOf]), and the agent's last active time leaves it out
- * ([lastSpoke], [AppModel.lastActive]).
+ * ([lastSpoke], [AppModel.lastActive]). So is what was said in a voice
+ * conversation, which the person was there for: only its summary is not.
  */
-val Line.quiet: Boolean get() = status || taskLine
+val Line.quiet: Boolean get() = status || taskLine || unshown || (inVoice && !(voice?.summary == true && from == "agent"))
 
 /**
  * A task line's words, without its time: the task's name (its title, never
