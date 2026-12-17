@@ -43,11 +43,10 @@ class HeldQuestionIngressTest {
 
     private fun showQuestion(vararg images: Pair<String, ByteArray>) {
         model = fixtureModel()
-        model.decodeAttachmentBytes = { Base64.getDecoder().decode(it) }
+        model.decodeAttachmentBytes = Base64.getUrlDecoder()::decode
         model.paired.add(fixtureHost(host))
         bridge.attach(model, host, files = false)
-        val capabilities = JSONArray(listOf(HELD_TASK_ANSWER, "open_items"))
-        if (images.isNotEmpty()) capabilities.put(HELD_TASK_ATTACHMENTS)
+        val capabilities = JSONArray(listOf(HELD_TASK_ANSWER, "open_items", HELD_TASK_ATTACHMENTS))
         model.receive(host, message("authenticated", "person" to "fixture-person", "capabilities" to capabilities))
 
         val card = JSONObject("""
@@ -67,14 +66,12 @@ class HeldQuestionIngressTest {
               }
             }
         """.trimIndent()).put("agent", agent).put("conversation", conversation).put("task", task)
-        if (images.isNotEmpty()) {
-            val attachments = JSONArray()
-            for ((id, bytes) in images) {
-                attachments.put(JSONObject().put("id", id).put("mime", "image/png")
-                    .put("name", "${id.removePrefix("held-")}.png").put("size", bytes.size))
-            }
-            card.getJSONObject("ask").put("attachments", attachments)
+        val attachments = JSONArray()
+        for ((id, bytes) in images) {
+            attachments.put(JSONObject().put("id", id).put("mime", "image/png")
+                .put("name", "${id.removePrefix("held-")}.png").put("size", bytes.size))
         }
+        card.getJSONObject("ask").put("attachments", attachments)
         model.receive(host, message("held_task", "held_task" to card))
         val ask = checkNotNull(model.heldTasks.cards[HeldTaskKey(host, agent, task)]?.ask)
         assertEquals(images.map { it.first }, ask.attachments.map { it.id })
@@ -116,7 +113,7 @@ class HeldQuestionIngressTest {
         val request = requestFor(id)
         model.receive(host, message("attachment.data", "attachment" to request.getString("attachment"),
             "offset" to request.getLong("offset"), "size" to bytes.size,
-            "data" to Base64.getEncoder().encodeToString(bytes)))
+            "data" to Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)))
         val key = AttachmentKey(host, id)
         settle { model.files[key] is FileState.Ready }
         assertArrayEquals(bytes, (model.files[key] as FileState.Ready).file.readBytes())
@@ -136,7 +133,8 @@ class HeldQuestionIngressTest {
         compose.onNodeWithText("Image 2 of 3").assertIsDisplayed()
 
         val failure = "Attachment not found"
-        model.receive(host, message("error", "of" to requestFor("held-detail").getString("id"), "message" to failure))
+        model.receive(host, message("error", "of" to requestFor("held-detail").getString("id"),
+            "code" to "not_found", "message" to failure))
         assertEquals(FileState.Failed(failure), model.files[AttachmentKey(host, "held-detail")])
         compose.onNodeWithText("Attachment unavailable").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Image 2 of 3").assertIsDisplayed()
@@ -150,9 +148,11 @@ class HeldQuestionIngressTest {
         compose.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("final.png").assertIsDisplayed()
         compose.onNodeWithText("Approve").performScrollTo().assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithText("Request changes").performScrollTo().assertIsDisplayed().assertIsEnabled()
-        assertEquals(setOf("held-overview", "held-detail", "held-final"),
-            bridge.ofType("attachment.get").map { it.getString("attachment") }.toSet())
+        assertRequestChangesCanBeSent()
+        compose.runOnIdle {
+            assertEquals(listOf("held-overview", "held-detail", "held-final"),
+                bridge.ofType("attachment.get").map { it.getString("attachment") })
+        }
     }
 
     @Test fun received_question_without_attachments_can_send_an_ordinary_choice() {
@@ -160,6 +160,11 @@ class HeldQuestionIngressTest {
         compose.onNodeWithText("Image ", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Attachment unavailable").assertDoesNotExist()
         compose.onNodeWithText("Approve").performScrollTo().assertIsDisplayed().assertIsEnabled()
+        assertRequestChangesCanBeSent()
+        assertTrue(bridge.ofType("attachment.get").isEmpty())
+    }
+
+    private fun assertRequestChangesCanBeSent() {
         compose.onNodeWithText("Request changes").performScrollTo().assertIsDisplayed().assertIsEnabled().performClick()
         val answer = bridge.ofType("held_task.answer").single()
         assertEquals(task, answer.getString("task"))
@@ -167,6 +172,5 @@ class HeldQuestionIngressTest {
         assertEquals(1L, answer.getLong("revision"))
         assertEquals("choice", answer.getJSONObject("answer").getString("kind"))
         assertEquals(1, answer.getJSONObject("answer").getInt("index"))
-        assertTrue(bridge.ofType("attachment.get").isEmpty())
     }
 }
