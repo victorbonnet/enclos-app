@@ -618,11 +618,10 @@ private fun Modifier.branch(color: Color, last: Boolean) = drawBehind {
 /**
  * An agent in the inbox: its initial (pulsing while it works), its name,
  * then working (the wave) or how long ago it last said something, and a
- * chevron; under the name, its Home's last message on one line or the agent's
- * current activity, and Home's unread count. A known current task keeps the
- * message visible when there is one. Tapping the row opens its Home; a long
- * press opens its [menu]. With
- * conversations under it, the tree's trunk starts below the initial.
+ * chevron. Under the name, the row shows Home's last message on one line
+ * and Home's unread count. Activity can fill the preview when Home has no
+ * message. Tapping the row opens its Home and a long press opens its [menu].
+ * With conversations under it, the tree's trunk starts below the initial.
  */
 @Composable
 private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, narrowed: Boolean, branches: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
@@ -684,7 +683,7 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                 val at = working.firstOrNull()
                 val shown = entry.homeMatch ?: last
                 val knownTask = model.activeTask(entry.address) != null
-                val showActivity = entry.homeMatch == null && (shown == null || !knownTask)
+                val showActivity = shown == null
                 val text = when {
                     showActivity && at != null -> model.doing(at.id) ?: "working"
                     showActivity && activity != null && (!knownTask || narrowed) -> activity.label ?: "working"

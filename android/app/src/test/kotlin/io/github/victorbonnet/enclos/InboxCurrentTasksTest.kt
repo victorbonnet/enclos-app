@@ -142,7 +142,7 @@ class InboxCurrentTasksTest {
                 JSONObject().put("agent", "org/designer").put("since", now)
                     .put("doing", JSONArray(listOf(JSONObject().put("kind", "routine").put("routine", "daily")))),
             )
-            compose.onNodeWithText("running a routine").assertExists()
+            compose.onNodeWithText("running a routine").assertDoesNotExist()
             compose.onNodeWithText("Build green.").assertExists()
             compose.onNodeWithText("working on a task").assertDoesNotExist()
 
@@ -152,8 +152,8 @@ class InboxCurrentTasksTest {
 
             assertEquals(engineerTask, model.activeTask("$host/org/engineer"))
             assertNull(model.activeTask("$host/org/designer"))
-            compose.onNodeWithText("terminal").assertExists()
-            compose.onNodeWithText("Mocks ready.").assertDoesNotExist()
+            compose.onNodeWithText("terminal", useUnmergedTree = true).assertDoesNotExist()
+            compose.onNode(hasText("Designer") and hasText("Mocks ready.") and hasText("working")).assertExists()
             compose.onNode(hasText("Build green.") and hasText("working")).assertExists()
             compose.onNodeWithText("build", useUnmergedTree = true).assertDoesNotExist()
             assertTrue(topOf("Designer") < topOf("PM"))
