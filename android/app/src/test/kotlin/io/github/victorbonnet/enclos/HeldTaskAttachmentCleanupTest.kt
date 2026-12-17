@@ -17,6 +17,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.TimeUnit
@@ -31,6 +32,7 @@ class HeldTaskAttachmentCleanupTest {
         app = ApplicationProvider.getApplicationContext()
         File(app.cacheDir, "attachments").deleteRecursively()
         model = fixtureModel()
+        model.decodeAttachmentBytes = { Base64.getDecoder().decode(it) }
     }
 
     @After fun end() {
@@ -42,8 +44,20 @@ class HeldTaskAttachmentCleanupTest {
         model.paired.add(fixtureHost(host))
         lateinit var socket: FakeBridge
         model.connect(fixtureHost(host)) { socket = FakeBridge(it) }
-        deliver(socket, "authenticated", "person" to "fixture-person", "capabilities" to JSONArray(listOf(HELD_TASK_ANSWER)))
+        deliver(socket, "authenticated", "person" to "fixture-person", "capabilities" to JSONArray(listOf(HELD_TASK_ANSWER, HELD_TASK_ATTACHMENTS)))
         return socket
+    }
+
+    private fun deliverAttachmentData(bridge: FakeBridge, attachment: Attachment, text: String) {
+        val bytes = text.toByteArray()
+        deliver(
+            bridge,
+            "attachment.data",
+            "attachment" to attachment.id,
+            "offset" to 0L,
+            "size" to bytes.size.toLong(),
+            "data" to Base64.getEncoder().encodeToString(bytes),
+        )
     }
 
     private fun deliver(bridge: FakeBridge, type: String, vararg fields: Pair<String, Any?>) {
@@ -306,5 +320,204 @@ class HeldTaskAttachmentCleanupTest {
         assertEquals(setOf(msgAtt.id, heldAtt.id), store.attachmentIds("mac", "home.lab.main").toSet())
         assertEquals(setOf(msgAtt.id, heldAtt.id), store.attachmentIds("mac").toSet())
         assertTrue(store.attachmentIds("mac", "home.lab.other").isEmpty())
+    }
+
+    @Test fun forgetting_and_repairing_same_host_allows_fetching_previously_known_attachment_id() {
+        val firstBridge = openHost("mac")
+        val heldAtt = Attachment("held-repair-1", "text/plain", "plan.txt", 13)
+        val msgAtt = Attachment("msg-repair-1", "text/plain", "log.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_repair", heldAtt)
+
+        deliverMessageWithAttachment(firstBridge, "home.lab.main", 1, msgAtt)
+        deliver(firstBridge, "held_task", "held_task" to card.json())
+        drain()
+
+        val oldHeldFile = seedCachedFile("mac", heldAtt, "old-held-data")
+        val oldMsgFile = seedCachedFile("mac", msgAtt, "old-msg-bytes")
+        fetchReady("mac", heldAtt, oldHeldFile)
+        fetchReady("mac", msgAtt, oldMsgFile)
+
+        assertTrue(model.forgetHost("mac"))
+        drain()
+        assertNull(model.files[AttachmentKey("mac", heldAtt.id)])
+        assertNull(model.files[AttachmentKey("mac", msgAtt.id)])
+        assertFalse(cacheFolder("mac", heldAtt.id).exists())
+        assertFalse(cacheFolder("mac", msgAtt.id).exists())
+
+        // Re-pair/reconnect the same host name in the same AppModel process.
+        val repairedBridge = openHost("mac")
+        deliverMessageWithAttachment(repairedBridge, "home.lab.main", 1, msgAtt)
+        deliver(repairedBridge, "held_task", "held_task" to card.json())
+        drain()
+
+        model.fetchHeldAttachment(card, heldAtt, replaceCached = false)
+        model.fetch("mac", msgAtt)
+        drain()
+
+        val askedIds = repairedBridge.ofType("attachment.get").map { it.getString("attachment") }.toSet()
+        assertEquals("re-paired host requests previously known attachment IDs", setOf(heldAtt.id, msgAtt.id), askedIds)
+
+        deliverAttachmentData(repairedBridge, heldAtt, "new-held-data")
+        deliverAttachmentData(repairedBridge, msgAtt, "new-msg-bytes")
+        drain()
+
+        val expectedHeld = File(cacheFolder("mac", heldAtt.id), Attachments.fileName(heldAtt.name))
+        val expectedMsg = File(cacheFolder("mac", msgAtt.id), Attachments.fileName(msgAtt.name))
+        assertEquals(FileState.Ready(expectedHeld), model.files[AttachmentKey("mac", heldAtt.id)])
+        assertEquals(FileState.Ready(expectedMsg), model.files[AttachmentKey("mac", msgAtt.id)])
+        assertEquals("new-held-data", expectedHeld.readText())
+        assertEquals("new-msg-bytes", expectedMsg.readText())
+    }
+
+    @Test fun stale_old_pairing_queued_write_does_not_overwrite_repaired_host_fetch() {
+        val oldBridge = openHost("mac")
+        val heldAtt = Attachment("held-stale-write-1", "text/plain", "brief.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_stale_write", heldAtt)
+
+        deliver(oldBridge, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
+        deliver(oldBridge, "held_task", "held_task" to card.json())
+        drain()
+
+        model.fetch("mac", heldAtt)
+        drain()
+        assertTrue("old pairing requested attachment", oldBridge.ofType("attachment.get").any { it.getString("attachment") == heldAtt.id })
+
+        val disk = model.field<ExecutorService>("disk")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gate = disk.submit {
+            entered.countDown()
+            check(release.await(15, TimeUnit.SECONDS)) { "disk gate was not released" }
+        }
+        val repairedBridge: FakeBridge
+        try {
+            assertTrue("disk executor reached the gate", entered.await(5, TimeUnit.SECONDS))
+            // Queue a disk write from the old pairing while disk is blocked.
+            deliverAttachmentData(oldBridge, heldAtt, "old-secret-00")
+
+            // Forget and re-pair the same host before the old pairing's disk write runs.
+            assertTrue(model.forgetHost("mac"))
+            repairedBridge = openHost("mac")
+            deliver(repairedBridge, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
+            deliver(repairedBridge, "held_task", "held_task" to card.json())
+            model.fetchHeldAttachment(card, heldAtt, replaceCached = false)
+        } finally {
+            release.countDown()
+        }
+        gate.get(5, TimeUnit.SECONDS)
+        drain()
+
+        assertTrue(
+            "re-paired host requested attachment instead of adopting old pairing's queued write",
+            repairedBridge.ofType("attachment.get").any { it.getString("attachment") == heldAtt.id },
+        )
+        assertTrue(
+            "stale old write must not mark new pairing Ready",
+            model.files[AttachmentKey("mac", heldAtt.id)] is FileState.Loading,
+        )
+
+        deliverAttachmentData(repairedBridge, heldAtt, "new-paired-ok")
+        drain()
+
+        val expectedFile = File(cacheFolder("mac", heldAtt.id), Attachments.fileName(heldAtt.name))
+        assertEquals(FileState.Ready(expectedFile), model.files[AttachmentKey("mac", heldAtt.id)])
+        assertEquals("new-paired-ok", expectedFile.readText())
+    }
+
+    @Test fun stale_old_pairing_ui_callback_does_not_repopulate_files_after_repair() {
+        val oldBridge = openHost("mac")
+        val heldAtt = Attachment("held-stale-ui-1", "text/plain", "ui.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_stale_ui", heldAtt)
+
+        deliver(oldBridge, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
+        deliver(oldBridge, "held_task", "held_task" to card.json())
+        drain()
+
+        model.fetch("mac", heldAtt)
+        drain()
+        assertTrue(oldBridge.ofType("attachment.get").any { it.getString("attachment") == heldAtt.id })
+
+        // Deliver old pairing's data and let disk finish and post its ui{} callback, without idling main Looper yet.
+        deliverAttachmentData(oldBridge, heldAtt, "old-secret-00")
+        model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
+
+        // Forget and immediately re-pair; openHost idles main Looper so the stale ui{} callback executes.
+        assertTrue(model.forgetHost("mac"))
+        openHost("mac")
+        drain()
+
+        assertNull("stale ui callback from old pairing must not repopulate files after re-pair", model.files[AttachmentKey("mac", heldAtt.id)])
+        assertFalse("forgotten host's old cache dir is removed", cacheFolder("mac", heldAtt.id).exists())
+    }
+
+    @Test fun stale_forget_saving_cleanup_does_not_delete_repaired_host_fetched_file() {
+        val oldBridge = openHost("mac")
+        val msgAtt = Attachment("msg-late-saving-1", "text/plain", "report.txt", 13)
+        deliverMessageWithAttachment(oldBridge, "home.lab.main", 1, msgAtt)
+        drain()
+
+        // Evict in-memory lines so forgetHost relies on saving/store.attachmentIds("mac") for msgAtt.
+        model.lines.remove("home.lab.main")
+
+        val saving = model.field<ExecutorService>("saving")
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val gate = saving.submit {
+            entered.countDown()
+            check(release.await(15, TimeUnit.SECONDS)) { "saving gate was not released" }
+        }
+        val expectedFile = File(cacheFolder("mac", msgAtt.id), Attachments.fileName(msgAtt.name))
+        try {
+            assertTrue("saving executor reached the gate", entered.await(5, TimeUnit.SECONDS))
+            assertTrue(model.forgetHost("mac"))
+
+            // Re-pair and fetch the same attachment ID before forgetHost's saving cleanup runs.
+            val repairedBridge = openHost("mac")
+            deliverMessageWithAttachment(repairedBridge, "home.lab.main", 1, msgAtt)
+            model.fetch("mac", msgAtt)
+            model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+
+            deliverAttachmentData(repairedBridge, msgAtt, "new-paired-ok")
+            model.field<ExecutorService>("disk").submit {}.get(5, TimeUnit.SECONDS)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(FileState.Ready(expectedFile), model.files[AttachmentKey("mac", msgAtt.id)])
+            assertEquals("new-paired-ok", expectedFile.readText())
+        } finally {
+            release.countDown()
+        }
+        gate.get(5, TimeUnit.SECONDS)
+        drain()
+
+        assertEquals("re-paired host's file state must survive old forgetHost saving cleanup", FileState.Ready(expectedFile), model.files[AttachmentKey("mac", msgAtt.id)])
+        assertTrue("re-paired host's cached file must not be deleted by old forgetHost cleanup", expectedFile.isFile)
+        assertEquals("new-paired-ok", expectedFile.readText())
+    }
+
+    @Test fun conversation_deletion_retirement_survives_normal_reconnect() {
+        val bridge = openHost("mac")
+        val heldAtt = Attachment("held-del-reconn-1", "text/plain", "gone.txt", 13)
+        val card = heldCard("mac", "home.lab.main", "t_del_reconn", heldAtt)
+
+        deliver(bridge, "conversation", "conversation" to "home.lab.main", "agent" to "lab/main", "home" to true)
+        deliver(bridge, "held_task", "held_task" to card.json())
+        drain()
+
+        val cached = seedCachedFile("mac", heldAtt)
+        fetchReady("mac", heldAtt, cached)
+
+        deliver(bridge, "conversation.deleted", "conversation" to "home.lab.main")
+        drain()
+
+        // Normal reconnect (same pairing, not forgotten).
+        lateinit var reconnected: FakeBridge
+        model.connect(fixtureHost("mac")) { reconnected = FakeBridge(it) }
+        deliver(reconnected, "authenticated", "person" to "fixture-person", "capabilities" to JSONArray(listOf(HELD_TASK_ANSWER, HELD_TASK_ATTACHMENTS)))
+
+        model.fetch("mac", heldAtt)
+        drain()
+        assertNull("conversation deletion retirement stays effective after normal reconnect", model.files[AttachmentKey("mac", heldAtt.id)])
+        assertFalse(cacheFolder("mac", heldAtt.id).exists())
+        assertTrue(reconnected.ofType("attachment.get").isEmpty())
     }
 }
