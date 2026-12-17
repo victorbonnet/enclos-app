@@ -91,6 +91,8 @@ class CurrentTasksScreenshotTest {
         try {
             val file = compose.drawn("current-tasks-inbox", Look(Phone.Small, false)) { Screens(model) { _, _ -> } }
             compose.onNodeWithText(running.title).assertDoesNotExist()
+            compose.onNodeWithText("The release candidate is ready.").assertExists()
+            compose.onNodeWithText("working on a task").assertDoesNotExist()
             compose.onNodeWithText("Needs you").assertExists()
             compose.onNodeWithText("Release checks").performClick()
             compose.onNodeWithText(done.title).assertExists()

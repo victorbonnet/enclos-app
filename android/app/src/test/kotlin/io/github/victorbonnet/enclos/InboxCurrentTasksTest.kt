@@ -126,16 +126,23 @@ class InboxCurrentTasksTest {
             assertTrue(topOf("Designer") < topOf("PM"))
             assertTrue(topOf("PM") < topOf("Engineer"))
             compose.onNodeWithText("2 more conversations").assertExists()
+            compose.onNodeWithText("Build green.").assertExists() // ordinary no-task Home control
 
-            // Start a running task in Weather in Lyon.
-            val running = task("t1", title = "Check Lyon forecast", conversation = "c-weather", state = TaskState.Running, since = now - 12 * 60)
+            // Keep the running task in PM's folded conversation.
+            val running = task("t1", since = now - 12 * 60)
             model.tasks.received(running)
-            model.activities.received(host, activityMessage("org/pm", "t1"))
+            model.activities.received(host, activityMessage(running.assignee, running.id))
+            val engineerTask = task("t-engineer", assignee = "org/engineer", title = "Review the build", conversation = null)
+            model.tasks.received(engineerTask)
+            model.activities.received(host, activityMessage(engineerTask.assignee, engineerTask.id))
             compose.waitForIdle()
 
+            assertEquals(engineerTask, model.activeTask("$host/org/engineer"))
             assertTrue(topOf("Designer") < topOf("PM"))
             assertTrue(topOf("PM") < topOf("Engineer"))
-            compose.onNodeWithText("Check Lyon forecast").assertDoesNotExist()
+            compose.onNodeWithText("Build green.").assertExists()
+            compose.onNodeWithText(engineerTask.title).assertDoesNotExist()
+            compose.onNodeWithText(running.title).assertDoesNotExist()
             compose.onNodeWithText("Weather in Lyon").assertDoesNotExist()
             compose.onNodeWithText("2 more conversations").assertExists()
             compose.onNodeWithText("2 more conversations").performClick()

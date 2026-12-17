@@ -680,11 +680,9 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
                 if (onOpen != null) Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
             }
             Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val at = working.firstOrNull()
                 val shown = entry.homeMatch ?: last
                 val text = when {
-                    at != null && entry.homeMatch == null -> model.doing(at.id) ?: "working"
-                    activity != null && entry.homeMatch == null -> activity.label ?: "working"
+                    // Current-task details live in Agents; keep Inbox's communication preview visible.
                     shown == null -> if (home != null) "Routines and the agent's notices come here." else ""
                     shown.from == "agent" -> remember(shown.text) { words(shown) }
                     else -> "You: ${shown.text}"
