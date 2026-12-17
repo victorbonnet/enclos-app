@@ -2,6 +2,7 @@ package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -39,7 +40,7 @@ class AgentsCountScreenshotTest {
 
     private val host = "studio"
 
-    private fun fixture(paired: Boolean): AppModel {
+    private fun fixture(paired: Boolean, working: Int = 2): AppModel {
         val model = fixtureModel()
         if (!paired) return model
         FakeBridge().attach(model, host)
@@ -47,7 +48,7 @@ class AgentsCountScreenshotTest {
         listOf("Engineer", "Designer", "Reviewer", "Assistant").forEachIndexed { i, label ->
             val name = "lab/${label.lowercase()}"
             model.agents.add(Agent(host, name, "hermes", emptyList(), displayName = label))
-            if (i < 2) {
+            if (i < working) {
                 val conversation = Conversation(host, name, "fixture-$i", home = true)
                 model.conversations.add(conversation)
                 model.typing[conversation.id] = true
@@ -68,7 +69,7 @@ class AgentsCountScreenshotTest {
     ) {
         val folder = screenshotFolder()
         assumeTrue("run through `just screenshots`", folder != null)
-        val model = fixture(paired)
+        val model = fixture(paired, working)
         try {
             RuntimeEnvironment.setQualifiers("+${phone.qualifiers}")
             RuntimeEnvironment.setFontScale(fontScale)
@@ -78,6 +79,13 @@ class AgentsCountScreenshotTest {
             if (workingOnly) compose.onNodeWithText("Working only").performClick()
             if (query.isNotEmpty()) compose.onNodeWithContentDescription("Search sandboxes and agents").performTextInput(query)
             compose.waitForIdle()
+            if (frame.startsWith("08-")) {
+                compose.onNodeWithContentDescription("0 working, agents shown at work").assertExists().assertIsDisplayed()
+                compose.onNodeWithText("Engineer").assertExists()
+                compose.onNodeWithText("Designer").assertExists()
+                compose.onNodeWithText("Reviewer").assertExists()
+                compose.onNodeWithText("Assistant").assertExists()
+            }
             val file = File(folder, "agents-count/agents-count-$frame.png")
             file.parentFile!!.mkdirs()
             compose.onRoot().captureRoboImage(file.path)
