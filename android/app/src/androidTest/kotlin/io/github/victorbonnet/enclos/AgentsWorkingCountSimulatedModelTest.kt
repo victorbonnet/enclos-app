@@ -512,7 +512,7 @@ class AgentsWorkingCountSimulatedModelTest {
          * [APP_FOLDERS] exists, and every file in them by path, SHA-256 of
          * its bytes; this run's prefixed preferences and its own folder
          * ([IsolatedData.root], under `cache`) left out. Covers [AppStores]'
-         * list (`agent-goals` included) and more.
+         * complete declared list and more.
          */
         fun appData(): Map<String, String> {
             val root = data.root.canonicalFile

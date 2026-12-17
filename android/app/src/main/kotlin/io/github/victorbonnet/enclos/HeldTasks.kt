@@ -366,11 +366,24 @@ fun keptHeldTasks(
 }
 
 /**
- * The card to keep of [current] and [incoming]: the higher bridge revision, the current one
- * on a tie, so a delayed broadcast, a sync or a cache load never brings back an older state.
+ * Keep the higher bridge revision, or the current card on a tie. Negotiating attachments
+ * can restore metadata to an exact text-only projection of the same revision (ADR 0094).
  */
-fun newestHeldTask(current: HeldTask?, incoming: HeldTask): HeldTask =
-    if (current == null || current.key != incoming.key || incoming.revision > current.revision) incoming else current
+fun newestHeldTask(current: HeldTask?, incoming: HeldTask): HeldTask {
+    if (current == null || current.key != incoming.key || incoming.revision > current.revision) return incoming
+    if (incoming.revision != current.revision) return current
+    val legacy = incoming.ask?.legacyAttachmentProjection() ?: return current
+    return if (incoming.copy(ask = legacy) == current) incoming else current
+}
+
+private fun HeldTaskAsk.legacyAttachmentProjection(): HeldTaskAsk? {
+    if (attachments.isEmpty()) return null
+    val warning = "Files cannot be shown with this question."
+    val context = blocked.lineSequence().filter { it.trim() != warning }.joinToString("\n")
+    val kept = heldCut(context, MAX_HELD_BLOCKED_CHARS - warning.length - 1)
+    val projected = if (kept.isEmpty()) warning else "$warning\n$kept"
+    return copy(blocked = Visible.stripped(projected, lines = true), attachments = emptyList())
+}
 
 /**
  * For each task, the newest message of [lines] that introduced its card (`notify`, from the

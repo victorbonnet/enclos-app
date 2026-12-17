@@ -13,6 +13,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -63,6 +64,9 @@ fun HeldTaskAnswerPanel(
     showTaskTitle: Boolean = true,
     /** Actions shown above Details, in view: those of a hold the person can neither answer nor resume. */
     actions: (@Composable ColumnScope.() -> Unit)? = null,
+    attachmentStates: Map<AttachmentKey, FileState> = emptyMap(),
+    canFetchAttachments: Boolean = false,
+    fetchAttachment: (Attachment, Boolean) -> Unit = { _, _ -> },
     details: @Composable ColumnScope.() -> Unit,
 ) {
     val p = palette
@@ -109,6 +113,13 @@ fun HeldTaskAnswerPanel(
                     style = if (noQuestion) Type.small else Type.body,
                     color = if (noQuestion) p.textMuted else p.text,
                 )
+            }
+            if (card.state == HeldTaskState.Held && ask != null && ask.attachments.isNotEmpty()) {
+                key(card.key, card.revision, ask) {
+                    HeldQuestionAttachments(
+                        card.host, ask.attachments, attachmentStates, offline, canFetchAttachments, fetchAttachment,
+                    )
+                }
             }
             if (sending) {
                 RequestNotice("Waiting for ${card.host}", "Your answer is in flight to ${card.host}. Actions are paused until ${card.host} responds.")

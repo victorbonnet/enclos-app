@@ -34,6 +34,8 @@ fun message(type: String, vararg fields: Pair<String, Any?>): JSONObject {
     return o
 }
 
+internal const val HELD_TASK_ATTACHMENTS = "held_task_attachments.v1"
+
 /**
  * What this device declares in each connection's `auth`; the bridge keeps it for that connection
  * only. [HELD_TASK_DECISIONS] opts this phone into quiet held decisions (enclos ADR 0080): its
@@ -41,7 +43,10 @@ fun message(type: String, vararg fields: Pair<String, Any?>): JSONObject {
  * immediate alert for a snapshot source's held decision. An older bridge ignores the name.
  * [PAUSE_CAPABILITY] and [PAUSE_SUBSET_CAPABILITY] let it pause and resume one sandbox.
  */
-internal val DEVICE_CAPABILITIES = listOf(NATIVE_APPROVAL_SCOPES, TASK_EVENTS, HELD_TASK_DECISIONS, PAUSE_CAPABILITY, PAUSE_SUBSET_CAPABILITY)
+internal val DEVICE_CAPABILITIES = listOf(
+    NATIVE_APPROVAL_SCOPES, TASK_EVENTS, HELD_TASK_DECISIONS, PAUSE_CAPABILITY, PAUSE_SUBSET_CAPABILITY,
+    HELD_TASK_ATTACHMENTS,
+)
 
 /** The fields of the device's `auth`: its id, its signature of the handshake, and [DEVICE_CAPABILITIES]. */
 internal fun authFields(device: String, signature: String): Array<Pair<String, Any?>> =

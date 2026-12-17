@@ -390,10 +390,23 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
         list.map { JSONObject().put("id", it.id).put("mime", it.mime).put("name", it.name).put("size", it.size) },
     ).toString()
 
-    /** The ids of the files of every message kept from [host], to delete them when it is forgotten. */
-    fun attachmentIds(host: String, conversation: String? = null): List<String> =
-        readableDatabase.rawQuery("SELECT attachments FROM messages WHERE host = ? AND (? IS NULL OR conversation = ?) AND attachments IS NOT NULL", arrayOf(host, conversation, conversation)).use { c ->
-            val ids = mutableListOf<String>()
+    /** The ids of the files of every message and held task kept from [host], to delete them when it is forgotten. */
+    fun attachmentIds(host: String, conversation: String? = null): List<String> {
+        val ids = mutableListOf<String>()
+        val (messageSql, heldSql, args) = if (conversation == null) {
+            Triple(
+                "SELECT attachments FROM messages WHERE host = ? AND attachments IS NOT NULL",
+                "SELECT info FROM held_tasks WHERE host = ?",
+                arrayOf(host),
+            )
+        } else {
+            Triple(
+                "SELECT attachments FROM messages WHERE host = ? AND conversation = ? AND attachments IS NOT NULL",
+                "SELECT info FROM held_tasks WHERE host = ? AND conversation = ?",
+                arrayOf(host, conversation),
+            )
+        }
+        readableDatabase.rawQuery(messageSql, args).use { c ->
             while (c.moveToNext()) {
                 try {
                     attachments(c.getString(0)).mapTo(ids) { it.id }
@@ -401,8 +414,17 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
                     // A row that cannot be read names no file to delete.
                 }
             }
-            ids
         }
+        readableDatabase.rawQuery(heldSql, args).use { c ->
+            while (c.moveToNext()) {
+                runCatching { HeldTask.from(host, JSONObject(c.getString(0))) }
+                    .getOrNull()
+                    ?.ask?.attachments
+                    ?.mapTo(ids) { it.id }
+            }
+        }
+        return ids
+    }
 
     private fun attachments(json: String?): List<Attachment> {
         val a = JSONArray(json ?: return emptyList())
