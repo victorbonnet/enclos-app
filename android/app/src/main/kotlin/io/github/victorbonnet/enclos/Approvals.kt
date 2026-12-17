@@ -281,7 +281,7 @@ internal fun PolicyDecisions(
         val canApprove = live && !busy && request.available && consentReviewed
         val reviewReason = POLICY_REVIEW_REQUIRED.takeIf { live && !busy && request.available && !consentReviewed }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) {
+            if (request.available || deciding) Box(Modifier.weight(1f)) {
                 PrimaryButton(if (deciding) "Saving decision…" else if (request.restart) "Approve & restart" else "Approve",
                     enabled = canApprove,
                     modifier = Modifier.semantics { if (reviewReason != null) stateDescription = reviewReason }) {
@@ -363,7 +363,7 @@ internal const val POLICY_TALLER_NOTICE = "Make the window taller to answer this
 /** Under Ask why on the reduced page: asking sends nothing, and keeps a draft already written. */
 internal const val POLICY_ASK_NOTE = "Nothing is sent until you send it. A draft you wrote there is kept, and the question is not added to it."
 
-/** The state of Approve on the reduced page when the host says this scope cannot be approved from the phone. */
+/** The explanation shown when the host says this scope cannot be approved from the phone. */
 internal const val POLICY_CANNOT_APPROVE = "This scope cannot be approved from the phone."
 
 /** Under the disabled links and Close request of the reduced page while a decision is being saved ([policySaving]). */
@@ -486,6 +486,7 @@ internal fun PolicyRequestDetails(
 internal fun PolicyConsentDetails(request: PolicyRequest, agentLabel: (String) -> String) {
     val p = palette
     Text(request.title, style = Type.heading, color = p.text, modifier = Modifier.testTag(PolicyRequestTags.TITLE))
+    PolicyApprovalAvailability(request)
     Gap(12.dp)
     Text("${request.host}/${request.sandbox}", style = Type.code, color = p.textFaint)
     if (request.agent.isNotBlank()) Text("Requested by ${agentLabel("${request.host}/${request.agent}")}", style = Type.small, color = p.textMuted)
@@ -503,15 +504,19 @@ internal fun PolicyConsentDetails(request: PolicyRequest, agentLabel: (String) -
     } else if (request.scope.isNotBlank() && request.scope != request.target) {
         Text("Requested as ${Visible.revealed(request.target)}.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(top = 8.dp))
     }
-    Gap(24.dp)
-    Text("What approval changes", style = Type.name, color = p.text)
-    Gap(8.dp)
-    Text(request.change.ifBlank { "This scope cannot be approved from the phone." }, style = Type.small, color = p.textMuted)
+    if (request.change.isNotBlank() || !request.pending || request.available) {
+        Gap(24.dp)
+        Text("What approval changes", style = Type.name, color = p.text)
+        Gap(8.dp)
+        Text(request.change.ifBlank { POLICY_CANNOT_APPROVE }, style = Type.small, color = p.textMuted)
+    }
     if (request.privateAddress) Text("Includes private network addresses for this destination.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(top = 8.dp))
     if (request.restart) Text("All running work in this sandbox will stop. Its services restart under the updated policy.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(top = 8.dp))
     Gap(12.dp)
     Text("Approval is saved for the whole sandbox. Every agent learns its active policy for later work. The attempted action is not replayed automatically.", style = Type.small, color = p.textMuted)
-    request.reason?.let { Gap(12.dp); Text(it, style = Type.small, color = p.textMuted) }
+    if (!request.pending || request.available) {
+        request.reason?.let { Gap(12.dp); Text(it, style = Type.small, color = p.textMuted) }
+    }
 }
 
 /** Optional navigation and its explanations. Asking decides nothing. */
@@ -677,6 +682,15 @@ private fun PolicyField(label: String, value: String, code: Boolean = false, sel
 private fun PolicyNote(text: String) =
     Text(text, style = Type.small, color = palette.textMuted, modifier = Modifier.padding(top = 6.dp))
 
+@Composable
+private fun PolicyApprovalAvailability(request: PolicyRequest) {
+    if (request.pending && !request.available) {
+        val reason = request.reason
+        if (reason.isNullOrBlank()) PolicyNote(POLICY_CANNOT_APPROVE)
+        else PolicyField(POLICY_CANNOT_APPROVE, reason)
+    }
+}
+
 /**
  * The request and all of its consequences on the reduced page, each under its label: the consent. It says what
  * [PolicyConsentDetails] says, in the approved order (requester, attempted action, scope, policy change, reason,
@@ -686,6 +700,7 @@ private fun PolicyNote(text: String) =
 internal fun PolicyConsentFields(request: PolicyRequest, agentLabel: (String) -> String) {
     val p = palette
     Text(request.title, style = Type.heading, color = p.text, modifier = Modifier.testTag(PolicyRequestTags.TITLE).semantics { heading() })
+    PolicyApprovalAvailability(request)
     val requester = if (request.agent.isNotBlank()) agentLabel("${request.host}/${request.agent}") else "Agent unknown"
     PolicyField("Requester", "$requester · ${request.sandbox} sandbox · ${request.host}")
     if (request.agent.isBlank()) PolicyNote("The proxy records this for the sandbox; it cannot identify which agent tried it.")
@@ -698,9 +713,11 @@ internal fun PolicyConsentFields(request: PolicyRequest, agentLabel: (String) ->
     } else if (request.scope.isNotBlank() && request.scope != request.target) {
         PolicyField("Requested as", Visible.revealed(request.target), code = true, selectable = true)
     }
-    PolicyField("Policy change", request.change.ifBlank { POLICY_CANNOT_APPROVE })
+    if (request.change.isNotBlank() || !request.pending || request.available) {
+        PolicyField("Policy change", request.change.ifBlank { POLICY_CANNOT_APPROVE })
+    }
     if (request.privateAddress) PolicyField("Private address", "Includes private network addresses for this destination.")
-    request.reason?.let { PolicyField("Reason", it) }
+    if (!request.pending || request.available) request.reason?.let { PolicyField("Reason", it) }
     if (request.restart) PolicyField("Restart consequence", "All running work in this sandbox will stop. Its services restart under the updated policy.")
     PolicyField("Persistent effect", "Approval is saved for the whole sandbox. Every agent learns its active policy for later work.")
     Text("The attempted action is not replayed automatically.", style = Type.small, color = p.text, modifier = Modifier.padding(top = 10.dp))
@@ -782,15 +799,16 @@ internal fun PolicyCloseControl(request: PolicyRequest, operation: PolicyRequest
 
 /**
  * Approve (or Approve & restart) above Deny, full width: the reduced page composes them only while they fit with
- * the whole consent ([PolicyRequestPage]). [enabled] is [policyDecisionEnabled]; Approve also needs a scope the
- * phone can approve, and says so in its state when it cannot.
+ * the whole consent ([PolicyRequestPage]). [enabled] is [policyDecisionEnabled]. A scope unavailable for
+ * approval only offers Deny.
  */
 @Composable
 internal fun PolicyDecisionActions(request: PolicyRequest, enabled: Boolean, decide: (approve: Boolean) -> Unit) {
-    val canApprove = enabled && request.available
-    val why = POLICY_CANNOT_APPROVE.takeIf { !request.available }
-    PrimaryButton(if (request.restart) "Approve & restart" else "Approve", enabled = canApprove,
-        modifier = Modifier.semantics { if (why != null) stateDescription = why }) { if (canApprove) decide(true) }
+    if (request.available) {
+        PrimaryButton(if (request.restart) "Approve & restart" else "Approve", enabled = enabled) {
+            if (enabled) decide(true)
+        }
+    }
     ActionButton("Deny", Modifier.fillMaxWidth(), enabled = enabled, wrap = true) { if (enabled) decide(false) }
 }
 
