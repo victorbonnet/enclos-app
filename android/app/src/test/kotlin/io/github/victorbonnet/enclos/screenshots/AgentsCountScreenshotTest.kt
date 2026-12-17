@@ -1,11 +1,9 @@
 package io.github.victorbonnet.enclos.screenshots
 
 import android.app.Application
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -30,10 +28,8 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 
 /**
- * The agents view's working count, drawn from the app's own screens for the
- * five approved frames (design t_73840961, `v2/01`, `02`, `03`, `15`, `16`):
- * 4 agents, 2 working, on a small phone in the light theme. Drawn only under
- * `just screenshots`; what the count does is checked by AgentsWorkingCountTest.
+ * Draft frames for task t_b2f1cd9e: the existing Agents screen with only the
+ * working count changed. Fake roster data; drawn under `just screenshots`.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -60,19 +56,26 @@ class AgentsCountScreenshotTest {
         return model
     }
 
-    private fun draw(frame: String, paired: Boolean = true, open: Boolean = false, workingOnly: Boolean = false, query: String = "", fontScale: Float = 1f) {
+    private fun draw(
+        frame: String,
+        paired: Boolean = true,
+        workingOnly: Boolean = false,
+        query: String = "",
+        fontScale: Float = 1f,
+        dark: Boolean = false,
+        phone: Phone = Phone.Small,
+        working: Int = 2,
+    ) {
         val folder = screenshotFolder()
         assumeTrue("run through `just screenshots`", folder != null)
         val model = fixture(paired)
         try {
-            RuntimeEnvironment.setQualifiers("+${Phone.Small.qualifiers}")
+            RuntimeEnvironment.setQualifiers("+${phone.qualifiers}")
             RuntimeEnvironment.setFontScale(fontScale)
-            compose.setContent { EnclosTheme(dark = false) { Screens(model) { _, _ -> } } }
+            compose.setContent { EnclosTheme(dark = dark) { Screens(model) { _, _ -> } } }
             compose.onNodeWithContentDescription("Agents").performClick()
             compose.waitForIdle()
-            val working = if (paired) 2 else 0
-            if (open) compose.onNodeWithContentDescription("$working working, agents shown at work").performClick()
-            if (workingOnly) compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Switch)).performClick()
+            if (workingOnly) compose.onNodeWithText("Working only").performClick()
             if (query.isNotEmpty()) compose.onNodeWithContentDescription("Search sandboxes and agents").performTextInput(query)
             compose.waitForIdle()
             val file = File(folder, "agents-count/agents-count-$frame.png")
@@ -85,9 +88,13 @@ class AgentsCountScreenshotTest {
         }
     }
 
-    @Test fun collapsed() = draw("01-collapsed")
-    @Test fun expanded() = draw("02-expanded", open = true)
-    @Test fun filterOn() = draw("03-filter-on", workingOnly = true)
-    @Test fun noHostLarge() = draw("15-no-host-large", paired = false, open = true, fontScale = 2f)
-    @Test fun searchEmpty() = draw("16-search-empty", workingOnly = true, query = "orchid")
+    @Test fun lightSmallFilterOff() = draw("01-light-small-off")
+    @Test fun darkSmallFilterOff() = draw("02-dark-small-off", dark = true)
+    @Test fun lightSmallFilterOn() = draw("03-light-small-on", workingOnly = true)
+    @Test fun darkLargePhoneFilterOn() = draw("04-dark-large-phone-on", workingOnly = true, dark = true, phone = Phone.Large)
+    @Test fun lightSmallLargeTextFilterOff() = draw("05-light-small-font-1_3", fontScale = 1.3f)
+    @Test fun darkSmallLargeTextFilterOn() = draw("06-dark-small-font-1_3-on", workingOnly = true, fontScale = 1.3f, dark = true)
+    @Test fun lightNoHostLargeText() = draw("07-light-no-host-large", paired = false, fontScale = 2f, working = 0)
+    @Test fun lightZeroWorkingInRoster() = draw("08-light-zero-working", working = 0)
+    @Test fun lightSearchEmptyFilterOn() = draw("09-light-search-empty-on", workingOnly = true, query = "orchid")
 }

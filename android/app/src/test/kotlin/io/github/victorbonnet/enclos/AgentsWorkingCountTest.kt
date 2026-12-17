@@ -230,36 +230,5 @@ class AgentsWorkingCountTest {
         }
     }
 
-    /** A save that is not for a configuration change (here, the test activity's) closes it. */
-    @Test
-    fun a_save_and_restore_outside_a_configuration_change_closes_the_explanation() {
-        val model = fixture()
-        try {
-            val restore = StateRestorationTester(compose)
-            restore.setContent { EnclosTheme(dark = false) { AgentsScreen(model, "", {}, {}, {}, {}, {}) } }
-            count(2).performClick()
-            count(2).assertState("Expanded")
-            restore.emulateSavedInstanceStateRestore()
-            count(2).assertState("Collapsed")
-            explanation().assertCountEquals(0)
-        } finally {
-            model.endFixture()
-        }
-    }
 
-    /** Recreated for a configuration change, the choice comes back as it was. */
-    @Test
-    fun a_configuration_change_keeps_the_choice() {
-        val restore = StateRestorationTester(compose)
-        restore.setContent {
-            var open by rememberWorkExplained(kept = { true })
-            Column {
-                Button(onClick = { open = !open }) { Text(if (open) "Open" else "Closed") }
-            }
-        }
-        compose.onNodeWithText("Closed").performClick()
-        compose.onNodeWithText("Open").assertExists()
-        restore.emulateSavedInstanceStateRestore()
-        compose.onNodeWithText("Open").assertExists()
-    }
 }

@@ -1230,14 +1230,12 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
         }
     }
     val workingOnly by model.agentsWorkingOnly
-    // Held here, above the list, so scrolling the header away and back keeps it.
-    var explained by rememberWorkExplained()
     if (model.paired.isEmpty()) {
         // Scrolls, so large text with the explanation open still reaches Pair a host; clear of the
         // glass bars at either end of the scroll: the header below the top one, the action above the bottom one.
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room)) {
             // Nothing listed yet: the total and the count say so, with no Working only to choose.
-            AgentsHeader(0, 0, explained, { explained = it }, workingOnly = null, onWorkingOnly = {})
+            AgentsHeader(total = 0, working = 0, workingOnly = null, onWorkingOnly = {})
             Empty("No host yet.", "On a host, run enclos app serve, then enclos app pair, and scan its code.", "Pair a host →", pair, fill = false)
         }
         return
@@ -1277,7 +1275,7 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) {
         // The total and the switch scroll with the list, so large text reaches every row.
         item(key = "agents-header") {
-            AgentsHeader(view.total, working, explained, { explained = it }, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
+            AgentsHeader(view.total, working, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))
         }
         view.hosts.forEach { group ->
             val host = group.host
@@ -1361,20 +1359,16 @@ internal const val WORK_EXPLANATION = "Shows work reported to this app. Offline 
 
 /**
  * The top of the agents view: [total], the agents this phone lists, with
- * [working], those of them shown at work, under it as a button opening or
- * closing [WORK_EXPLANATION] ([explained]); and the labelled Working only
- * switch (none when [workingOnly] is null, before a host is paired). While
- * Working only is on the explanation shows, once, and the count cannot be
- * tapped; switched off, it is open or closed as the person left it. The
- * switch and its label are one control; the total with its count and the
- * switch share a line where they fit, else stack.
+ * [working], those of them shown at work, beneath it as quiet text with the
+ * static [WORK_EXPLANATION] below; and the labelled Working only switch. The
+ * count and its explanation are informational, not a control. The switch and
+ * its label are one control; the total/count and switch share a line where
+ * they fit, else stack.
  */
 @Composable
 internal fun AgentsHeader(
     total: Int,
     working: Int,
-    explained: Boolean,
-    onExplained: (Boolean) -> Unit,
     workingOnly: Boolean?,
     onWorkingOnly: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -1389,7 +1383,12 @@ internal fun AgentsHeader(
                     color = p.text,
                     modifier = Modifier.padding(top = 12.dp).clearAndSetSemantics { contentDescription = "${agentCount(total)} total" },
                 )
-                WorkingCount(working, explained, onExplained, held = workingOnly == true)
+                Text(
+                    "$working working",
+                    style = Type.small,
+                    color = p.textMuted,
+                    modifier = Modifier.clearAndSetSemantics { contentDescription = "$working working, agents shown at work" },
+                )
             }
             if (workingOnly != null) {
                 Row(
@@ -1405,75 +1404,13 @@ internal fun AgentsHeader(
                 }
             }
         }
-        // One line for both: the count open, or Working only on.
-        if (explained || workingOnly == true) {
-            Text(
-                WORK_EXPLANATION,
-                style = Type.small,
-                color = p.textMuted,
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
-            )
-        }
+        Text(
+            WORK_EXPLANATION,
+            style = Type.small,
+            color = p.textMuted,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 8.dp),
+        )
     }
-}
-
-/**
- * `N working`, outlined, with the info mark and a chevron: a button at least
- * 48 dp each way opening or closing the explanation below the header. While
- * Working only shows that explanation ([held]) it cannot be tapped, has no
- * outline, its mark goes quiet, and its chevron is hidden but keeps its room,
- * so the header keeps its layout; its spoken state says why.
- */
-@Composable
-private fun WorkingCount(working: Int, explained: Boolean, onExplained: (Boolean) -> Unit, held: Boolean) {
-    val p = palette
-    Row(
-        Modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-            .clip(Shapes.pill)
-            .then(if (held) Modifier else Modifier.background(if (explained) p.surface else Color.Transparent).border(1.dp, p.accent, Shapes.pill))
-            .clickable(
-                enabled = !held,
-                role = Role.Button,
-                onClickLabel = if (held) null else if (explained) "Collapse work count explanation" else "Expand work count explanation",
-            ) { onExplained(!explained) }
-            .semantics {
-                contentDescription = "$working working, agents shown at work"
-                stateDescription = when {
-                    held -> "Shown while Working only is on"
-                    explained -> "Expanded"
-                    else -> "Collapsed"
-                }
-            }
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        Text("$working working", style = Type.label, color = p.text, modifier = Modifier.clearAndSetSemantics {})
-        Glyph(InfoGlyph, if (held) p.textMuted else p.accent, size = 18.dp)
-        Glyph(Glyphs.chevron, p.textMuted, Modifier.alpha(if (held) 0f else 1f).rotate(if (explained) -90f else 90f), size = 14.dp)
-    }
-}
-
-/** An outlined circle around an `i`, in the line glyphs' 2px stroke: what explains the count. */
-private val InfoGlyph = ImageVector.Builder("info", 24.dp, 24.dp, 24f, 24f).apply {
-    addPath(addPathNodes("M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0z M12 11v6 M12 7v2"), stroke = SolidColor(Color.Black), strokeLineWidth = 2f)
-}.build()
-
-/**
- * Whether the working count's explanation is open. Kept through a
- * configuration change ([kept] says the activity is only being recreated);
- * any other save (a page opened over the view, the lock, the process ending)
- * closes it, so the person finds it closed when they come back.
- */
-@Composable
-internal fun rememberWorkExplained(kept: () -> Boolean = recreating()): MutableState<Boolean> =
-    rememberSaveable(saver = Saver(save = { kept() && it.value }, restore = { mutableStateOf(it) })) { mutableStateOf(false) }
-
-/** Whether the activity is going only to come back at once, for a configuration change. */
-@Composable
-private fun recreating(): () -> Boolean {
-    val activity = LocalActivity.current
-    return { activity?.isChangingConfigurations == true }
 }
 
 /**
