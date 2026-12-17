@@ -12,6 +12,7 @@ import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -122,7 +123,7 @@ class InboxCurrentTasksTest {
             }
             compose.waitForIdle()
 
-            // Before raise: Designer above PM above Engineer; folded line says "2 more conversations".
+            // Before any task starts, the agent rows follow message recency.
             assertTrue(topOf("Designer") < topOf("PM"))
             assertTrue(topOf("PM") < topOf("Engineer"))
             compose.onNodeWithText("2 more conversations").assertExists()
@@ -135,12 +136,23 @@ class InboxCurrentTasksTest {
             val engineerTask = task("t-engineer", assignee = "org/engineer", title = "Review the build", conversation = null)
             model.tasks.received(engineerTask)
             model.activities.received(host, activityMessage(engineerTask.assignee, engineerTask.id))
-            model.activities.received(host, JSONObject().put("agent", "org/designer").put("since", now).put("doing", JSONArray(listOf(JSONObject().put("kind", "answering").put("conversation", "home.org.designer")))))
+            model.activities.received(
+                host,
+                JSONObject().put("agent", "org/designer").put("since", now)
+                    .put("doing", JSONArray(listOf(JSONObject().put("kind", "routine").put("routine", "daily")))),
+            )
+            compose.onNodeWithText("running a routine").assertExists()
+            compose.onNodeWithText("Build green.").assertExists()
+            compose.onNodeWithText("working on a task").assertDoesNotExist()
+
+            model.steps["home.org.engineer"] = listOf(Step("step-engineer", "build", null))
+            model.steps["home.org.designer"] = listOf(Step("step-home", "terminal", null))
             compose.waitForIdle()
 
             assertEquals(engineerTask, model.activeTask("$host/org/engineer"))
-            assertEquals("answering", model.activityOf("$host/org/designer")?.label)
-            compose.onNodeWithText("answering").assertExists()
+            assertNull(model.activeTask("$host/org/designer"))
+            compose.onNodeWithText("terminal").assertExists()
+            compose.onNodeWithText("build").assertDoesNotExist()
             assertTrue(topOf("Designer") < topOf("PM"))
             assertTrue(topOf("PM") < topOf("Engineer"))
             compose.onNodeWithText("Build green.").assertExists()
