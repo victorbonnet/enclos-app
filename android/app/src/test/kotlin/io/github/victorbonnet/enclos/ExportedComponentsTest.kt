@@ -198,5 +198,5 @@ class ExportedComponentsTest {
         priority: Int,
     ) = "actions=${actions.sorted()} categories=${categories.sorted()} schemes=${schemes.sorted()} " +
         "authorities=${authorities.sorted()} paths=${paths.sorted()} schemeSpecificParts=${schemeSpecificParts.sorted()} " +
-        "types=${types.sorted()} uriRelativeFilterGroups=${uriRelativeFilterGroups.sorted()} priority=$priority"
+        "types=${types.sorted()} uriRelativeFilterGroups=$uriRelativeFilterGroups priority=$priority"
 }
