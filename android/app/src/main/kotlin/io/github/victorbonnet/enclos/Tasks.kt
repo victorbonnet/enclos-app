@@ -26,7 +26,8 @@ data class TaskKey(val host: String, val sandbox: String, val id: String)
  * A task, as a host's bridge reports it to the host's person: work an
  * agent does outside a conversation's answer, which its runtime tracks
  * until it ends. Every text comes from the sandbox: shown as plain text,
- * on one line, never as markdown or links.
+ * never as markdown or links; screens may wrap it to fit their available
+ * width.
  */
 data class AgentTask(
     val host: String,
