@@ -166,9 +166,9 @@ class ExportedComponentsTest {
             types = (0 until f.countDataTypes()).map { f.getDataType(it) },
             uriRelativeFilterGroups = (0 until f.countUriRelativeFilterGroups()).map { i ->
                 val group = f.getUriRelativeFilterGroup(i)
-                "action=${group.action} filters=${group.uriRelativeFilters.map { filter ->
+                "action=${group.action} filters=${group.uriRelativeFilters.joinToString { filter ->
                     "${filter.uriPart}:${filter.patternType}:${filter.filter}"
-                }.sorted()}"
+                }}"
             },
             priority = f.priority,
         )
