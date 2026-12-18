@@ -36,7 +36,7 @@ The five screenshots kept outside the repository for this prototype (`light`, `d
 From the repository root, with the shared tooling:
 
 ```sh
-org-dev android/gradlew -p prototype --no-daemon :app:assembleDebug
+"$HOME/org/tooling/org-dev-proxy" android/gradlew -p prototype --no-daemon :app:assembleDebug
 adb install -r prototype/app/build/outputs/apk/debug/app-debug.apk
 adb shell monkey -p io.github.victorbonnet.enclos.prototype 1
 ```
