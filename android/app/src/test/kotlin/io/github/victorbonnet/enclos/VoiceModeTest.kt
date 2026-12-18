@@ -34,7 +34,9 @@ class VoiceModeTest {
         assertEquals(listOf(VoiceAction.SendText("Catch me up.")), mode.opened())
         assertEquals(VoicePhase.Listening, mode.state.phase)
         assertEquals("Calling. You can speak already", voicePhaseLabel(mode.state))
-        assertTrue("no cue while nobody waits", mode.stillWorking(true).isEmpty())
+        assertTrue("it is not seen at work yet: nothing says it thinks", mode.stillWorking(false).isEmpty())
+        assertEquals("on the line, preparing its first words", listOf(cue(VoiceCue.Working)), mode.stillWorking(true))
+        assertEquals("Thinking. You can speak already", voicePhaseLabel(mode.state, calling = false))
         // A sound that was no turn: it listens again, whether or not the catch-up came.
         mode.speechStarted(); mode.speechDropped()
         assertEquals(VoicePhase.Listening, mode.state.phase)

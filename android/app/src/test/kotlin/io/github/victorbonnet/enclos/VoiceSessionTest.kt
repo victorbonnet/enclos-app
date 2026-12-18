@@ -1,5 +1,6 @@
 package io.github.victorbonnet.enclos
 
+import android.media.AudioManager
 import android.os.Looper
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -11,6 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.onCompletion
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -19,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -41,16 +45,15 @@ internal class FakeVoicePhone : VoicePhone {
     val unplayable = mutableSetOf<File>()
     private var onEvent: ((TurnEvent) -> Unit)? = null
     private var onFailed: (() -> Unit)? = null
-    private var onPaused: ((Boolean) -> Unit)? = null
+    override val audioHeld = MutableStateFlow(false)
 
     override fun microphoneGranted() = granted
     override fun keepOn(agent: String, stop: () -> Unit): Boolean { keptOn++; kept = true; return true }
     override fun letGo() { kept = false }
-    override fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit) {
+    override fun listen(onEvent: (TurnEvent) -> Unit, onFailed: () -> Unit) {
         listening = true
         this.onEvent = onEvent
         this.onFailed = onFailed
-        this.onPaused = onPaused
     }
     override fun stopListening() { listening = false }
     override fun play(file: File, done: (played: Boolean) -> Unit) {
@@ -61,15 +64,22 @@ internal class FakeVoicePhone : VoicePhone {
     }
     override fun stopPlaying() { playing = null; done = null }
     override fun cue(cue: VoiceCue) { cues += cue }
+    /** Whether it rings, and how many times it was asked to start. */
+    var rings = false
+    var rang = 0
+    override fun ring(on: Boolean) { if (on && !rings) rang++; rings = on }
 
     /** The person says a turn of [samples] samples. */
     fun say(samples: Int) {
         onEvent!!(TurnEvent.Started)
         onEvent!!(TurnEvent.Turn(ShortArray(samples)))
     }
+    /** A sound starts, and turns out to be no turn. */
+    fun hear() = onEvent!!(TurnEvent.Started)
+    fun drop() = onEvent!!(TurnEvent.Dropped)
     fun microphoneFails() = onFailed!!()
     /** Another app takes the audio (a call), or gives it back. */
-    fun call(on: Boolean) = onPaused!!(on)
+    fun call(on: Boolean) { audioHeld.value = on }
     /** What plays reaches its end; the callback it returns is that reply's, to call again late. */
     fun finish(): (Boolean) -> Unit {
         val ended = done!!
@@ -126,7 +136,9 @@ class VoiceSessionTest {
         override fun fetch(host: String, audio: Attachment) {}
         override fun file(host: String, id: String) = files[id]
         override fun askAgents(host: String) { asked += host }
-        override fun working(conversation: String) = false
+        var works by mutableStateOf(false)
+        override fun working(conversation: String) = works
+        override fun runtimeWorking(conversation: String) = works
         override fun waiting(c: Conversation) = waits
         override fun agentLabel(c: Conversation) = "Ada"
 
@@ -165,6 +177,93 @@ class VoiceSessionTest {
     /** The person's spoken message as the bridge stored it, with a clip of [samples] samples. */
     private fun stored(samples: Int, heard: String? = null) =
         Line(++seq, "person", "", "message", 0, attachments = listOf(Attachment("clip-$seq", VOICE_MIME, VOICE_NAME, 44L + samples * 2)), spoken = true, heard = heard)
+
+    @Test fun the_call_rings_until_the_agent_takes_it() {
+        assertNull(session.start(c))
+        assertTrue("it rings as it opens", phone.rings)
+        // Seen at work on what was asked: on the line, long before its first words.
+        host.works = true
+        shadowOf(Looper.getMainLooper()).idleFor(VoiceSession.RING_LEAST_MS, TimeUnit.MILLISECONDS)
+        idle()
+        assertFalse(phone.rings)
+        assertEquals(listOf(VoiceCue.Answered), phone.cues)
+        now += 3_000
+        assertEquals("the call lasts from then", 3L, session.seconds)
+        receive(reply("Nothing new.", "catch-up"))
+        assertEquals("its first words change neither", listOf(VoiceCue.Answered), phone.cues)
+        assertEquals(1, phone.rang)
+    }
+
+    @Test fun an_agent_already_at_work_still_rings_once() {
+        host.works = true
+        assertNull(session.start(c))
+        idle()
+        assertTrue(phone.rings)
+        assertNull(session.seconds)
+        shadowOf(Looper.getMainLooper()).idleFor(VoiceSession.RING_LEAST_MS, TimeUnit.MILLISECONDS)
+        idle()
+        assertFalse(phone.rings)
+    }
+
+    @Test fun the_ring_stops_while_the_person_speaks_and_for_good_at_the_first_answer() {
+        assertNull(session.start(c))
+        phone.hear()
+        assertFalse("nothing rings over the person", phone.rings)
+        phone.drop()
+        assertTrue("that was no turn: it still calls", phone.rings)
+        receive(reply("Nothing new.", "catch-up"))
+        assertFalse(phone.rings)
+        assertFalse("its voice says it answered", VoiceCue.Answered in phone.cues)
+    }
+
+    @Test fun a_muted_call_still_observes_android_call_mode_until_it_ends() {
+        val app = RuntimeEnvironment.getApplication()
+        val manager = checkNotNull(app.getSystemService(AudioManager::class.java))
+        var observationEnded = false
+        session.phone = object : VoicePhone by phone {
+            override val audioHeld = AndroidVoicePhone(app).audioHeld.onCompletion { observationEnded = true }
+        }
+        fun mode(value: Int) {
+            manager.mode = value
+            shadowOf(Looper.getMainLooper()).idleFor(600, TimeUnit.MILLISECONDS)
+        }
+        assertNull(session.start(c))
+        session.mute(true)
+        assertTrue(phone.rings)
+        assertFalse(phone.listening)
+        mode(AudioManager.MODE_IN_COMMUNICATION)
+        assertTrue(session.state.paused)
+        assertFalse(phone.rings)
+        mode(AudioManager.MODE_NORMAL)
+        assertTrue(phone.rings)
+        assertTrue(session.muted)
+        assertFalse(phone.listening)
+        mode(AudioManager.MODE_IN_CALL)
+        assertFalse(phone.rings)
+        session.stop()
+        mode(AudioManager.MODE_NORMAL)
+        assertFalse(phone.rings)
+        assertEquals(2, phone.rang)
+        assertTrue(observationEnded)
+    }
+
+    @Test fun the_persons_first_turn_starts_the_clock_without_an_answered_cue() {
+        assertNull(session.start(c))
+        phone.say(1_600)
+        assertFalse(phone.rings)
+        assertEquals(0L, session.seconds)
+        assertEquals(listOf(VoiceCue.Sent), phone.cues)
+    }
+
+    @Test fun nothing_rings_over_another_apps_call_or_after_the_end() {
+        assertNull(session.start(c))
+        phone.call(true)
+        assertFalse(phone.rings)
+        phone.call(false)
+        assertTrue(phone.rings)
+        session.stop()
+        assertFalse(phone.rings)
+    }
 
     @Test fun the_call_lasts_from_the_agents_first_answer() {
         assertNull(session.start(c))

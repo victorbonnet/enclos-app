@@ -16,7 +16,8 @@ import java.io.File
 /**
  * What voice mode plays: the agent's spoken reply, a file the runtime
  * synthesized and the app fetched as any attachment, and the cues, short
- * tones made here ([notesOf]). Both play as the assistant's sound, which
+ * tones made here ([notesOf]), with the ring of a call not yet answered
+ * ([RING]). All play as the assistant's sound, which
  * Android routes as it routes media: to the car or a Bluetooth speaker
  * when one is connected, else the phone's; or to the phone's [speaker],
  * when the person asks for it.
@@ -38,20 +39,24 @@ internal class VoiceAudio(context: Context) {
     private val tones = mutableMapOf<VoiceCue, ShortArray>()
 
     @Volatile private var replyUntil = 0L
+    /** The ring of a call not yet answered, while it sounds. */
+    private var ringTrack: AudioTrack? = null
+    @Volatile private var ringing = false
 
     /** Whether the phone's own speaker plays, whatever is connected. Changes what plays at once. */
     @Volatile var speaker = false
         set(value) {
             field = value
             runCatching { player?.preferredDevice = chosen() }
+            runCatching { ringTrack?.preferredDevice = chosen() }
         }
 
     /** The device to play on; none leaves it to Android. */
     private fun chosen(): AudioDeviceInfo? = if (!speaker) null
     else manager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS)?.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
 
-    /** Whether a reply or a cue sounds now: the microphone may hear it. Read from the capture's thread. */
-    val loud: Boolean get() = replying || SystemClock.elapsedRealtime() < cueUntil
+    /** Whether a reply, a cue or the ring sounds now: the microphone may hear it. Read from the capture's thread. */
+    val loud: Boolean get() = replying || ringing || SystemClock.elapsedRealtime() < cueUntil
 
     /** Whether a reply sounds now, or stopped a moment ago and still rings in the room. Read from the capture's thread. */
     val replying: Boolean get() = speaking || SystemClock.elapsedRealtime() < replyUntil
@@ -117,18 +122,47 @@ internal class VoiceAudio(context: Context) {
         focus = null
     }
 
+    /** [pcm] ready to play as a sound of the app's own; it holds the samples itself. */
+    private fun track(pcm: ShortArray): AudioTrack = AudioTrack.Builder()
+        .setAudioAttributes(attributes(AudioAttributes.CONTENT_TYPE_SONIFICATION))
+        .setAudioFormat(AudioFormat.Builder().setSampleRate(CUE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
+        .setTransferMode(AudioTrack.MODE_STATIC)
+        .setBufferSizeInBytes(pcm.size * 2)
+        .build()
+        .also { it.write(pcm, 0, pcm.size) }
+
+    /** Rings ([on]), again and again, or stops at once. A phone that cannot make the sound stays quiet: the view still says it calls. */
+    fun ring(on: Boolean) {
+        if (on == (ringTrack != null)) return
+        if (!on) {
+            ringTrack?.let { runCatching { it.pause() }; runCatching { it.release() } }
+            ringTrack = null
+            ringing = false
+            // The microphone hears it a little longer than it lasts.
+            cueUntil = maxOf(cueUntil, SystemClock.elapsedRealtime() + 200)
+            return
+        }
+        try {
+            val pcm = tone(RING, CUE_RATE)
+            val made = track(pcm)
+            ringTrack = made
+            made.setLoopPoints(0, pcm.size, -1)
+            made.preferredDevice = chosen()
+            made.play()
+            ringing = true
+        } catch (e: Exception) {
+            ringTrack?.let { runCatching { it.release() } }
+            ringTrack = null
+            android.util.Log.w("enclos", "the ring could not be played: ${e.javaClass.simpleName}")
+        }
+    }
+
     /** Plays [cue]: a few soft notes, over whatever else sounds. */
     fun cue(cue: VoiceCue) {
         val pcm = tones.getOrPut(cue) { tone(notesOf(cue), CUE_RATE) }
         val ms = pcm.size * 1000L / CUE_RATE
         try {
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(attributes(AudioAttributes.CONTENT_TYPE_SONIFICATION))
-                .setAudioFormat(AudioFormat.Builder().setSampleRate(CUE_RATE).setEncoding(AudioFormat.ENCODING_PCM_16BIT).setChannelMask(AudioFormat.CHANNEL_OUT_MONO).build())
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .setBufferSizeInBytes(pcm.size * 2)
-                .build()
-            track.write(pcm, 0, pcm.size)
+            val track = track(pcm)
             track.preferredDevice = chosen()
             track.play()
             // The microphone hears it a little longer than it lasts.

@@ -38,6 +38,8 @@ internal interface VoiceHost {
     fun askAgents(host: String)
     /** Whether the conversation's agent shows at work. */
     fun working(conversation: String): Boolean
+    /** Evidence from the runtime, excluding the phone waiting for its own send. */
+    fun runtimeWorking(conversation: String): Boolean
     /** How many questions and runtime approvals of the conversation wait for the person. */
     fun waiting(c: Conversation): Int
     fun agentLabel(c: Conversation): String
@@ -127,8 +129,13 @@ internal class VoiceSession(
     val output: VoiceOutput get() = phone.output
     fun switchOutput() = phone.switchOutput()
 
-    /** When the agent came on the line: its first answer, or the person's first turn sent. In [clock]'s milliseconds. */
+    /**
+     * When the agent came on the line: it showed at work on the catch-up asked for, or answered
+     * it, or the person's first turn was sent. In [clock]'s milliseconds.
+     */
     private var answered by mutableStateOf<Long?>(null)
+    /** Whether the phone was asked to ring: it does until the agent is on the line, while nobody speaks and no other app holds the audio. */
+    private var ringing = false
 
     /** How long the agent has been on the line, in seconds; none before it is. */
     val seconds: Long? get() = answered?.let { (clock() - it) / 1000 }
@@ -155,12 +162,27 @@ internal class VoiceSession(
                     }
                 }
             },
-            onPaused = ::paused,
             onFailed = { step { failed(MICROPHONE_FAILED) } },
         )
     }
 
     private fun conversation(): Conversation? = active?.let(host::conversation)
+
+    /** Has the phone ring, or stop, as the call now stands. */
+    private fun ring() {
+        val on = mode != null && answered == null && state.phase == VoicePhase.Listening && !state.paused
+        if (on == ringing) return
+        ringing = on
+        phone.ring(on)
+    }
+
+    /** The agent shows at work on the catch-up asked for: it took the call, which lasts from now. */
+    private fun pickedUp() {
+        if (mode == null || answered != null) return
+        answered = clock()
+        ring()
+        if (!state.paused) phone.cue(VoiceCue.Answered)
+    }
 
     /**
      * Opens voice mode for [c]: the microphone, at once, and the request for
@@ -193,11 +215,14 @@ internal class VoiceSession(
         if (mode !== machine) return null
         // Started once it is held: on the main thread its first lines run at once, and may end voice mode.
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            launch { phone.audioHeld.collect { if (it != state.paused) paused(it) } }
             // The conversation left the phone (deleted, its host forgotten): nothing to talk in.
             launch { snapshotFlow { active?.let(host::conversation) == null }.first { it }; stop() }
             launch { snapshotFlow { conversation()?.let(host::waiting) ?: 0 }.collect { count -> step { waiting(count) } } }
             // The conversation's message with files, or the host's connection, became free: a turn that waited goes.
             launch { snapshotFlow { conversation()?.let { host.clip(it) to host.busy(it.host) } }.collect { settled() } }
+            // An agent already at work on something else rings once all the same.
+            launch { delay(RING_LEAST_MS); snapshotFlow { active?.let { host.runtimeWorking(it.id) } == true }.first { it }; pickedUp() }
             while (true) {
                 delay(WORKING_CUE_MS)
                 settled()
@@ -205,7 +230,9 @@ internal class VoiceSession(
                 // What the phone knows of the agent is as old as its last list: asked again, so that an
                 // agent that stopped taking spoken turns ends voice mode without a new connection.
                 active?.let { if (host.connected(it.host)) host.askAgents(it.host) }
-                step { stillWorking(active?.let { host.working(it.id) } == true) }
+                // Before pickup, neither a working cue for our own send nor an idle timeout
+                // settling the catch-up is appropriate. Keep asking for capabilities above.
+                if (answered != null) step { stillWorking(active?.let { host.working(it.id) } == true) }
             }
         }
         jobs = job
@@ -243,6 +270,7 @@ internal class VoiceSession(
         muted = false
         answered = null
         state = VoiceState()
+        ring()
         if (!closing && was != null) host.closed(was.host)
     }
 
@@ -420,6 +448,7 @@ internal class VoiceSession(
         val actions = machine.event()
         state = machine.state
         if (answered == null && (!state.catchingUp || state.phase == VoicePhase.Working || state.phase == VoicePhase.Speaking)) answered = clock()
+        ring()
         for (action in actions) {
             if (mode !== machine) return
             when (action) {
@@ -467,6 +496,8 @@ internal class VoiceSession(
         /** Spoken messages of the person kept in case their `message.stored` comes late. */
         private const val MOST_UNCLAIMED = 8
         private const val WORKING_CUE_MS = 8_000L
+        /** A call rings at least this long before the agent is said to have taken it. */
+        const val RING_LEAST_MS = 1_200L
         private const val FETCH_MS = 60_000L
     }
 }
