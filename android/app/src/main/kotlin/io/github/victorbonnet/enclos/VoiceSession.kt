@@ -127,8 +127,13 @@ internal class VoiceSession(
     val output: VoiceOutput get() = phone.output
     fun switchOutput() = phone.switchOutput()
 
-    /** When the agent came on the line: its first answer, or the person's first turn sent. In [clock]'s milliseconds. */
+    /**
+     * When the agent came on the line: it showed at work on the catch-up asked for, or answered
+     * it, or the person's first turn was sent. In [clock]'s milliseconds.
+     */
     private var answered by mutableStateOf<Long?>(null)
+    /** Whether the phone was asked to ring: it does until the agent is on the line, while nobody speaks and no other app holds the audio. */
+    private var ringing = false
 
     /** How long the agent has been on the line, in seconds; none before it is. */
     val seconds: Long? get() = answered?.let { (clock() - it) / 1000 }
@@ -161,6 +166,22 @@ internal class VoiceSession(
     }
 
     private fun conversation(): Conversation? = active?.let(host::conversation)
+
+    /** Has the phone ring, or stop, as the call now stands. */
+    private fun ring() {
+        val on = mode != null && answered == null && state.phase == VoicePhase.Listening && !state.paused
+        if (on == ringing) return
+        ringing = on
+        phone.ring(on)
+    }
+
+    /** The agent shows at work on the catch-up asked for: it took the call, which lasts from now. */
+    private fun pickedUp() {
+        if (mode == null || answered != null) return
+        answered = clock()
+        ring()
+        if (!state.paused) phone.cue(VoiceCue.Answered)
+    }
 
     /**
      * Opens voice mode for [c]: the microphone, at once, and the request for
@@ -198,6 +219,8 @@ internal class VoiceSession(
             launch { snapshotFlow { conversation()?.let(host::waiting) ?: 0 }.collect { count -> step { waiting(count) } } }
             // The conversation's message with files, or the host's connection, became free: a turn that waited goes.
             launch { snapshotFlow { conversation()?.let { host.clip(it) to host.busy(it.host) } }.collect { settled() } }
+            // An agent already at work on something else rings once all the same.
+            launch { delay(RING_LEAST_MS); snapshotFlow { active?.let { host.working(it.id) } == true }.first { it }; pickedUp() }
             while (true) {
                 delay(WORKING_CUE_MS)
                 settled()
@@ -243,6 +266,7 @@ internal class VoiceSession(
         muted = false
         answered = null
         state = VoiceState()
+        ring()
         if (!closing && was != null) host.closed(was.host)
     }
 
@@ -420,6 +444,7 @@ internal class VoiceSession(
         val actions = machine.event()
         state = machine.state
         if (answered == null && (!state.catchingUp || state.phase == VoicePhase.Working || state.phase == VoicePhase.Speaking)) answered = clock()
+        ring()
         for (action in actions) {
             if (mode !== machine) return
             when (action) {
@@ -467,6 +492,8 @@ internal class VoiceSession(
         /** Spoken messages of the person kept in case their `message.stored` comes late. */
         private const val MOST_UNCLAIMED = 8
         private const val WORKING_CUE_MS = 8_000L
+        /** A call rings at least this long before the agent is said to have taken it. */
+        const val RING_LEAST_MS = 1_200L
         private const val FETCH_MS = 60_000L
     }
 }

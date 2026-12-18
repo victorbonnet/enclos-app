@@ -42,6 +42,8 @@ internal interface VoicePhone {
     /** Stops what plays, without calling its `done`. */
     fun stopPlaying()
     fun cue(cue: VoiceCue)
+    /** Rings ([on]) as a call not yet answered does, until asked to stop. */
+    fun ring(on: Boolean) {}
 }
 
 /** Where the agent is heard. [SpeakerChosen]: the phone's speaker, by the person's choice, with headphones connected. */
@@ -61,6 +63,7 @@ internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
     override fun letGo() {
         // The choice was this call's.
         audio.speaker = false
+        audio.ring(false)
         VoiceService.stop()
     }
 
@@ -114,4 +117,5 @@ internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
     override fun play(file: File, done: (played: Boolean) -> Unit) = audio.play(file, done)
     override fun stopPlaying() = audio.stop()
     override fun cue(cue: VoiceCue) = audio.cue(cue)
+    override fun ring(on: Boolean) = audio.ring(on)
 }

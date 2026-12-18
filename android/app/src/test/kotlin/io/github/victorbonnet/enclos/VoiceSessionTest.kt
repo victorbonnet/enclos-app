@@ -61,12 +61,19 @@ internal class FakeVoicePhone : VoicePhone {
     }
     override fun stopPlaying() { playing = null; done = null }
     override fun cue(cue: VoiceCue) { cues += cue }
+    /** Whether it rings, and how many times it was asked to start. */
+    var rings = false
+    var rang = 0
+    override fun ring(on: Boolean) { if (on && !rings) rang++; rings = on }
 
     /** The person says a turn of [samples] samples. */
     fun say(samples: Int) {
         onEvent!!(TurnEvent.Started)
         onEvent!!(TurnEvent.Turn(ShortArray(samples)))
     }
+    /** A sound starts, and turns out to be no turn. */
+    fun hear() = onEvent!!(TurnEvent.Started)
+    fun drop() = onEvent!!(TurnEvent.Dropped)
     fun microphoneFails() = onFailed!!()
     /** Another app takes the audio (a call), or gives it back. */
     fun call(on: Boolean) = onPaused!!(on)
@@ -126,7 +133,8 @@ class VoiceSessionTest {
         override fun fetch(host: String, audio: Attachment) {}
         override fun file(host: String, id: String) = files[id]
         override fun askAgents(host: String) { asked += host }
-        override fun working(conversation: String) = false
+        var works by mutableStateOf(false)
+        override fun working(conversation: String) = works
         override fun waiting(c: Conversation) = waits
         override fun agentLabel(c: Conversation) = "Ada"
 
@@ -165,6 +173,54 @@ class VoiceSessionTest {
     /** The person's spoken message as the bridge stored it, with a clip of [samples] samples. */
     private fun stored(samples: Int, heard: String? = null) =
         Line(++seq, "person", "", "message", 0, attachments = listOf(Attachment("clip-$seq", VOICE_MIME, VOICE_NAME, 44L + samples * 2)), spoken = true, heard = heard)
+
+    @Test fun the_call_rings_until_the_agent_takes_it() {
+        assertNull(session.start(c))
+        assertTrue("it rings as it opens", phone.rings)
+        // Seen at work on what was asked: on the line, long before its first words.
+        host.works = true
+        shadowOf(Looper.getMainLooper()).idleFor(VoiceSession.RING_LEAST_MS, TimeUnit.MILLISECONDS)
+        idle()
+        assertFalse(phone.rings)
+        assertEquals(listOf(VoiceCue.Answered), phone.cues)
+        now += 3_000
+        assertEquals("the call lasts from then", 3L, session.seconds)
+        receive(reply("Nothing new.", "catch-up"))
+        assertEquals("its first words change neither", listOf(VoiceCue.Answered), phone.cues)
+        assertEquals(1, phone.rang)
+    }
+
+    @Test fun an_agent_already_at_work_still_rings_once() {
+        host.works = true
+        assertNull(session.start(c))
+        idle()
+        assertTrue(phone.rings)
+        assertNull(session.seconds)
+        shadowOf(Looper.getMainLooper()).idleFor(VoiceSession.RING_LEAST_MS, TimeUnit.MILLISECONDS)
+        idle()
+        assertFalse(phone.rings)
+    }
+
+    @Test fun the_ring_stops_while_the_person_speaks_and_for_good_at_the_first_answer() {
+        assertNull(session.start(c))
+        phone.hear()
+        assertFalse("nothing rings over the person", phone.rings)
+        phone.drop()
+        assertTrue("that was no turn: it still calls", phone.rings)
+        receive(reply("Nothing new.", "catch-up"))
+        assertFalse(phone.rings)
+        assertFalse("its voice says it answered", VoiceCue.Answered in phone.cues)
+    }
+
+    @Test fun nothing_rings_over_another_apps_call_or_after_the_end() {
+        assertNull(session.start(c))
+        phone.call(true)
+        assertFalse(phone.rings)
+        phone.call(false)
+        assertTrue(phone.rings)
+        session.stop()
+        assertFalse(phone.rings)
+    }
 
     @Test fun the_call_lasts_from_the_agents_first_answer() {
         assertNull(session.start(c))

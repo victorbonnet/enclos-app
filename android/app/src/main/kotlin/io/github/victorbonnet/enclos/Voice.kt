@@ -71,6 +71,8 @@ enum class VoiceCue {
     Attention,
     /** A turn was not sent, or a reply could not be played. */
     Error,
+    /** The agent took the call. */
+    Answered,
 }
 
 /** What voice mode shows. */
@@ -141,7 +143,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
 
     /**
      * Voice mode opened: the agent is asked for a catch-up, to answer aloud. It may take a
-     * while, and the person need not wait for it: meanwhile voice mode listens, and says so.
+     * while, and the person need not wait for it: meanwhile voice mode listens.
      */
     fun opened(): List<VoiceAction> {
         pending = 1
@@ -270,15 +272,20 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     }
 
     /**
-     * Every few seconds: while a turn waits and the agent [working] on it,
-     * a quiet cue. A turn the agent stopped working on without a reply is
+     * Every few seconds: while a turn or the catch-up waits and the agent
+     * [working] on it, a quiet cue. A turn the agent stopped working on without a reply is
      * no longer waited for; one that still waits to go to the host is.
      */
     fun stillWorking(working: Boolean): List<VoiceAction> {
         if (state.phase == VoicePhase.Listening && state.catchingUp) {
-            // Nobody waits in silence for it, so no cue; an agent that stopped without it sends none.
-            if (working) idle = 0 else if (++idle >= 2) settledOne()
-            return emptyList()
+            // An agent that stopped without it sends none.
+            if (!working) {
+                if (++idle >= 2) settledOne()
+                return emptyList()
+            }
+            idle = 0
+            // It is on the line and prepares its first words: the quiet cue says so, as for any turn.
+            return if (state.paused) emptyList() else listOf(VoiceAction.Cue(VoiceCue.Working))
         }
         if (state.phase != VoicePhase.Working) return emptyList()
         if (working) {

@@ -255,7 +255,11 @@ internal fun notesOf(cue: VoiceCue): List<Note> = when (cue) {
     VoiceCue.TextReply -> listOf(Note(587.0, 80, 0.20), Note(0.0, 50, 0.0), Note(587.0, 80, 0.20))
     VoiceCue.Attention -> listOf(Note(784.0, 80, 0.25), Note(988.0, 80, 0.25), Note(1175.0, 110, 0.25))
     VoiceCue.Error -> listOf(Note(440.0, 100, 0.22), Note(311.0, 150, 0.22))
+    VoiceCue.Answered -> listOf(Note(523.0, 70, 0.18), Note(784.0, 120, 0.18))
 }
+
+/** One ring of a call that has not been answered, then its silence: played again and again until it is. */
+internal val RING = listOf(Note(480.0, 400, 0.12), Note(0.0, 200, 0.0), Note(480.0, 400, 0.12), Note(0.0, 2_000, 0.0))
 
 /** [notes] as samples: sines, each rising and falling over 8 ms so none clicks. */
 internal fun tone(notes: List<Note>, sampleRate: Int = 44_100): ShortArray {

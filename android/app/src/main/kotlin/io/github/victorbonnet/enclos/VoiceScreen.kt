@@ -72,13 +72,13 @@ import kotlin.math.max
 import kotlin.math.sin
 
 /** What a screen reader says of each phase; the view shows it by movement alone. */
-internal fun voicePhaseLabel(state: VoiceState, muted: Boolean = false): String = when {
+internal fun voicePhaseLabel(state: VoiceState, muted: Boolean = false, calling: Boolean = true): String = when {
     state.paused -> "On hold while another app uses the audio"
     state.phase == VoicePhase.Speaking -> "Speaking"
     state.phase == VoicePhase.Working -> "Thinking"
     muted -> "Microphone off"
     state.phase == VoicePhase.Hearing -> "Hearing you"
-    state.catchingUp -> "Calling. You can speak already"
+    state.catchingUp -> if (calling) "Calling. You can speak already" else "Thinking. You can speak already"
     else -> "Listening"
 }
 
@@ -160,7 +160,7 @@ internal fun VoiceView(
         }
     }
     val speaking = state.phase == VoicePhase.Speaking && !state.paused
-    val phase = voicePhaseLabel(state, muted)
+    val phase = voicePhaseLabel(state, muted, calling = length == null)
     val motion = callMotion(level)
     val off = state.paused || (muted && state.phase != VoicePhase.Speaking && state.phase != VoicePhase.Working)
     Box(Modifier.fillMaxSize().background(p.panelDeep)) {
@@ -371,7 +371,8 @@ private fun Aurora(phase: VoicePhase, off: Boolean, motion: CallMotion, modifier
 @Composable
 private fun Caller(agent: String, photo: PhotoKey?, state: VoiceState, off: Boolean, calling: Boolean, motion: CallMotion, modifier: Modifier) {
     val p = palette
-    val phase = state.phase
+    // On the line and preparing its first words: it thinks, as on any turn.
+    val phase = if (state.catchingUp && !calling && state.phase == VoicePhase.Listening) VoicePhase.Working else state.phase
     val ringing = calling && phase == VoicePhase.Listening && !off
     Box(modifier.size(width = 200.dp, height = 176.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
