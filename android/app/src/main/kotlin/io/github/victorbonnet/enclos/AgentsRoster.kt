@@ -21,7 +21,17 @@ internal fun conversationWorking(
     conversations: List<Conversation>,
     activities: Activities,
 ): Boolean =
-    typing[conversation] == true || awaiting[conversation] == true || steps[conversation].orEmpty().any { !it.done } ||
+    awaiting[conversation] == true || runtimeWorking(conversation, typing, steps, conversations, activities)
+
+/** Only work the runtime reports. Sending a message alone cannot answer a call. */
+internal fun runtimeWorking(
+    conversation: String,
+    typing: Map<String, Boolean>,
+    steps: Map<String, List<Step>>,
+    conversations: List<Conversation>,
+    activities: Activities,
+): Boolean =
+    typing[conversation] == true || steps[conversation].orEmpty().any { !it.done } ||
         conversations.firstOrNull { it.id == conversation }?.let { activities.answering(it.host, conversation) } == true
 
 /**

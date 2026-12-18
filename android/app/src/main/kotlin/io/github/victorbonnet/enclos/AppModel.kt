@@ -618,6 +618,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         override fun file(host: String, id: String) = files[AttachmentKey(host, id)]
         override fun askAgents(host: String) { connections[host]?.send(message("agents")) }
         override fun working(conversation: String) = this@AppModel.working(conversation)
+        override fun runtimeWorking(conversation: String) = runtimeWorking(conversation, typing, steps, conversations, activities)
         override fun waiting(c: Conversation) = questions.questions.values.count { it.belongsTo(c) && it.state == QuestionState.Pending }
         override fun agentLabel(c: Conversation) = this@AppModel.agentLabel("${c.host}/${c.agent}")
     }, AndroidVoicePhone(application))

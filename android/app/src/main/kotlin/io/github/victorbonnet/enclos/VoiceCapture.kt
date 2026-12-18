@@ -1,9 +1,7 @@
 package io.github.victorbonnet.enclos
 
 import android.Manifest
-import android.content.Context
 import android.media.AudioFormat
-import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -22,12 +20,11 @@ import androidx.annotation.RequiresPermission
  * beyond the turn being spoken, which is handed to [onEvent] on the main
  * thread; nothing is written to the phone's storage.
  *
- * While another app holds the audio for a call ([AudioManager.getMode] is
- * not normal), what the microphone gives is not the person talking to the
- * agent: nothing is detected, and [onPaused] says so.
+ * While another app holds the audio for a call, [AndroidVoicePhone] tells
+ * both the session and this detector, which drops any unfinished turn.
  */
 internal class VoiceCapture(
-    context: Context,
+    private val held: () -> Boolean,
     /** Whether the phone is playing a reply or a cue now, which the microphone may hear. */
     private val playing: () -> Boolean,
     /**
@@ -38,11 +35,9 @@ internal class VoiceCapture(
      */
     private val echoing: () -> Boolean,
     private val onEvent: (TurnEvent) -> Unit,
-    private val onPaused: (Boolean) -> Unit,
     /** The microphone could not be opened, or stopped giving sound. */
     private val onFailed: () -> Unit,
 ) {
-    private val audio = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var running = false
 
@@ -112,14 +107,11 @@ internal class VoiceCapture(
                     got += read
                 }
                 if (!running) break
-                // Twice a second: whether a call holds the audio.
-                if (frames++ % 25 == 0) {
-                    val now = audio != null && audio.mode != AudioManager.MODE_NORMAL
-                    if (now != paused) {
-                        paused = now
-                        detector.reset()
-                        tell { onPaused(now) }
-                    }
+                frames++
+                val now = held()
+                if (now != paused) {
+                    paused = now
+                    detector.reset()
                 }
                 if (paused) {
                     level = 0f

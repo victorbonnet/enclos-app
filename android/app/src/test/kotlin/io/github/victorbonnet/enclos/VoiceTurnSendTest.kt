@@ -1,5 +1,8 @@
 package io.github.victorbonnet.enclos
 
+import android.os.Looper
+import androidx.compose.runtime.snapshots.Snapshot
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -10,6 +13,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.TimeUnit
 
 /**
  * A spoken turn on the device leg, against enclos's fixtures (enclos
@@ -63,6 +68,44 @@ class VoiceTurnSendTest {
             assertEquals(FilePhase.Draft, model.outgoing.files.phase(FileKey(c.host, c.id)))
         }
         withAgent(listOf("voice")) { model, c, _ -> assertTrue("without taking other files", model.offersVoice(c)) }
+    }
+
+    @Test fun sending_the_catch_up_is_not_pickup_until_the_runtime_reports_answering() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val phone = FakeVoicePhone()
+            model.voice.phone = phone
+            assertNull(model.voice.start(c))
+            assertEquals(1, bridge.ofType("message.send").size)
+            assertTrue("the roster counts awaiting a reply", model.working(c.id))
+            val main = shadowOf(Looper.getMainLooper())
+            main.idleFor(VoiceSession.RING_LEAST_MS + 1_000, TimeUnit.MILLISECONDS)
+            assertTrue(phone.rings)
+            assertNull(model.voice.seconds)
+            assertFalse(VoiceCue.Answered in phone.cues)
+
+            val answering = JSONObject().put("kind", "answering").put("conversation", c.id)
+            model.receive(c.host, message("agent.activity", "agent" to c.agent, "since" to 1, "doing" to JSONArray().put(answering)))
+            Snapshot.sendApplyNotifications()
+            main.idle()
+            assertFalse(phone.rings)
+            assertEquals(0L, model.voice.seconds)
+            assertEquals(listOf(VoiceCue.Answered), phone.cues)
+        }
+    }
+
+    @Test fun expiring_the_local_wait_does_not_answer_the_call() {
+        withAgent(listOf("voice")) { model, c, _ ->
+            val phone = FakeVoicePhone()
+            model.voice.phone = phone
+            assertNull(model.voice.start(c))
+            val main = shadowOf(Looper.getMainLooper())
+            // Even the expiry of the local wait and two idle checks cannot answer the call.
+            main.idleFor(Awaiting().limit + 17_000, TimeUnit.MILLISECONDS)
+            assertFalse(model.working(c.id))
+            assertTrue(phone.rings)
+            assertNull(model.voice.seconds)
+            assertTrue(phone.cues.isEmpty())
+        }
     }
 
     @Test fun the_catch_up_goes_as_spoken_words_and_starts_the_conversation() {

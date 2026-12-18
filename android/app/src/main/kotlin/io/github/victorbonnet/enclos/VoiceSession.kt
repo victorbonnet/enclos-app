@@ -38,6 +38,8 @@ internal interface VoiceHost {
     fun askAgents(host: String)
     /** Whether the conversation's agent shows at work. */
     fun working(conversation: String): Boolean
+    /** Evidence from the runtime, excluding the phone waiting for its own send. */
+    fun runtimeWorking(conversation: String): Boolean
     /** How many questions and runtime approvals of the conversation wait for the person. */
     fun waiting(c: Conversation): Int
     fun agentLabel(c: Conversation): String
@@ -160,7 +162,6 @@ internal class VoiceSession(
                     }
                 }
             },
-            onPaused = ::paused,
             onFailed = { step { failed(MICROPHONE_FAILED) } },
         )
     }
@@ -214,13 +215,14 @@ internal class VoiceSession(
         if (mode !== machine) return null
         // Started once it is held: on the main thread its first lines run at once, and may end voice mode.
         val job = scope.launch(start = CoroutineStart.LAZY) {
+            launch { phone.audioHeld.collect { if (it != state.paused) paused(it) } }
             // The conversation left the phone (deleted, its host forgotten): nothing to talk in.
             launch { snapshotFlow { active?.let(host::conversation) == null }.first { it }; stop() }
             launch { snapshotFlow { conversation()?.let(host::waiting) ?: 0 }.collect { count -> step { waiting(count) } } }
             // The conversation's message with files, or the host's connection, became free: a turn that waited goes.
             launch { snapshotFlow { conversation()?.let { host.clip(it) to host.busy(it.host) } }.collect { settled() } }
             // An agent already at work on something else rings once all the same.
-            launch { delay(RING_LEAST_MS); snapshotFlow { active?.let { host.working(it.id) } == true }.first { it }; pickedUp() }
+            launch { delay(RING_LEAST_MS); snapshotFlow { active?.let { host.runtimeWorking(it.id) } == true }.first { it }; pickedUp() }
             while (true) {
                 delay(WORKING_CUE_MS)
                 settled()
@@ -228,7 +230,9 @@ internal class VoiceSession(
                 // What the phone knows of the agent is as old as its last list: asked again, so that an
                 // agent that stopped taking spoken turns ends voice mode without a new connection.
                 active?.let { if (host.connected(it.host)) host.askAgents(it.host) }
-                step { stillWorking(active?.let { host.working(it.id) } == true) }
+                // Before pickup, neither a working cue for our own send nor an idle timeout
+                // settling the catch-up is appropriate. Keep asking for capabilities above.
+                if (answered != null) step { stillWorking(active?.let { host.working(it.id) } == true) }
             }
         }
         jobs = job

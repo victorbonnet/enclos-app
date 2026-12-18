@@ -3,6 +3,10 @@ package io.github.victorbonnet.enclos
 import android.Manifest
 import android.app.Application
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import java.io.File
 
 /**
@@ -23,8 +27,11 @@ internal interface VoicePhone {
     /** Voice mode ended: nothing keeps it on. */
     fun letGo()
 
+    /** Another call holds the audio. Observed for the whole call, even with the microphone closed. */
+    val audioHeld: Flow<Boolean>
+
     /** Opens the microphone. [onFailed]: it could not be opened, or stopped giving sound. */
-    fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit)
+    fun listen(onEvent: (TurnEvent) -> Unit, onFailed: () -> Unit)
     /** Closes the microphone; what was being said is dropped. */
     fun stopListening()
     /** How loud the microphone hears now, from 0 to 1; 0 while it is closed. */
@@ -67,10 +74,20 @@ internal class AndroidVoicePhone(private val app: Application) : VoicePhone {
         VoiceService.stop()
     }
 
+    @Volatile private var held = false
+    override val audioHeld = flow {
+        val manager = app.getSystemService(AudioManager::class.java)
+        while (true) {
+            held = manager != null && manager.mode != AudioManager.MODE_NORMAL
+            emit(held)
+            delay(500)
+        }
+    }
+
     @Suppress("MissingPermission") // [VoiceSession.start] opens it only once [microphoneGranted].
-    override fun listen(onEvent: (TurnEvent) -> Unit, onPaused: (Boolean) -> Unit, onFailed: () -> Unit) {
+    override fun listen(onEvent: (TurnEvent) -> Unit, onFailed: () -> Unit) {
         capture?.stop()
-        capture = VoiceCapture(app, playing = { audio.loud }, echoing = { audio.replying && output.let { it == VoiceOutput.Speaker || it == VoiceOutput.SpeakerChosen } }, onEvent = onEvent, onPaused = onPaused, onFailed = onFailed).also { it.start() }
+        capture = VoiceCapture(held = { held }, playing = { audio.loud }, echoing = { audio.replying && output.let { it == VoiceOutput.Speaker || it == VoiceOutput.SpeakerChosen } }, onEvent = onEvent, onFailed = onFailed).also { it.start() }
     }
 
     override val level: Float get() = capture?.level ?: 0f
