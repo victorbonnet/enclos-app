@@ -50,17 +50,15 @@ class ConnectionGoneTest {
             val other = AttachmentKey("other-host", "file-2")
             val fetching = model.field<MutableMap<AttachmentKey, Any>>("fetching")
             val asked = model.field<MutableMap<String, AttachmentKey>>("asked")
-            val fetch = Class.forName("io.github.victorbonnet.enclos.AppModel\$Fetch").declaredConstructors.single().apply { isAccessible = true }
-            val attachment = Attachment("file-1", "text/plain", "a.txt", 10)
-            fetching[key] = fetch.newInstance("fixture-host", attachment, 0L)
-            fetching[other] = fetch.newInstance("other-host", attachment, 0L)
-            asked["request-1"] = key
-            model.files[key] = FileState.Loading(0, 10)
-            model.files[other] = FileState.Loading(0, 10)
+            val bridge = FakeBridge().also { it.attach(model, key.host) }
+            val otherBridge = FakeBridge().also { it.attach(model, other.host) }
+            model.fetch(key.host, Attachment(key.id, "text/plain", "a.txt", 10))
+            model.fetch(other.host, Attachment(other.id, "text/plain", "b.txt", 10))
+            settle { bridge.ofType("attachment.get").isNotEmpty() && otherBridge.ofType("attachment.get").isNotEmpty() }
             AppModel::class.java.getDeclaredMethod("connectionGone", String::class.java).apply { isAccessible = true }.invoke(model, "fixture-host")
             assertEquals(FileState.Failed("the connection ended"), model.files[key])
             assertFalse("it can be asked again", key in fetching)
-            assertTrue(asked.isEmpty())
+            assertEquals(setOf(other), asked.values.toSet())
             assertEquals("another host's download goes on", FileState.Loading(0, 10), model.files[other])
             assertTrue(other in fetching)
         } finally {

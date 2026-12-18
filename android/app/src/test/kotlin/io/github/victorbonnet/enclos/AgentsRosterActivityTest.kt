@@ -1,12 +1,17 @@
 package io.github.victorbonnet.enclos
 
 import android.app.Application
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasAnyAncestor
@@ -15,10 +20,15 @@ import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -137,4 +147,109 @@ class AgentsRosterActivityTest {
             model.endFixture()
         }
     }
+
+    @Test
+    fun current_tasks_require_live_activity_capability_and_exact_ongoing_retained_tasks() {
+        val model = fixtureModel()
+        try {
+            val agent = Agent(labLead.host, labLead.name, "hermes", listOf("tasks"))
+            FakeBridge().attach(model, agent.host)
+            val queued = AgentTask(agent.host, "queued", "Queue the build", agent.name, null, null, TaskState.Queued, 1, null)
+            val running = queued.copy(id = "running", state = TaskState.Running)
+            val blocked = queued.copy(id = "blocked", state = TaskState.Blocked)
+            val retained = listOf(
+                queued, running, blocked,
+                queued.copy(id = "done", state = TaskState.Done),
+                queued.copy(id = "wrong-host", host = otherLead.host),
+                queued.copy(id = "wrong-sandbox", assignee = workLead.name),
+                queued.copy(id = "wrong-agent", assignee = labHelper.name),
+            )
+            retained.forEach(model.tasks::received)
+
+            fun task(id: String) = JSONObject().put("kind", "task").put("task", id)
+            model.reportActivity(labLead, JSONObject().put("kind", "future-kind").put("task", queued.id))
+            assertEquals(emptyList<AgentTask>(), model.currentTasks(agent))
+            model.reportActivity(labLead, task("unretained"), task("done"), task("wrong-host"), task("wrong-sandbox"), task("wrong-agent"))
+            assertEquals(emptyList<AgentTask>(), model.currentTasks(agent))
+            model.reportActivity(labLead, task("running"), task("blocked"), task("running"), task("queued"), task("unretained"))
+            assertEquals(listOf(running, blocked, queued), model.currentTasks(agent))
+            assertEquals(emptyList<AgentTask>(), model.currentTasks(agent.copy(capabilities = emptyList())))
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    @Test
+    fun current_task_and_agent_taps_are_distinct_and_ending_or_offline_collapses() {
+        val model = fixtureModel()
+        try {
+            val agent = Agent(labLead.host, labLead.name, "hermes", listOf("tasks"), displayName = labLead.label)
+            val task = AgentTask(agent.host, "t-1", "Check the build", agent.name, null, null, TaskState.Running, 1, null)
+            val bridge = FakeBridge()
+            bridge.attach(model, agent.host)
+            model.paired.add(fixtureHost(agent.host))
+            model.agents.add(agent)
+            model.tasks.received(task)
+            val report = JSONObject().put("kind", "task").put("task", task.id)
+            val show = "Show current tasks for ${agent.label}"
+            val hide = "Hide current tasks for ${agent.label}"
+            var openedAgent: String? = null
+            compose.setContent {
+                EnclosTheme(dark = false) {
+                    AgentsScreen(model, "", { openedAgent = it }, {}, {}, {}, {})
+                }
+            }
+
+            compose.onNodeWithContentDescription(show).assertDoesNotExist()
+            model.reportActivity(labLead, JSONObject().put("kind", "task").put("task", "unknown"))
+            compose.onNodeWithContentDescription(show).assertDoesNotExist()
+            model.reportActivity(labLead, report)
+            val button = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Button)
+            compose.onNodeWithContentDescription(show)
+                .assert(button)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Collapsed"))
+                .assertWidthIsAtLeast(48.dp)
+                .assertHeightIsAtLeast(48.dp)
+                .performTouchInput { click() }
+            compose.onNodeWithContentDescription(hide)
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Expanded"))
+            compose.onNodeWithText(task.title).assert(button).performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(task.key, model.taskDetails.open)
+                assertNull(openedAgent)
+                model.taskDetails.close()
+            }
+            // Touch the row's title, outside the disclosure target.
+            compose.onNodeWithText(agent.label, useUnmergedTree = true)
+                .performTouchInput { click(Offset(4f, center.y)) }
+            compose.runOnIdle {
+                assertEquals(agent.address, openedAgent)
+                assertNull(model.taskDetails.open)
+                model.tasks.received(task.copy(state = TaskState.Done))
+            }
+            compose.onNodeWithText(task.title).assertDoesNotExist()
+            compose.onNodeWithContentDescription(hide).assertDoesNotExist()
+            compose.onNodeWithContentDescription(show).assertDoesNotExist()
+
+            compose.runOnIdle { model.tasks.received(task) }
+            compose.onNodeWithContentDescription(show).performClick()
+            compose.onNodeWithText(task.title).assertExists()
+            // Simulate an offline link even if activity and the retained task are still present.
+            compose.runOnIdle { model.links[agent.host] = HostLink.Ended("fixture offline") }
+            compose.onNodeWithText(task.title).assertDoesNotExist()
+            compose.onNodeWithContentDescription(hide).assertDoesNotExist()
+            compose.onNodeWithContentDescription(show).assertDoesNotExist()
+            compose.runOnIdle {
+                model.activities.ended(agent.host)
+                bridge.attach(model, agent.host)
+            }
+            compose.onNodeWithContentDescription(show).assertDoesNotExist()
+            model.reportActivity(labLead, report)
+            compose.onNodeWithContentDescription(show).assertExists()
+            compose.onNodeWithText(task.title).assertDoesNotExist()
+        } finally {
+            model.endFixture()
+        }
+    }
+
 }

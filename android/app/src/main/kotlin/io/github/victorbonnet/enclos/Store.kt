@@ -41,7 +41,25 @@ class Saved(
 class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHelper(context, name, null, STORE_VERSION) {
     override fun onCreate(db: SQLiteDatabase) = CREATE.forEach(db::execSQL)
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = upgrades(old).forEach(db::execSQL)
+    // SQLiteOpenHelper runs it in one transaction: the new tables and their first fences, or none.
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        upgrades(old).forEach { step ->
+            val (table, column) = ADDED.find(step)?.destructured ?: return@forEach db.execSQL(step)
+            // Two builds gave version 13 to different columns: the one a table has already is left as it is.
+            val has = db.rawQuery("SELECT 1 FROM pragma_table_info(?) WHERE name = ?", arrayOf(table, column)).use { it.moveToFirst() }
+            if (!has) db.execSQL(step)
+        }
+        // 16: each kept card's fence, from the card (a row that no longer reads has none).
+        if (old < 16) {
+            val rows = db.rawQuery("SELECT host, agent, task, info FROM held_tasks", null).use { c ->
+                c.rows { HeldTaskRow(it.getString(0), it.getString(1), it.getString(2), it.getString(3)) }
+            }
+            rows.forEach { row ->
+                val card = runCatching { HeldTask.from(row.host, JSONObject(row.info)) }.getOrNull()
+                if (card != null && card.key == HeldTaskKey(row.host, row.agent, row.task)) writeFence(db, card)
+            }
+        }
+    }
 
     /**
      * What the first screens show: the agents, every conversation with its
@@ -148,6 +166,9 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             suggestedReplies = c.getStringOrNull(11)?.let { runCatching { suggestedReplies(JSONArray(it)) }.getOrDefault(emptyList()) }.orEmpty(),
             taskEvent = taskEvent,
             routine = if (kind == "notify") c.getStringOrNull(13)?.let { runCatching { RoutineRef.from(JSONObject(it)) }.getOrNull() } else null,
+            spoken = c.getInt(14) != 0,
+            heard = c.getStringOrNull(15),
+            voice = c.getStringOrNull(16)?.let { VoiceRef(it, summary = c.getInt(17) != 0) },
         )
     }
 
@@ -162,6 +183,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
     private fun wasDeleted(host: String, id: String): Boolean = ConversationKey(host, id) in deletedKeys
 
     /** The deletion record and cached content removal commit together. */
+    @Synchronized
     fun deleteConversation(key: ConversationKey) {
         val db = writableDatabase
         db.beginTransaction()
@@ -173,6 +195,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             }
             questions.forEach { db.delete("questions", "host=? AND id=?", arrayOf(key.host, it)) }
             db.delete("held_tasks", "host=? AND conversation=?", arrayOf(key.host, key.id))
+            db.delete("held_task_fences", "host=? AND conversation=?", arrayOf(key.host, key.id))
             db.delete("open_items", "host=? AND conversation=?", arrayOf(key.host, key.id))
             db.delete("messages", "host=? AND conversation=?", arrayOf(key.host, key.id))
             db.delete("conversations", "host=? AND id=?", arrayOf(key.host, key.id))
@@ -223,8 +246,17 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
             put("suggested_replies", JSONArray(line.suggestedReplies).toString())
             put("task_event", line.taskEvent?.json()?.toString())
             put("routine", line.routine?.json()?.toString())
+            put("spoken", if (line.spoken) 1 else 0)
+            put("heard", line.heard)
+            put("voice", line.voice?.id)
+            put("voice_summary", if (line.voice?.summary == true) 1 else 0)
         }
         writableDatabase.insertWithOnConflict("messages", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    /** What the runtime heard in [host]'s spoken message [seq]: its words from now on. */
+    fun heard(host: String, seq: Long, text: String) {
+        writableDatabase.update("messages", ContentValues().apply { put("heard", text) }, "host = ? AND seq = ? AND spoken = 1", arrayOf(host, seq.toString()))
     }
 
     fun openItems(host: String, items: List<OpenItem>, coverage: Map<String, String> = emptyMap()) {
@@ -258,36 +290,67 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
         } finally { db.endTransaction() }
     }
 
-    /** A held task's card; a queued older one never replaces a newer revision. */
-    fun heldTask(card: HeldTask) = heldTasks(listOf(card))
+    /** A held task's card, as [heldTasks] keeps it: what was made of it. */
+    fun heldTask(card: HeldTask): HeldTaskOutcome = heldTasks(listOf(card)).single()
 
     /**
-     * Held tasks' cards in one transaction: all kept, or none if a write fails (a complete
-     * snapshot's, applied together). Each as [heldTask] keeps it. Deletes none.
+     * Held tasks' cards in one transaction: each card with its fence ([HeldTaskFence]), all kept,
+     * or none if a write fails (a complete snapshot's, applied together). What was made of each,
+     * in order, is returned only once the transaction committed; a failure throws, and leaves
+     * every card and fence as they were. A card below its key's fence, or at its revision with
+     * other content, writes nothing, even when its row was dropped. Deletes none.
+     *
+     * Synchronized: one held-task transaction at a time, its fence read and write together.
      */
-    fun heldTasks(cards: List<HeldTask>) {
+    @Synchronized
+    fun heldTasks(cards: List<HeldTask>): List<HeldTaskOutcome> {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            cards.forEach { keepHeldTask(db, it) }
+            val outcomes = cards.map { keepHeldTask(db, it) }
             db.setTransactionSuccessful()
+            return outcomes
         } finally { db.endTransaction() }
     }
 
-    private fun keepHeldTask(db: SQLiteDatabase, card: HeldTask) {
-        if (wasDeleted(card.host, card.conversation)) return
+    private fun keepHeldTask(db: SQLiteDatabase, card: HeldTask): HeldTaskOutcome {
+        if (wasDeleted(card.host, card.conversation)) return HeldTaskOutcome.Refused
         val args = arrayOf(card.host, card.agent, card.task)
         val current = db.rawQuery("SELECT info FROM held_tasks WHERE host = ? AND agent = ? AND task = ?", args).use { c ->
             if (c.moveToFirst()) runCatching { HeldTask.from(card.host, JSONObject(c.getString(0))) }.getOrNull() else null
         }
-        if (newestHeldTask(current, card) != card) return
+        // The fence; a card kept before fences (none written yet) is its own.
+        val fence = db.rawQuery("SELECT revision, digest FROM held_task_fences WHERE host = ? AND agent = ? AND task = ?", args).use { c ->
+            if (c.moveToFirst()) HeldTaskFence(c.getLong(0), c.getString(1)) else null
+        } ?: current?.takeIf { it.key == card.key }?.let(::heldTaskFence)
+        val outcome = heldTaskOutcome(fence, card)
+        // The card its fence holds, whose row was dropped: kept again.
+        val restored = outcome == HeldTaskOutcome.Same && current != card
+        if (outcome != HeldTaskOutcome.Kept && !restored) return outcome
         val values = ContentValues().apply {
             put("conversation", card.conversation)
             put("revision", card.revision)
             put("info", card.json().toString())
         }
+        // insertOrThrow, not insert, which logs the row (the card's text) on a failure.
         if (db.update("held_tasks", values, "host = ? AND agent = ? AND task = ?", args) == 0) {
             db.insertOrThrow("held_tasks", null, values.apply { put("host", card.host); put("agent", card.agent); put("task", card.task) })
+        }
+        writeFence(db, card)
+        return HeldTaskOutcome.Kept
+    }
+
+    /** [card]'s fence, in [db]'s open transaction. */
+    private fun writeFence(db: SQLiteDatabase, card: HeldTask) {
+        val fence = heldTaskFence(card)
+        val values = ContentValues().apply {
+            put("conversation", card.conversation)
+            put("revision", fence.revision)
+            put("digest", fence.digest)
+        }
+        val args = arrayOf(card.host, card.agent, card.task)
+        if (db.update("held_task_fences", values, "host = ? AND agent = ? AND task = ?", args) == 0) {
+            db.insertOrThrow("held_task_fences", null, values.apply { put("host", card.host); put("agent", card.agent); put("task", card.task) })
         }
     }
 
@@ -336,11 +399,12 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
     }
 
     /** Forgets all that every host sent: the cache was cleared; each syncs again. */
+    @Synchronized
     fun clear() {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            listOf("messages", "questions", "held_tasks", "open_items", "open_item_hosts", "conversations", "agents").forEach { db.delete(it, null, null) }
+            listOf("messages", "questions", "held_tasks", "held_task_fences", "open_items", "open_item_hosts", "conversations", "agents").forEach { db.delete(it, null, null) }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -348,11 +412,12 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
     }
 
     /** Forgets all that [host] sent: it was paired again as another device, or forgotten. */
+    @Synchronized
     fun forget(host: String) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            listOf("messages", "questions", "held_tasks", "open_items", "open_item_hosts", "conversations", "agents", "conversation_deletions").forEach { db.delete(it, "host = ?", arrayOf(host)) }
+            listOf("messages", "questions", "held_tasks", "held_task_fences", "open_items", "open_item_hosts", "conversations", "agents", "conversation_deletions").forEach { db.delete(it, "host = ?", arrayOf(host)) }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
@@ -361,8 +426,11 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
     }
 
     private companion object {
+        /** The table and the column of a step that adds one. */
+        val ADDED = Regex("""^ALTER TABLE (\w+) ADD COLUMN (\w+)""")
+
         /** A message's columns, its conversation first, as [line] reads them. */
-        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, routine"
+        const val LINE = "conversation, seq, sender, text, kind, time, attachments, steps, speaker, question, held_task, suggested_replies, task_event, routine, spoken, heard, voice, voice_summary"
     }
 
     private fun android.database.Cursor.getStringOrNull(i: Int) = if (isNull(i)) null else getString(i)
@@ -390,10 +458,23 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
         list.map { JSONObject().put("id", it.id).put("mime", it.mime).put("name", it.name).put("size", it.size) },
     ).toString()
 
-    /** The ids of the files of every message kept from [host], to delete them when it is forgotten. */
-    fun attachmentIds(host: String, conversation: String? = null): List<String> =
-        readableDatabase.rawQuery("SELECT attachments FROM messages WHERE host = ? AND (? IS NULL OR conversation = ?) AND attachments IS NOT NULL", arrayOf(host, conversation, conversation)).use { c ->
-            val ids = mutableListOf<String>()
+    /** The ids of the files of every message and held task kept from [host], to delete them when it is forgotten. */
+    fun attachmentIds(host: String, conversation: String? = null): List<String> {
+        val ids = mutableListOf<String>()
+        val (messageSql, heldSql, args) = if (conversation == null) {
+            Triple(
+                "SELECT attachments FROM messages WHERE host = ? AND attachments IS NOT NULL",
+                "SELECT info FROM held_tasks WHERE host = ?",
+                arrayOf(host),
+            )
+        } else {
+            Triple(
+                "SELECT attachments FROM messages WHERE host = ? AND conversation = ? AND attachments IS NOT NULL",
+                "SELECT info FROM held_tasks WHERE host = ? AND conversation = ?",
+                arrayOf(host, conversation),
+            )
+        }
+        readableDatabase.rawQuery(messageSql, args).use { c ->
             while (c.moveToNext()) {
                 try {
                     attachments(c.getString(0)).mapTo(ids) { it.id }
@@ -401,8 +482,17 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
                     // A row that cannot be read names no file to delete.
                 }
             }
-            ids
         }
+        readableDatabase.rawQuery(heldSql, args).use { c ->
+            while (c.moveToNext()) {
+                runCatching { HeldTask.from(host, JSONObject(c.getString(0))) }
+                    .getOrNull()
+                    ?.ask?.attachments
+                    ?.mapTo(ids) { it.id }
+            }
+        }
+        return ids
+    }
 
     private fun attachments(json: String?): List<Attachment> {
         val a = JSONArray(json ?: return emptyList())
@@ -435,7 +525,7 @@ class Store(context: Context, name: String = "conversations.db") : SQLiteOpenHel
 }
 
 /** The database's version: [upgrades] brings an older one to it. */
-internal const val STORE_VERSION = 13
+internal const val STORE_VERSION = 16
 
 /** A new database, at [STORE_VERSION]. */
 internal val CREATE = listOf(
@@ -444,6 +534,7 @@ internal val CREATE = listOf(
     // `seq` is the bridge's, increasing per host.
     "CREATE TABLE messages (host TEXT NOT NULL, seq INTEGER NOT NULL, conversation TEXT NOT NULL, sender TEXT NOT NULL, " +
         "text TEXT NOT NULL, kind TEXT NOT NULL, time INTEGER NOT NULL, attachments TEXT, steps TEXT, speaker TEXT, question TEXT, held_task TEXT, suggested_replies TEXT, task_event TEXT, routine TEXT, " +
+        "spoken INTEGER NOT NULL DEFAULT 0, heard TEXT, voice TEXT, voice_summary INTEGER NOT NULL DEFAULT 0, " +
         "PRIMARY KEY (host, seq))",
     "CREATE INDEX messages_of ON messages (conversation, seq)",
     "CREATE TABLE agents (host TEXT NOT NULL, name TEXT NOT NULL, runtime TEXT NOT NULL, capabilities TEXT NOT NULL, " +
@@ -453,7 +544,16 @@ internal val CREATE = listOf(
     HELD_TASKS,
     OPEN_ITEMS,
     OPEN_ITEM_HOSTS,
+    HELD_TASK_FENCES,
 )
+
+/**
+ * Each held card key's fence ([HeldTaskFence]): its highest revision kept and that card's digest,
+ * with its Home, written in the transaction that writes the card. No card text.
+ */
+private const val HELD_TASK_FENCES =
+    "CREATE TABLE held_task_fences (host TEXT NOT NULL, agent TEXT NOT NULL, task TEXT NOT NULL, conversation TEXT NOT NULL, " +
+        "revision INTEGER NOT NULL CHECK(revision>=0), digest TEXT NOT NULL, PRIMARY KEY (host, agent, task))"
 
 /** Held tasks' cards, by host, agent and task, each with its Home and the bridge's revision. */
 private const val HELD_TASKS =
@@ -508,6 +608,22 @@ internal fun upgrades(old: Int): List<String> = buildList {
     if (old < 11) add("ALTER TABLE open_item_hosts ADD COLUMN policy_coverage TEXT")
     // 12: a task line's task and what happened to it (enclos ADR 0071).
     if (old < 12) add("ALTER TABLE messages ADD COLUMN task_event TEXT")
+    // 13: the routine a message is the result of.
     if (old < 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
+    // 14: a spoken turn, and what the runtime heard in the person's voice clip (enclos ADR 0085). Test
+    // builds of voice mode called these two their version 13, and have no `routine`: it is asked for
+    // again here, and [Store.onUpgrade] adds only the columns a table lacks.
+    if (old < 14) {
+        if (old == 13) add("ALTER TABLE messages ADD COLUMN routine TEXT")
+        add("ALTER TABLE messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0")
+        add("ALTER TABLE messages ADD COLUMN heard TEXT")
+    }
+    // 15: the voice conversation a message is part of.
+    if (old < 15) {
+        add("ALTER TABLE messages ADD COLUMN voice TEXT")
+        add("ALTER TABLE messages ADD COLUMN voice_summary INTEGER NOT NULL DEFAULT 0")
+    }
+    // 16: held cards' fences; [Store.onUpgrade] writes those of the cards already kept.
+    if (old < 16) add(HELD_TASK_FENCES)
 
 }

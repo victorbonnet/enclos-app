@@ -119,6 +119,7 @@ jobs:
           archive="$release.tar.gz"
           cd "$(mktemp -d "$RUNNER_TEMP/cargo-deny.XXXXXX")"
           curl -q --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 15 --max-time 60 --retry 3 --retry-connrefused --retry-max-time 240 \
             --output "$archive" "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.2/$archive"
           # Digest from the matching upstream .tar.gz.sha256 release asset.
           printf '%s  %s\n' 9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf "$archive" |

@@ -28,13 +28,21 @@ internal const val MAX_HELD_CHOICE_CHARS = 80
 internal const val MAX_HELD_ANSWER_CHARS = 200
 internal const val MAX_HELD_ANSWER_TEXT_CHARS = 2_000
 
+/** Held file limits and stored metadata format at bridge intake (enclos ADR 0094). */
+private const val MAX_HELD_ATTACHMENTS = 4
+private const val MAX_HELD_ATTACHMENT_BYTES = 25L * 1024 * 1024
+private const val MAX_HELD_ATTACHMENT_NAME_CHARS = 120
+private const val MAX_HELD_ATTACHMENT_MIME_BYTES = 255
+private val heldAttachmentId = Regex("held-[A-Za-z0-9_-]+")
+private val heldAttachmentMime = Regex("[a-z0-9.+-]+/[a-z0-9/.+-]+")
+
 /** The bridge's capability for a person's answer to a held card (enclos ADR 0073). */
 internal const val HELD_TASK_ANSWER = "held_task.answer"
 
 /**
  * The bridge's complete held-card snapshot transaction (`held_tasks.sync.begin`, `.item`, `.end`)
  * for the authenticated host person, in `authenticated` only when this device named it in `auth`.
- * Not in [DEVICE_CAPABILITIES] yet: the enclos-protocol commit core-ffi pins does not know the name.
+ * The app does not advertise this in [DEVICE_CAPABILITIES].
  */
 internal const val HELD_TASKS_SYNC_V1 = "held_tasks.sync.v1"
 
@@ -76,17 +84,24 @@ enum class HeldTaskState(val wire: String) {
  * up to four answers, each saying what happens, or none for a free answer; [recommended], the
  * index of the choice the agent recommends. A choice is answered by its index, the bridge's,
  * so the app never drops or reorders one: it only changes the order they are shown in.
+ * [attachments] holds the bridge's file metadata in the order received.
  */
 data class HeldTaskAsk(
     val decision: String,
     val blocked: String,
     val choices: List<String> = emptyList(),
     val recommended: Int? = null,
+    val attachments: List<Attachment> = emptyList(),
 ) {
     /** The ask as the bridge writes it, for the cache. */
     fun json(): JSONObject = JSONObject().put("decision", decision).put("blocked", blocked)
         .apply { if (choices.isNotEmpty()) put("choices", JSONArray(choices)) }
         .apply { recommended?.let { put("recommended", it) } }
+        .apply {
+            if (attachments.isNotEmpty()) put("attachments", JSONArray(attachments.map {
+                JSONObject().put("id", it.id).put("mime", it.mime).put("name", it.name).put("size", it.size)
+            }))
+        }
 
     /** The choices in the order the card shows them, each with its index: the recommended one first. */
     fun shown(): List<Pair<Int, String>> {
@@ -117,6 +132,7 @@ data class HeldTaskAsk(
                     is Long -> -1
                     else -> throw IllegalArgumentException("Invalid ask recommended")
                 }
+            val attachments = readAttachments(json)
             val shownDecision = heldCut(heldOneLine(decision), MAX_HELD_DECISION_CHARS)
             val shownChoices = choices.map { heldCut(heldOneLine(it), MAX_HELD_CHOICE_CHARS) }
             if (shownDecision.isEmpty() || shownChoices.size > MAX_HELD_CHOICES || shownChoices.any { it.isEmpty() }) return null
@@ -125,7 +141,36 @@ data class HeldTaskAsk(
                 blocked = heldCut(Visible.stripped(blocked, lines = true), MAX_HELD_BLOCKED_CHARS),
                 choices = shownChoices,
                 recommended = recommended?.takeIf { it in shownChoices.indices },
+                attachments = attachments,
             )
+        }
+
+        private fun readAttachments(ask: JSONObject): List<Attachment> {
+            if (!ask.has("attachments")) return emptyList()
+            val array = ask.opt("attachments") as? JSONArray
+                ?: throw IllegalArgumentException("Invalid ask attachments")
+            require(array.length() <= MAX_HELD_ATTACHMENTS) { "Too many ask attachments" }
+            val ids = mutableSetOf<String>()
+            return List(array.length()) { index ->
+                val entry = array.optJSONObject(index) ?: throw IllegalArgumentException("Invalid ask attachment")
+                val id = entry.opt("id") as? String ?: throw IllegalArgumentException("Invalid ask attachment id")
+                val mime = entry.opt("mime") as? String ?: throw IllegalArgumentException("Invalid ask attachment MIME type")
+                val name = entry.opt("name") as? String ?: throw IllegalArgumentException("Invalid ask attachment name")
+                val size = when (val value = entry.opt("size")) {
+                    is Int -> value.toLong()
+                    is Long -> value
+                    else -> throw IllegalArgumentException("Invalid ask attachment size")
+                }
+                require(id.length <= 128 && heldAttachmentId.matches(id) && ids.add(id)) { "Invalid ask attachment id" }
+                require(mime.length <= MAX_HELD_ATTACHMENT_MIME_BYTES && heldAttachmentMime.matches(mime)) {
+                    "Invalid ask attachment MIME type"
+                }
+                require(name.isNotEmpty() && name.codePointCount(0, name.length) <= MAX_HELD_ATTACHMENT_NAME_CHARS &&
+                    '/' !in name && '\\' !in name && !Visible.hasHidden(name) &&
+                    name.codePoints().noneMatch { it in 0xD800..0xDFFF }) { "Invalid ask attachment name" }
+                require(size in 0L..MAX_HELD_ATTACHMENT_BYTES) { "Invalid ask attachment size" }
+                Attachment(id, mime, name, size)
+            }
         }
     }
 }
@@ -321,11 +366,97 @@ fun keptHeldTasks(
 }
 
 /**
- * The card to keep of [current] and [incoming]: the higher bridge revision, the current one
- * on a tie, so a delayed broadcast, a sync or a cache load never brings back an older state.
+ * Keep the higher bridge revision, or the current card on a tie. Negotiating attachments
+ * can restore metadata to an exact text-only projection of the same revision (ADR 0094).
  */
-fun newestHeldTask(current: HeldTask?, incoming: HeldTask): HeldTask =
-    if (current == null || current.key != incoming.key || incoming.revision > current.revision) incoming else current
+fun newestHeldTask(current: HeldTask?, incoming: HeldTask): HeldTask {
+    if (current == null || current.key != incoming.key || incoming.revision > current.revision) return incoming
+    if (incoming.revision != current.revision) return current
+    val legacy = incoming.ask?.legacyAttachmentProjection() ?: return current
+    return if (incoming.copy(ask = legacy) == current) incoming else current
+}
+
+private fun HeldTaskAsk.legacyAttachmentProjection(): HeldTaskAsk? {
+    if (attachments.isEmpty()) return null
+    val warning = "Files cannot be shown with this question."
+    val context = blocked.lineSequence().filter { it.trim() != warning }.joinToString("\n")
+    val kept = heldCut(context, MAX_HELD_BLOCKED_CHARS - warning.length - 1)
+    val projected = if (kept.isEmpty()) warning else "$warning\n$kept"
+    return copy(blocked = Visible.stripped(projected, lines = true), attachments = emptyList())
+}
+
+/**
+ * A card key's fence, kept on the phone with the card in one transaction: the highest bridge
+ * revision kept for the key and a digest of that card's content ([heldTaskDigest]), never its
+ * text. A card below it is stale; one at it with another digest is a conflict. It stays when its
+ * card row is dropped (a Home not kept, a row that no longer reads), so an older card cannot come
+ * back; it goes with the conversation, the host or the cache. App-local: no bridge sends one.
+ */
+data class HeldTaskFence(val revision: Long, val digest: String)
+
+/** What keeping a card made of it, against its key's [HeldTaskFence]. */
+enum class HeldTaskOutcome {
+    /** Above the fence, or none: kept, the card and its new fence together. */
+    Kept,
+
+    /** The card the fence holds: nothing new to keep. */
+    Same,
+
+    /** Below the fence: not kept, so an older card never comes back. */
+    Stale,
+
+    /** At the fence's revision with other content: the kept card stays, nothing is written or retired. */
+    Conflict,
+
+    /** Not kept at all: its conversation was deleted. */
+    Refused,
+}
+
+/** [incoming] against [fence], the key's: see [HeldTaskOutcome]. */
+fun heldTaskOutcome(fence: HeldTaskFence?, incoming: HeldTask): HeldTaskOutcome = when {
+    fence == null || incoming.revision > fence.revision -> HeldTaskOutcome.Kept
+    incoming.revision < fence.revision -> HeldTaskOutcome.Stale
+    fence.digest == heldTaskDigest(incoming) -> HeldTaskOutcome.Same
+    incoming.ask?.legacyAttachmentProjection()?.let { fence.digest == heldTaskDigest(incoming.copy(ask = it)) } == true ->
+        HeldTaskOutcome.Kept
+    else -> HeldTaskOutcome.Conflict
+}
+
+/** [card]'s fence, were it kept. */
+fun heldTaskFence(card: HeldTask): HeldTaskFence = HeldTaskFence(card.revision, heldTaskDigest(card))
+
+/**
+ * A digest of every field of [card] but its host (part of the key): SHA-256 over each field,
+ * length-prefixed, so equal cards, and only those, digest the same, whatever JSON library wrote
+ * them. Its prefix names this encoding.
+ */
+internal fun heldTaskDigest(card: HeldTask): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+    fun field(value: Any?) {
+        if (value == null) {
+            digest.update(0)
+            return
+        }
+        val bytes = value.toString().toByteArray(Charsets.UTF_8)
+        digest.update(1)
+        digest.update(java.nio.ByteBuffer.allocate(4).putInt(bytes.size).array())
+        digest.update(bytes)
+    }
+    listOf(
+        card.agent, card.conversation, card.task, card.title, card.assignee, card.reason, card.lastError, card.since,
+        card.resume, card.stateWire, card.revision, card.resumable, card.answer,
+    ).forEach(::field)
+    val ask = card.ask
+    field(ask?.let { "ask" })
+    if (ask != null) {
+        field(ask.decision); field(ask.blocked); field(ask.choices.size); ask.choices.forEach(::field); field(ask.recommended)
+        if (ask.attachments.isNotEmpty()) {
+            field(ask.attachments.size)
+            ask.attachments.forEach { field(it.id); field(it.mime); field(it.name); field(it.size) }
+        }
+    }
+    return "h1:" + digest.digest().joinToString("") { "%02x".format(it) }
+}
 
 /**
  * For each task, the newest message of [lines] that introduced its card (`notify`, from the

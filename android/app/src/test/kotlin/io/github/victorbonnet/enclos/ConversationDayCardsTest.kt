@@ -1653,6 +1653,8 @@ class ConversationDayCardsTest {
         entries.forEach { receive(model, it) }
         model.questions.synced(host)
         model.heldTasks.synced(host)
+        // Held cards are shown once written.
+        model.flushSaving()
         assertEquals(entries.map { it.seq }, model.lines[id].orEmpty().map { it.seq })
         return model
     }

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: superseded by 0020
 ---
 
 # Keep a goal on the phone until the person shares it

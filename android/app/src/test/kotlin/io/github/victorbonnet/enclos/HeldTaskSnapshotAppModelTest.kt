@@ -25,11 +25,10 @@ import java.util.concurrent.TimeUnit
  * frames reach the held-task client, a valid transaction's cards are kept and saved, an invalid
  * one changes neither memory nor the cache, and a kept card it does not list stays.
  * The live update tests gate AppModel's saving executor and compare a newer unreadable frame
- * with a newer readable one. They check Resume availability while the first save is queued
- * and inspect the SQLite row after draining the queue within the same process.
- * Separate tests check that `synced` requests the card's agent status while its save is queued,
- * both with and without a matching Needs you row. These cases do not establish outcome-aware
- * fencing or the broader ordering of asynchronous writes.
+ * with a newer readable one. Under durable fences, cards stay hidden until their save commits,
+ * and after draining the queue within the same process the tests verify both SQLite and Resume
+ * availability. Separate tests check that `synced` requests the card's agent status once
+ * whether or not a matching Needs you row arrived before the card's write finished.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class)
@@ -64,9 +63,16 @@ class HeldTaskSnapshotAppModelTest {
     private fun FakeBridge.deliver(type: String, vararg fields: Pair<String, Any?>) =
         deliverPlain(frame(type, *fields).toString())
 
+    private fun FakeBridge.deliverQueued(type: String, vararg fields: Pair<String, Any?>) {
+        assertNull(connection.receivePlain(frame(type, *fields).toString()))
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
     private fun FakeBridge.deliverPlain(plain: String) {
         assertNull(connection.receivePlain(plain))
         shadowOf(Looper.getMainLooper()).idle()
+        // Held cards are written before they are shown.
+        model.flushSaving()
     }
 
     private fun FakeBridge.authenticate(snapshots: Boolean = true, quiet: Boolean = false) {
@@ -126,16 +132,15 @@ class HeldTaskSnapshotAppModelTest {
     @Test fun newer_unreadable_live_event_blocks_resume_while_the_earlier_save_is_queued() {
         bridge.authenticate()
         withSavingGated {
-            bridge.deliver("held_task", "held_task" to card.json())
-            bridge.deliver("synced")
-            assertEquals(card, model.heldTasks.cards[card.key])
-            assertTrue("the earlier card is actionable while its save is queued", model.heldTasks.canResume(card))
+            bridge.deliverQueued("held_task", "held_task" to card.json())
+            bridge.deliverQueued("synced")
+            assertNull("the card stays hidden until its save commits", model.heldTasks.cards[card.key])
+            assertFalse(model.heldTasks.canResume(card))
             assertNull(storedCard())
 
             val unreadable = card.copy(revision = card.revision + 1).json().apply { remove("reason") }
-            bridge.deliver("held_task", "held_task" to unreadable)
+            bridge.deliverQueued("held_task", "held_task" to unreadable)
 
-            assertEquals("unreadable ingress retains the older readable card", card, model.heldTasks.cards[card.key])
             assertFalse(model.heldTasks.canResume(card))
             assertNull(model.heldTasks.resume(card))
             assertTrue("unreadable ingress sends no resume request", bridge.ofType("held_task.resume").isEmpty())
@@ -144,6 +149,7 @@ class HeldTaskSnapshotAppModelTest {
 
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("the earlier save persists the old readable card", card, storedCard())
+        assertEquals("unreadable ingress retains the older readable card", card, model.heldTasks.cards[card.key])
         assertFalse("draining the old save does not clear unreadable evidence", model.heldTasks.canResume(card))
         assertNull(model.heldTasks.resume(card))
         assertTrue(bridge.ofType("held_task.resume").isEmpty())
@@ -153,14 +159,13 @@ class HeldTaskSnapshotAppModelTest {
         bridge.authenticate()
         val newer = card.copy(revision = card.revision + 1, title = "Updated report")
         withSavingGated {
-            bridge.deliver("held_task", "held_task" to card.json())
-            bridge.deliver("synced")
-            assertEquals(card, model.heldTasks.cards[card.key])
+            bridge.deliverQueued("held_task", "held_task" to card.json())
+            bridge.deliverQueued("synced")
+            assertNull(model.heldTasks.cards[card.key])
             assertNull(storedCard())
 
-            bridge.deliver("held_task", "held_task" to newer.json())
-            assertEquals(newer, model.heldTasks.cards[card.key])
-            assertTrue(model.heldTasks.canResume(newer))
+            bridge.deliverQueued("held_task", "held_task" to newer.json())
+            assertNull(model.heldTasks.cards[card.key])
             assertNull(model.heldTasks.resume(card))
             assertTrue("the superseded card sends no resume request", bridge.ofType("held_task.resume").isEmpty())
             assertNull(storedCard())
@@ -168,7 +173,9 @@ class HeldTaskSnapshotAppModelTest {
 
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals("SQLite holds the newer readable card after the queue drains", newer, storedCard())
+        assertEquals(newer, model.heldTasks.cards[card.key])
         assertTrue(model.heldTasks.canResume(newer))
+        assertNull(model.heldTasks.resume(card))
         assertNotNull(model.heldTasks.resume(newer))
         assertEquals(1, bridge.ofType("held_task.resume").size)
     }
@@ -191,38 +198,42 @@ class HeldTaskSnapshotAppModelTest {
         val status = HoldStatus("current")
 
         withSavingGated {
-            bridge.deliver("open_items", "revision" to 1, "reset" to true, "complete" to true,
+            bridge.deliverQueued("open_items", "revision" to 1, "reset" to true, "complete" to true,
                 "items" to JSONArray(listOfNotNull(row?.json())))
             assertEquals(true, model.needsYou.freshHosts[host])
             assertEquals(row, model.needsYou.items[heldItemKey(card)])
             assertTrue(model.heldTasks.cards.isEmpty())
 
-            bridge.deliver("held_task", "held_task" to card.json())
-            assertEquals(mapOf(card.key to card), model.heldTasks.cards.toMap())
+            bridge.deliverQueued("held_task", "held_task" to card.json())
+            assertTrue("the card stays hidden until its save commits", model.heldTasks.cards.isEmpty())
             assertNull(storedCard())
             assertTrue("live ingress does not request status", bridge.ofType("held_tasks.status").isEmpty())
             assertTrue(model.quietDecisions.statuses.isEmpty())
 
-            bridge.deliver("synced")
-            val request = bridge.ofType("held_tasks.status").single()
-            assertEquals(card.agent, request.getString("agent"))
-            assertEquals(true, model.quietDecisions.asking[agent])
-            assertEquals(expectedReason ?: "Checking this hold with $host…", model.heldTasks.answerUnavailable(card))
-            bridge.deliver("held_tasks.status", "of" to request.getString("id"),
-                "agent" to card.agent, "availability" to status.availability)
-
-            assertTrue(model.quietDecisions.asking.isEmpty())
-            assertEquals(mapOf(agent to status), model.quietDecisions.statuses.toMap())
-            assertEquals(expectedReason, model.heldTasks.answerUnavailable(card))
-            assertEquals(listOf(initialSync), bridge.ofType("sync"))
-            assertEquals(listOf(request), bridge.ofType("held_tasks.status"))
+            bridge.deliverQueued("synced")
+            if (row != null) {
+                val request = bridge.ofType("held_tasks.status").single()
+                assertEquals(card.agent, request.getString("agent"))
+                assertEquals(true, model.quietDecisions.asking[agent])
+            } else {
+                assertTrue("without a Needs you row, status waits for the card write", bridge.ofType("held_tasks.status").isEmpty())
+            }
             assertNull(storedCard())
         }
 
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(card, storedCard())
         assertEquals(mapOf(card.key to card), model.heldTasks.cards.toMap())
+        val request = bridge.ofType("held_tasks.status").single()
+        assertEquals(card.agent, request.getString("agent"))
+        assertEquals(true, model.quietDecisions.asking[agent])
+        assertEquals(expectedReason ?: "Checking this hold with $host…", model.heldTasks.answerUnavailable(card))
+        bridge.deliver("held_tasks.status", "of" to request.getString("id"),
+            "agent" to card.agent, "availability" to status.availability)
+
+        assertTrue(model.quietDecisions.asking.isEmpty())
         assertEquals(mapOf(agent to status), model.quietDecisions.statuses.toMap())
+        assertEquals(expectedReason, model.heldTasks.answerUnavailable(card))
         assertEquals(listOf(initialSync), bridge.ofType("sync"))
         assertEquals(listOf(card.agent), bridge.ofType("held_tasks.status").map { it.getString("agent") })
     }
@@ -342,6 +353,74 @@ class HeldTaskSnapshotAppModelTest {
         assertEquals(true, model.heldTasks.uncertain[card.key])
         assertEquals("$host did not send this task when it synced. The task may have resumed.", model.heldTasks.notes[card.key])
         assertTrue(reconnected.ofType("held_task.resume").isEmpty())
+    }
+
+    @Test fun a_card_and_the_sync_end_after_it_apply_in_order_once_written() {
+        bridge.authenticate(snapshots = false)
+        // Both frames before the saving thread or the main thread runs anything.
+        assertNull(bridge.connection.receivePlain(frame("held_task", "held_task" to card.json()).toString()))
+        assertNull(bridge.connection.receivePlain(frame("synced").toString()))
+        assertTrue(model.heldTasks.cards.isEmpty())
+        model.flushSaving()
+        assertEquals(card, model.heldTasks.cards[card.key])
+        assertNull(model.heldTasks.unavailable(card))
+    }
+
+    private fun FakeBridge.authenticateQuiet() =
+        deliver("authenticated", "person" to "fixture-person", "capabilities" to JSONArray(listOf(HELD_TASK_ANSWER, HELD_TASK_DECISIONS)))
+
+    @Test fun a_quiet_host_s_sync_end_checks_the_agent_of_a_first_card_still_being_written() {
+        bridge.authenticateQuiet()
+        // The card's write is still queued when the sync ends; Needs you has no row for it.
+        assertNull(bridge.connection.receivePlain(frame("held_task", "held_task" to card.json()).toString()))
+        assertNull(bridge.connection.receivePlain(frame("synced").toString()))
+        assertTrue(model.heldTasks.cards.isEmpty())
+        model.flushSaving()
+        assertEquals(card, model.heldTasks.cards[card.key])
+        assertEquals(listOf(card.agent), bridge.ofType("held_tasks.status").map { it.getString("agent") })
+    }
+
+    @Test fun a_quiet_host_s_sync_end_checks_the_agent_of_a_card_already_shown_once() {
+        bridge.authenticateQuiet()
+        bridge.deliver("held_task", "held_task" to card.json())
+        assertEquals(card, model.heldTasks.cards[card.key])
+        // The same card again, its write queued with the sync's end: the agent is still asked once.
+        assertNull(bridge.connection.receivePlain(frame("held_task", "held_task" to card.json()).toString()))
+        assertNull(bridge.connection.receivePlain(frame("synced").toString()))
+        model.flushSaving()
+        assertEquals(listOf(card.agent), bridge.ofType("held_tasks.status").map { it.getString("agent") })
+    }
+
+    @Test fun a_sync_end_dropped_with_its_connection_asks_no_status() {
+        bridge.authenticateQuiet()
+        withSavingGated {
+            bridge.deliverQueued("held_task", "held_task" to card.json())
+            bridge.deliverQueued("synced")
+            // Dispatched, then the connection ends before the writes run.
+            model.heldTasks.ended(host)
+        }
+        model.flushSaving()
+        assertTrue(bridge.ofType("held_tasks.status").isEmpty())
+    }
+
+    @Test fun a_live_card_the_phone_cannot_keep_is_not_shown_and_the_kept_one_is_not_current() {
+        bridge.authenticate(snapshots = false)
+        bridge.deliver("held_task", "held_task" to card.json())
+        bridge.deliver("synced")
+        assertNull(model.heldTasks.unavailable(card))
+        val db = model.field<Store>("store").writableDatabase
+        // Test-only failure: the fence cannot be written, so the transaction rolls back.
+        db.execSQL("CREATE TRIGGER fail_fences BEFORE UPDATE ON held_task_fences BEGIN SELECT RAISE(ABORT, 'injected'); END")
+        val newer = card.copy(revision = 4, stateWire = "released")
+        bridge.deliver("held_task", "held_task" to newer.json())
+        assertEquals(card, model.heldTasks.cards[card.key])
+        assertEquals(3L, model.field<Store>("store").readableDatabase.rawQuery("SELECT revision FROM held_tasks", null).use { it.moveToFirst(); it.getLong(0) })
+        assertFalse(model.heldTasks.canResume(card))
+        db.execSQL("DROP TRIGGER fail_fences")
+        bridge.deliver("held_task", "held_task" to newer.json())
+        assertEquals(newer, model.heldTasks.cards[card.key])
+        assertEquals(setOf(card.task), savedTasks())
+        assertEquals(4L, model.field<Store>("store").readableDatabase.rawQuery("SELECT revision FROM held_task_fences", null).use { it.moveToFirst(); it.getLong(0) })
     }
 
     @Test fun the_store_saves_a_batch_keeping_the_newest_revision_of_each_card() {
