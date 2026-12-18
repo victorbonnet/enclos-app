@@ -4,6 +4,8 @@ target/
 # Gradle and Android Studio
 .gradle/
 build/
+prototype/.gradle/
+prototype/build/
 .idea/
 .kotlin/
 *.iml
