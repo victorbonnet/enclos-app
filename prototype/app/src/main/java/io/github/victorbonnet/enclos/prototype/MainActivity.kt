@@ -35,7 +35,6 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun PrototypeScreen(onDark: (Boolean) -> Unit) {
     var dark by remember { mutableStateOf(false) }
-    var explained by remember { mutableStateOf(false) }
     var long by remember { mutableStateOf(false) }
     var workingOnly by remember { mutableStateOf(false) }
     LaunchedEffect(dark) { onDark(dark) }
@@ -57,8 +56,7 @@ private fun PrototypeScreen(onDark: (Boolean) -> Unit) {
             )
             val working = agents.count { it.tasks.isNotEmpty() }
             val shownAgents = agents.filter { !workingOnly || it.tasks.isNotEmpty() }
-            AgentsHeader(total = agents.size, working = working, explained = explained, onExplained = { explained = it }, workingOnly = workingOnly, onWorkingOnly = { workingOnly = it })
-            if (explained) Text(WORK_EXPLANATION, style = Type.small, color = palette.textMuted, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            AgentsHeader(total = agents.size, working = working, workingOnly = workingOnly, onWorkingOnly = { workingOnly = it })
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 item { Text("Studio host  ·  Connected", style = Type.label, color = palette.textMuted, modifier = Modifier.padding(16.dp)) }
                 item { Text("coder-lab  ·  Hermes 0.23.1", style = Type.label, color = palette.text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) }
@@ -76,5 +74,3 @@ private fun PrototypeScreen(onDark: (Boolean) -> Unit) {
 }
 
 private data class MockAgent(val name: String, val subtitle: String, val tasks: List<String>)
-
-private const val WORK_EXPLANATION = "Shows work reported to this app. Offline or unreported work may not appear."
