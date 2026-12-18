@@ -1,8 +1,12 @@
 package io.github.victorbonnet.enclos.prototype
 
+import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,21 +20,31 @@ import io.github.victorbonnet.enclos.ui.*
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { PrototypeScreen() }
+        // Drawn behind the bars from the first frame, as the app is; the screen pads itself clear of them.
+        enableEdgeToEdge()
+        setContent {
+            PrototypeScreen(onDark = { dark ->
+                // The status and navigation bars' icons, readable on the theme shown (as in the app).
+                val bars = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark }
+                enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
+            })
+        }
     }
 }
 
 @Composable
-private fun PrototypeScreen() {
+private fun PrototypeScreen(onDark: (Boolean) -> Unit) {
     var dark by remember { mutableStateOf(false) }
     var explained by remember { mutableStateOf(false) }
     var long by remember { mutableStateOf(false) }
     var workingOnly by remember { mutableStateOf(false) }
+    LaunchedEffect(dark) { onDark(dark) }
     EnclosTheme(dark = dark) {
-        Column(Modifier.fillMaxSize().padding(top = 24.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        // The palette's background, drawn: the theme only provides colours, and the window's own is light.
+        Column(Modifier.fillMaxSize().background(palette.bg).windowInsetsPadding(WindowInsets.safeDrawing).padding(top = 24.dp)) {
+            SideBySideOrStacked(Modifier.fillMaxWidth().padding(horizontal = 16.dp), gap = 16.dp) {
                 Text("Agents", style = Type.titleLarge, color = palette.text)
-                Row { TextButton(onClick = { dark = !dark }) { Text(if (dark) "Dark" else "Light") }; TextButton(onClick = { long = !long }) { Text(if (long) "Long text" else "Normal") } }
+                Row(horizontalArrangement = Arrangement.End) { TextButton(onClick = { dark = !dark }) { Text(if (dark) "Dark" else "Light") }; TextButton(onClick = { long = !long }) { Text(if (long) "Long text" else "Normal") } }
             }
             val agents = if (long) listOf(
                 MockAgent("Build assistant · exceptionally long display name used to check wrapping and trailing action alignment", "working on tasks", listOf("Fix the build · running", "Update test coverage · queued")),
