@@ -3,11 +3,15 @@ package io.github.victorbonnet.enclos.prototype
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +55,7 @@ private fun ActionButton(text: String, enabled: Boolean = true, onClick: () -> U
 }
 
 private enum class Stage(val label: String) {
-    Available("Available"), Preview("Review update"), Running("In progress"),
+    Available("Update available"), Preview("Review update"), Confirm("Confirmation"), Running("In progress"),
     Unknown("Unknown / unreachable"), Restored("Failed · files restored"),
     Recovery("Recovery needed"), Success("Completed"),
 }
@@ -62,6 +66,7 @@ private fun HostUpdatePrototype() {
     var stage by remember { mutableStateOf(Stage.Available) }
     var track by remember { mutableStateOf("Release") }
     var showConfirm by remember { mutableStateOf(false) }
+    var showStageMenu by remember { mutableStateOf(false) }
     val scroll = rememberScrollState()
 
     GlassScaffold(
@@ -70,15 +75,8 @@ private fun HostUpdatePrototype() {
             Text("Host update", style = Type.heading, color = p.text, modifier = Modifier.weight(1f))
             Text("PROTOTYPE · FAKE DATA", style = Type.meta, color = p.accent)
         } },
-        bottom = { Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(Stage.Available, Stage.Preview, Stage.Running, Stage.Unknown, Stage.Restored, Stage.Recovery, Stage.Success).forEach { state ->
-                TextButton(onClick = { stage = state }, modifier = Modifier.weight(1f)) {
-                    Text(state.name.take(3), style = Type.meta, color = if (stage == state) p.accent else p.textMuted)
-                }
-            }
-        } },
     ) { room ->
-        Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(room).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(Modifier.fillMaxSize().background(p.bg).verticalScroll(scroll).padding(room).padding(horizontal = 20.dp, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Text("laptop · personal host", style = Type.code, color = p.textMuted)
             Text("Enclos itself", style = Type.titleLarge, color = p.text)
             Text("This changes the Enclos host. Sandbox runtime updates are separate.", style = Type.body, color = p.textMuted)
@@ -99,40 +97,74 @@ private fun HostUpdatePrototype() {
             }
             Card(colors = CardDefaults.cardColors(containerColor = p.surface), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Installed · Release 1.4.2 · build 142", style = Type.label, color = p.text)
+                    Text("Installed · $track 1.4.2 · build 142", style = Type.label, color = p.text)
                     Text("PROPOSED capability · Not available on a real host", style = Type.small, color = p.accent)
                     Text(when(stage) {
                         Stage.Available -> "A newer $track build is shown here when the host can verify one."
                         Stage.Preview -> "Preview is read-only. Check every affected sandbox and service before confirming."
+                        Stage.Confirm -> "Confirm once for this host-wide update. This state is shown in the confirmation dialog."
                         Stage.Running -> "Update in progress. If the connection ends, check this operation after reconnecting."
                         Stage.Unknown -> "Host unreachable. Outcome unknown; reconnect only checks this operation. No update is resent."
                         Stage.Restored -> "Update failed. Files restored; service state is not yet verified."
                         Stage.Recovery -> "Recovery required. Do not start another update. Follow the host's recovery instructions."
                         Stage.Success -> "Update complete · Release 1.4.3 · build 143. Services: reported running."
                     }, style = Type.body, color = p.text)
-                    if (stage == Stage.Available) Text("Release 1.4.3 · build 143\nNotes: maintenance and compatibility updates", style = Type.small, color = p.textMuted)
+                    if (stage == Stage.Available) Text("$track 1.4.3 · build 143\nNotes: maintenance and compatibility updates", style = Type.small, color = p.textMuted)
                 }
             }
-            if (stage == Stage.Preview || stage == Stage.Available) {
+            if (stage == Stage.Preview || stage == Stage.Confirm || stage == Stage.Available) {
                 Text("Before you continue", style = Type.label, color = p.text)
                 Text("The host may restart services. Newer session or network records may be lost if data is restored. Actions already performed by agents cannot be undone.", style = Type.small, color = p.textMuted)
                 Text("Preview and all host-update behavior are proposed; this screen uses fake data only.", style = Type.small, color = p.accent)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ActionButton("Review preview", enabled = stage == Stage.Available, onClick = { stage = Stage.Preview })
-                    ActionButton("Update…", enabled = stage == Stage.Preview, onClick = { showConfirm = true })
+                    ActionButton("Update…", enabled = stage == Stage.Preview, onClick = { showConfirm = true; stage = Stage.Confirm })
                 }
             }
             if (stage == Stage.Unknown) ActionButton("Reconnect and check", onClick = { stage = Stage.Unknown })
             if (stage == Stage.Restored || stage == Stage.Recovery) ActionButton("Check recovery status", onClick = { stage = Stage.Recovery })
-            Text("State selector is for this prototype only.", style = Type.meta, color = p.textMuted)
+            ExposedDropdownMenuBox(
+                expanded = showStageMenu,
+                onExpandedChange = { showStageMenu = it },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "Prototype state selector. Current state: ${stage.label}"
+                },
+            ) {
+                OutlinedTextField(
+                    value = stage.label,
+                    onValueChange = {},
+                    readOnly = true,
+                    singleLine = false,
+                    label = { Text("Prototype state") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = showStageMenu) },
+                    modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth(),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = p.text,
+                        unfocusedTextColor = p.text,
+                        focusedBorderColor = p.accent,
+                        unfocusedBorderColor = p.textMuted,
+                    ),
+                )
+                ExposedDropdownMenu(expanded = showStageMenu, onDismissRequest = { showStageMenu = false }) {
+                    Stage.entries.forEach { option ->
+                        DropdownMenuItem(
+                            text = { Text(option.label, style = Type.body, color = p.text) },
+                            onClick = { stage = option; showStageMenu = false },
+                            modifier = Modifier.semantics {
+                                contentDescription = "Show prototype state: ${option.label}"
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 
     if (showConfirm) AlertDialog(
-        onDismissRequest = { showConfirm = false },
+        onDismissRequest = { showConfirm = false; if (stage == Stage.Confirm) stage = Stage.Preview },
         title = { Text("Update this host?", style = Type.heading) },
-        text = { Text("Install Release 1.4.3 · build 143 on laptop. Services may stop. Newer session/network records may be lost on restore; agent actions cannot be undone. This fake preview is not a real host capability.", style = Type.body) },
+        text = { Text("Install $track 1.4.3 · build 143 on laptop. Services may stop. Newer session/network records may be lost on restore; agent actions cannot be undone. This fake preview is not a real host capability.", style = Type.body) },
         confirmButton = { TextButton(onClick = { showConfirm = false; stage = Stage.Running }) { Text("Confirm update") } },
-        dismissButton = { TextButton(onClick = { showConfirm = false }) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = { showConfirm = false; stage = Stage.Preview }) { Text("Cancel") } },
     )
 }
