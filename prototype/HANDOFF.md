@@ -1,47 +1,29 @@
-# Prototype status and handoff
+# Agents prototype handoff
 
 ## Scope
-- Repository: `~/org/worktrees/enclos-app/t_930e3de3`, branch `org/t_930e3de3-agents-button`, PR 248 (draft).
-- Base: `a9bb149e3a0d3d94a47fd49bc469de933c2425a5`. This file describes the prototype as changed on top of head `12c431d1433e69a430772a9a466e9b8485bd6622` to fix the independent review's dark-contrast and large-font findings.
-- Prototype: `prototype/`, a standalone Android application (`io.github.victorbonnet.enclos.prototype`). It changes no production source, spec or design, and uses no bridge, live data, credentials, push or network.
-- Roster, host, sandbox and task labels are fake. Nothing here is approved: owner approval is pending.
 
-## What the prototype compiles
-Only `prototype/app/src/main/java`. It does **not** compile anything from `android/app`; earlier versions of this file and `README.md` said it reused the app's `AgentsHeader`, `SideBySideOrStacked` and `Parts.kt`, which was wrong.
+Source correction for task `t_f595334e` following review `t_d9a7e56e`, comment 10076. Draft enclos-app #248 uses branch `org/t_930e3de3-agents-button`, PR base `a9bb149e3a0d3d94a47fd49bc469de933c2425a5`. This correction starts from `c7956f9eb2d46b3f94cf52e11f465e1c5d4e4b58`. Owner visual approval remains pending.
 
-- `prototype/MainActivity.kt`: the mock screen. A title row with Light/Dark and Normal/Long text toggles, the header, and a fake roster (three agents, two of them working) that the Working only switch filters.
-- `prototype/AgentsHeader.kt`: a local mock of the Agents header: `N agents`, the outlined `N working` pill (tapping it shows the one-line work explanation under the header), and the right-hand `Working only` label and switch as one toggleable control. It also holds a local copy of the app's `SideBySideOrStacked` layout (the app's is private to `Screens.kt`).
-- `ui/Theme.kt`, `ui/Motion.kt`: copies of the app's files, byte-identical to `android/app` at the base above (`git diff --no-index` prints nothing).
+The standalone application `io.github.victorbonnet.enclos.prototype` uses only its own sources under `prototype/app/src/main/java`. It changes no production code, spec, design or dependencies. All data and actions are local. There is no bridge, network, push or credential use.
 
-How the mock differs from the app's own header: its count and pill share one line rather than a column; its pill has no info mark or chevron; the explanation shows only when the pill is tapped, never because Working only is on, so no explanatory line appears under the switch; and the switch is Material's `Switch` coloured with the palette rather than the app's `AppSwitch`.
+## Source and interaction
 
-## Fixes in this change
-- **Dark theme.** `EnclosTheme` only provides colours; nothing drew `palette.bg`, so the dark palette's pale text sat on the window's light default background. The screen now draws `palette.bg` behind everything. The pill keeps its accent outline when open, as the app's does, instead of relying on its `surface` fill, which in dark is close to `bg`. The status and navigation bars' icons follow the theme shown (`enableEdgeToEdge` with `SystemBarStyle.auto`, as in the app's `MainActivity`).
-- **Status bar.** The screen is drawn edge to edge and now pads itself by `WindowInsets.safeDrawing`, so the title row no longer runs under the status bar (it did in the earlier captures).
-- **Large font.** The header row was a plain `Row` with two unweighted groups, so at large font scale the count pill, `Working only` and the switch collided and the switch reached the screen edge. The header and the title row now use `SideBySideOrStacked`, the app's measured layout: see below.
+- `MainActivity.kt` keeps the theme and fixture controls above the list. The header is the first keyed item of the scrolling list, including in the no-host case. The paired fixtures use one connected host and one sandbox. Counts, row activity and filtering use the same fake busy flags independently of task records. The counts cover the full roster even when filtered or folded.
+- `AgentsHeader.kt` keeps the proposed total over quiet, static `Type.meta` working text. There is no count button or explanatory line in either switch state. The label and palette-coloured Material switch share one toggleable row. The local copy of `SideBySideOrStacked` measures both groups with a 16 dp gap and stacks the control at full width when needed. The switch remains right-aligned inside 16 dp horizontal padding. With no host the header omits the switch.
+- `RosterParts.kt` adapts the app’s `Screens.kt`, `AgentListRow.kt` and `ui/Parts.kt` locally. The app’s helpers include private functions and depend on app models, photo infrastructure and glyphs outside this standalone module. The local components take fake values and callbacks. They reproduce the host fold and connection mark, host details link, sandbox mark and note, gradient initials, working ring and wave, status, chevrons, 48 dp task disclosure and indented task branches. The mock draws its own chevron and omits photos, usage, attention badges and management actions. Destination taps show a local dialog.
+- `ui/Theme.kt` and `ui/Motion.kt` remain local copies. The screen draws the palette background, applies safe drawing insets and requests system bar styles for the selected theme.
 
-## Layout
-`SideBySideOrStacked` measures both groups' full intrinsic widths. When they fit with a 16dp gap, they share one line, the switch group at its own width flush to the 16dp trailing inset: the compact normal-font presentation, unchanged. When they don't (for example font scale 1.5 on a narrow phone), the `Working only` row moves under the count and spans the line, its label at the start and the switch still at the 16dp trailing inset, as the app's header stacks. The label is weighted, so the switch is measured first and never squeezed; a long label wraps instead. The title row uses the same layout, its toggles kept at the end when they move under `Agents`.
+See [the fixture table](README.md#fixtures) for Paired, Long text, No host, Zero working and No match. Tasks start collapsed. The host stays open while filtering. Show all agents clears only Working only and requests switch focus. No match simulates a fixed empty search result without a search field. Pair a host opens a placeholder.
 
-These widths are reasoned from the code, not measured on a screen.
+## Verification limits
 
-## Verification
-- Build for this correction: **not run by this publication task**. The earlier implement harness reported `org-dev android/gradlew -p prototype --no-daemon :app:assembleDebug` as successful and gave a local APK digest, but that result was not independently verified; this task did not inspect or run that APK. No build was retried or rerouted. The reported APK is not committed, and no new APK was installed or captured.
-- Not run with these fixes: install, launch, screenshots, emulator or device checks at any font scale or theme, TalkBack, contrast measurement. The dark background, bar icons, status-bar padding and large-font stacking are therefore unverified on a screen.
+No build, tests, install, launch, render, capture, VM, device, contrast, TalkBack or focus checks were run for this correction. Layout, motion and semantics describe source intent only. The earlier dark-background, system-bar and large-font correction on top of `12c431d1433e69a430772a9a466e9b8485bd6622` also lacked screen verification.
+
+An earlier implementation harness reported success for `org-dev android/gradlew -p prototype --no-daemon :app:assembleDebug` and supplied a local APK digest. That result was never independently verified. The publication task ran no build and did not inspect or run that APK. No APK is committed. A separate proxy build refusal was incompletely recorded. Its exact operation and enforcing layer remain unconfirmed. This correction did not retry or reroute it. Android app CI does not establish a standalone prototype build.
 
 ## Earlier captures and the APK they came from
-The five screenshots kept outside the repository for this prototype (`light`, `dark`, `large-text`, `several-tasks`, `switch-on`) were taken before these fixes and do not show them; they are kept unchanged. Their own handoff records an emulator install of a locally built prototype APK and `android-emu screenshot` captures, but no installed-APK digest, raw transcript or emulator readback. Its last recorded successful build was at `3f2b5aa`; the APK installed was built after `12c431d`, which by itself does not tie it to a source revision. An independent rebuild at `12c431d` produced an APK whose packaged entries all match the retained local APK's, though the two files' bytes differ. That supports the retained local APK matching the `12c431d` source; it does not establish that this APK was the one installed, nor that the captures came from it. This change's build wrote over the worktree's local `app-debug.apk`; if that was the retained APK, it is no longer there.
+The five screenshots kept outside the repository for this prototype (`light`, `dark`, `large-text`, `several-tasks`, `switch-on`) were taken before these fixes and do not show them; they are kept unchanged. Their own handoff records an emulator install of a locally built prototype APK and `android-emu screenshot` captures, but no installed-APK digest, raw transcript or emulator readback. Its last recorded successful build was at `3f2b5aa`; the APK installed was built after `12c431d`, which by itself does not tie it to a source revision. An independent rebuild at `12c431d` produced an APK whose packaged entries all match the retained local APK's, though the two files' bytes differ. That supports the retained local APK matching the `12c431d` source; it does not establish that this APK was the one installed, nor that the captures came from it. The earlier handoff reports that a prior build overwrote the worktree's local `app-debug.apk`; if that was the retained APK, it is no longer there.
 
-## Commands
-From the repository root, with the shared tooling:
+## Remaining review
 
-```sh
-"$HOME/org/tooling/org-dev-proxy" android/gradlew -p prototype --no-daemon :app:assembleDebug
-adb install -r prototype/app/build/outputs/apk/debug/app-debug.apk
-adb shell monkey -p io.github.victorbonnet.enclos.prototype 1
-```
-
-To check large text, set the font scale before launch (`adb shell settings put system font_scale 1.5`) and reset it afterwards (`adb shell settings put system font_scale 1.0`). Use the in-app Light/Dark, Normal/Long text and Working only controls. Record the installed APK's SHA-256 and where each screenshot was taken: an emulator or device capture, or a JVM render.
-
-## Next
-An independent review of these fixes, then new emulator captures in light and dark themes at font scale 1.0 and 1.5, with Working only off and on, then owner approval. Nothing is promoted to production.
+Independent review of the revised head and resolution of the proxy refusal by the Director remain outstanding. Any future authorized verification should tie the installed APK digest and captures to that revision, cover light and dark themes, narrow widths, normal and large text, both switch states, task expansion and the empty fixtures, and check contrast, focus and TalkBack. Current-source captures and owner approval remain outstanding.

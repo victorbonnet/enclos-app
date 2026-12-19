@@ -27,8 +27,9 @@ import io.github.victorbonnet.enclos.ui.palette
 internal fun AgentsHeader(
     total: Int,
     working: Int,
-    workingOnly: Boolean,
+    workingOnly: Boolean?,
     onWorkingOnly: (Boolean) -> Unit,
+    switchModifier: Modifier = Modifier,
 ) {
     val colors = palette
     SideBySideOrStacked(Modifier.fillMaxWidth().padding(horizontal = 16.dp), gap = 16.dp) {
@@ -36,8 +37,8 @@ internal fun AgentsHeader(
             Text(if (total == 1) "1 agent" else "$total agents", style = Type.name, color = colors.text)
             Text("$working working", style = Type.meta, color = colors.textMuted)
         }
-        Row(
-            Modifier.defaultMinSize(minHeight = 48.dp)
+        if (workingOnly != null) Row(
+            switchModifier.defaultMinSize(minHeight = 48.dp)
                 .toggleable(value = workingOnly, role = Role.Switch, onValueChange = onWorkingOnly)
                 .semantics { contentDescription = "Working only" },
             verticalAlignment = Alignment.CenterVertically,
