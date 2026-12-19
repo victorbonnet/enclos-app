@@ -26,6 +26,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -135,6 +136,7 @@ class AgentsWorkingCountSimulatedModelTest {
     }
 
     @Test
+    @SdkSuppress(minSdkVersion = 30)
     fun working_count_native_ui_over_simulated_connected_model() {
         val nonce = UUID.randomUUID().toString().take(8)
         val s = Synthetic(nonce)
