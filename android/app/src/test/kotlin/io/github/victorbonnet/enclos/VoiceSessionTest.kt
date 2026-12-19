@@ -262,6 +262,47 @@ class VoiceSessionTest {
         assertEquals(listOf(VoiceCue.Sent), phone.cues)
     }
 
+    @Test fun a_first_turn_waiting_for_a_busy_host_does_not_start_the_call_clock_until_sent() {
+        assertNull(session.start(c))
+        host.busy = true
+        idle()
+        phone.say(1_600)
+        assertTrue(host.clips.isEmpty())
+        assertNull("recording a queued turn is not pickup", session.seconds)
+        now += 4_000
+        assertNull(session.seconds)
+        host.busy = false
+        idle()
+        assertEquals(1, host.clips.size)
+        assertEquals(0L, session.seconds)
+        assertEquals(listOf(VoiceCue.Sent), phone.cues)
+    }
+
+    @Test fun a_queued_first_turn_dropped_by_disconnect_does_not_start_the_call_clock() {
+        assertNull(session.start(c))
+        host.busy = true
+        idle()
+        phone.say(1_600)
+        assertTrue(host.clips.isEmpty())
+        assertNull(session.seconds)
+        session.disconnected("h")
+        assertNull("a queued turn dropped with its connection is not pickup", session.seconds)
+        assertEquals(VoiceCue.Error, phone.cues.last())
+        host.busy = false
+        idle()
+        assertTrue("the disconnected turn is not sent later", host.clips.isEmpty())
+        assertNull(session.seconds)
+    }
+
+    @Test fun a_first_turn_refused_before_sending_does_not_start_the_call_clock() {
+        assertNull(session.start(c))
+        host.phase = FilePhase.Unknown(FileSend("typed", "h", "c-1", "see this", listOf(SendFile("a.txt", "text/plain", byteArrayOf(1)))))
+        phone.say(1_600)
+        assertTrue(host.clips.isEmpty())
+        assertNull("a turn that could not start is not pickup", session.seconds)
+        assertEquals(listOf(VoiceCue.Error), phone.cues)
+    }
+
     @Test fun a_refused_catch_up_is_no_answer() {
         assertNull(session.start(c))
         assertTrue(session.refused("h", "text-1", "agent_unavailable", "not connected"))

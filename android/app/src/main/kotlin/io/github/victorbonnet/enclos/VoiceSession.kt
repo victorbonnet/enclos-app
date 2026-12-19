@@ -415,7 +415,12 @@ internal class VoiceSession(
                 continue
             }
             host.clip(c).send()?.takeIf { it.spoken }?.let { clips += it.id }
-            // Handed to the host's connection: only now does the sent cue sound.
+            // Handed to the host's connection: only now does the sent cue sound and the person's
+            // first turn take the call. A recorded or queued clip is not pickup.
+            if (answered == null) {
+                answered = clock()
+                ring()
+            }
             step { turnSent() }
             return
         }
@@ -447,8 +452,7 @@ internal class VoiceSession(
         val machine = mode ?: return
         val actions = machine.event()
         state = machine.state
-        // A catch-up refused, never sent or cut off by a disconnection is no answer: only a reply is.
-        if (answered == null && (machine.replied || state.phase == VoicePhase.Working || state.phase == VoicePhase.Speaking)) answered = clock()
+        if (answered == null && machine.replied) answered = clock()
         ring()
         for (action in actions) {
             if (mode !== machine) return
