@@ -16,6 +16,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,8 +51,17 @@ internal class UpdateActions(
 internal fun RuntimeUpdateSection(sandbox: Sandbox, supported: Boolean?, update: RuntimeUpdate?, actions: UpdateActions) {
     if (sandbox.runtime == null) return
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp)) {
+        // A listing can still describe the version from before the update.
+        // Wait for it to confirm the result before retiring a clean success.
+        val superseded = supported == true && update is RuntimeUpdate.Finished &&
+            update.recorded == true && update.services != UpdatedServices.Unknown &&
+            update.version != null && update.version == sandbox.runtimeVersion &&
+            sandbox.update?.version?.let { it != update.version } == true
+        if (superseded) {
+            LaunchedEffect(sandbox.address, update) { actions.dismiss() }
+        }
         val card = update?.let(::updateCard)
-        if (card == null) {
+        if (card == null || superseded) {
             Offer(sandbox, supported, actions.review)
         } else {
             // One card for every state, so a screen reader hears it change.
