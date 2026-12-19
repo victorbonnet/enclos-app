@@ -124,6 +124,13 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
     var state = VoiceState()
         private set
 
+    /**
+     * A reply of the agent came. The catch-up stops being waited for on a refusal, a failed send or
+     * a disconnection too: only this says that the agent answered.
+     */
+    var replied = false
+        private set
+
     /** Turns handed to the host's connection whose reply has not come. */
     private var pending = 0
     /** Turns recorded that wait to go to the host's connection ([VoiceAction.SendClip] asked, [turnSent] not yet said). */
@@ -234,6 +241,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         if (line.kind != "reply") return emptyList()
         val audio = line.spokenAudio
         if (audio != null) {
+            replied = true
             settledOne()
             wordsToCome = line.text.isBlank()
             // One plays already: this one plays after it, and shows its words then.
@@ -248,6 +256,7 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
             return listOf(VoiceAction.Play(audio))
         }
         if (line.text.isBlank()) return emptyList()
+        replied = true
         if (wordsToCome) {
             wordsToCome = false
             // The words of a reply that still waits to be played: shown when it plays.
