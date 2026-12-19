@@ -162,8 +162,15 @@ private fun HostUpdatePrototype() {
                 LaunchedEffect(stage) { kotlinx.coroutines.delay(900); checking = false; moveTo(Stage.Unknown) }
             }
             if (stage == Stage.Unknown) ActionButton("Check operation again", onClick = { moveTo(Stage.Checking); checking = true })
-            if (stage == Stage.Restored) ActionButton("View restored services", onClick = { moveTo(Stage.Restored) })
-            if (stage == Stage.Recovery) ActionButton("View recovery instructions", onClick = { moveTo(Stage.Recovery) })
+            if (stage == Stage.Restored) {
+                Text("Restored files do not prove that services are running.", style = Type.small, color = p.textMuted)
+                Text("Bridge · status not verified\nProxy · status not verified\nRuntime · status not verified", style = Type.code, color = p.text)
+            }
+            if (stage == Stage.Recovery) {
+                Text("Do not retry the update. Keep this host available for recovery.", style = Type.small, color = p.textMuted)
+                Text("Proposed recovery checklist · fake data", style = Type.label, color = p.text)
+                Text("1. Preserve the operation record.\n2. Inspect host logs and restored files.\n3. Verify each service before resuming.", style = Type.body, color = p.text)
+            }
             ExposedDropdownMenuBox(
                 expanded = showStageMenu,
                 onExpandedChange = { showStageMenu = it },
@@ -190,7 +197,16 @@ private fun HostUpdatePrototype() {
                     Stage.entries.forEach { option ->
                         DropdownMenuItem(
                             text = { Text(option.label, style = Type.body, color = p.text) },
-                            onClick = { moveTo(option) },
+                            onClick = {
+                                showStageMenu = false
+                                if (option == Stage.Checking) {
+                                    checking = true
+                                    moveTo(Stage.Checking)
+                                } else {
+                                    checking = false
+                                    moveTo(option)
+                                }
+                            },
                             modifier = Modifier.semantics {
                                 contentDescription = "Show prototype state: ${option.label}"
                             },
