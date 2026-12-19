@@ -175,7 +175,7 @@ private fun HostUpdatePrototype() {
                         Stage.Interrupted -> "Connection lost during the update. The operation may have reached the host; its outcome is not known."
                         Stage.Checking -> "Checking the status of this operation. No update request is sent."
                         Stage.Unknown -> "Host unreachable. Outcome unknown; reconnect only checks this operation. No update is resent."
-                        Stage.Restored -> "Update failed. The host confirmed restoration of the previous Enclos binary and both sandbox databases. Some service states remain unverified."
+                        Stage.Restored -> "Update failed. The host confirmed restoration of the previous Enclos binary and host state database. Some service states remain unverified."
                         Stage.Recovery -> "Recovery required. Files are not confirmed restored and the host may need repair. Do not start another update."
                         Stage.Success -> "Update complete · ${requireNotNull(snapshot).build}. The host bridge is running."
                     }, style = Type.body, color = p.text, modifier = Modifier.semantics {
@@ -211,8 +211,8 @@ private fun HostUpdatePrototype() {
             }
             if (stage == Stage.Restored) {
                 Text("Host bridge · Running again.", style = Type.body, color = p.text)
-                Text("research · Database restored. Proxy running again. Runtime status unverified.", style = Type.body, color = p.text)
-                Text("ops · Database restored. Proxy remains stopped. Runtime status unverified.", style = Type.body, color = p.text)
+                Text("research · Proxy running again. Runtime status unverified.", style = Type.body, color = p.text)
+                Text("ops · Proxy remains stopped. Runtime status unverified.", style = Type.body, color = p.text)
                 ActionButton("Dismiss") { moveTo(Stage.Available) }
             }
             if (stage == Stage.Recovery) {
