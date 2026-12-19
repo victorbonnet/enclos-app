@@ -26,6 +26,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
@@ -135,6 +136,7 @@ class AgentsWorkingCountSimulatedModelTest {
     }
 
     @Test
+    @SdkSuppress(minSdkVersion = 30)
     fun working_count_native_ui_over_simulated_connected_model() {
         val nonce = UUID.randomUUID().toString().take(8)
         val s = Synthetic(nonce)
@@ -364,12 +366,9 @@ class AgentsWorkingCountSimulatedModelTest {
         assertEquals("SIMULATED-MODEL FAIL ($context): one count control: $buttons", 1, buttons.size)
         assertEquals("SIMULATED-MODEL FAIL ($context): enabled", enabled, buttons.single().enabled)
         assertEquals("SIMULATED-MODEL FAIL ($context): click label", label, buttons.single().clickLabel)
-        // AccessibilityNodeInfo exposes stateDescription only from API 30.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val stated = ui.nodes().filter { it.visible && it.state != null && description in it.texts }
-            assertEquals("SIMULATED-MODEL FAIL ($context): one spoken state: $stated", 1, stated.size)
-            assertEquals("SIMULATED-MODEL FAIL ($context): spoken state", state, stated.single().state)
-        }
+        val stated = ui.nodes().filter { it.visible && it.state != null && description in it.texts }
+        assertEquals("SIMULATED-MODEL FAIL ($context): one spoken state: $stated", 1, stated.size)
+        assertEquals("SIMULATED-MODEL FAIL ($context): spoken state", state, stated.single().state)
         assertTrue("SIMULATED-MODEL FAIL ($context): another count shown", ui.nodes().none { it.visible && it.desc?.matches(Regex("\\d+ working, agents shown at work")) == true && it.desc != description })
     }
 
