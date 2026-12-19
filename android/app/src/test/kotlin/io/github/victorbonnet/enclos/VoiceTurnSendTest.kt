@@ -14,7 +14,9 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.EmptyCoroutineContext
 
 /**
  * A spoken turn on the device leg, against enclos's fixtures (enclos
@@ -105,6 +107,96 @@ class VoiceTurnSendTest {
             assertTrue(phone.rings)
             assertNull(model.voice.seconds)
             assertTrue(phone.cues.isEmpty())
+        }
+    }
+
+    /**
+     * Holds [bridge]'s upload lane ([BridgeConnection.fileUpload]): no frame of a message with
+     * files leaves the phone until the latch returned is released.
+     */
+    private fun holdUploads(bridge: FakeBridge): CountDownLatch {
+        val gate = CountDownLatch(1)
+        val held = CountDownLatch(1)
+        bridge.connection.fileUpload.dispatch(EmptyCoroutineContext, Runnable { held.countDown(); gate.await(5, TimeUnit.SECONDS) })
+        assertTrue(held.await(5, TimeUnit.SECONDS))
+        return gate
+    }
+
+    /** Waits until what was queued on [bridge]'s upload lane before now has run, or was skipped as cancelled. */
+    private fun drainUploads(bridge: FakeBridge) {
+        val done = CountDownLatch(1)
+        bridge.connection.fileUpload.dispatch(EmptyCoroutineContext, Runnable { done.countDown() })
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+    }
+
+    /**
+     * Voice mode open in [c], its upload lane held, and the person's first turn said: accepted
+     * and handed to the connection (the sent cue, the call's clock), with nothing of it gone yet.
+     */
+    private fun firstTurnHeld(model: AppModel, c: Conversation, bridge: FakeBridge, phone: FakeVoicePhone): CountDownLatch {
+        model.voice.phone = phone
+        assertNull(model.voice.start(c))
+        val gate = holdUploads(bridge)
+        phone.say(1_600)
+        assertTrue(model.outgoing.files.phase(FileKey(c.host, c.id)) is FilePhase.Sending)
+        assertTrue("its begin has not left the phone", bridge.ofType("message.begin").isEmpty())
+        assertEquals(listOf(VoiceCue.Sent), phone.cues)
+        assertEquals("accepted for upload, the first turn takes the call", 0L, model.voice.seconds)
+        assertFalse(phone.rings)
+        return gate
+    }
+
+    @Test fun a_first_turn_whose_upload_fails_before_its_begin_leaves_does_not_take_the_call() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val key = FileKey(c.host, c.id)
+            val phone = FakeVoicePhone()
+            val gate = firstTurnHeld(model, c, bridge, phone)
+            // The socket ends under the upload before its begin goes: the lane refuses the frame.
+            bridge.connection.close("gone")
+            gate.countDown()
+            drainUploads(bridge)
+            settle { Snapshot.sendApplyNotifications(); model.outgoing.files.phase(key) == FilePhase.Draft }
+            assertTrue("nothing of the turn left the phone", bridge.ofType("message.begin").isEmpty() && bridge.ofType("message.part").isEmpty())
+            assertEquals("said not to have reached the agent", listOf(VoiceCue.Sent, VoiceCue.Error), phone.cues)
+            assertNull("the agent did not take the call", model.voice.seconds)
+            assertTrue("the catch-up is still unanswered", phone.rings)
+        }
+    }
+
+    @Test fun a_first_turn_cancelled_with_its_connection_before_its_begin_leaves_does_not_take_the_call() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val key = FileKey(c.host, c.id)
+            val phone = FakeVoicePhone()
+            val gate = firstTurnHeld(model, c, bridge, phone)
+            // The app learns the connection ended: the upload is cancelled before its begin goes.
+            AppModel::class.java.getDeclaredMethod("ended", Host::class.java, String::class.java)
+                .apply { isAccessible = true }.invoke(model, fixtureHost(c.host), "gone")
+            gate.countDown()
+            drainUploads(bridge)
+            settle { Snapshot.sendApplyNotifications(); model.outgoing.files.phase(key) == FilePhase.Draft }
+            assertTrue("nothing of the turn left the phone", bridge.ofType("message.begin").isEmpty() && bridge.ofType("message.part").isEmpty())
+            assertEquals(VoiceCue.Error, phone.cues.last())
+            assertNull("the agent did not take the call", model.voice.seconds)
+            assertTrue("it rings again", phone.rings)
+        }
+    }
+
+    @Test fun a_first_turn_whose_upload_goes_keeps_the_call_without_the_runtimes_answer() {
+        withAgent(listOf("voice")) { model, c, bridge ->
+            val key = FileKey(c.host, c.id)
+            val phone = FakeVoicePhone()
+            val gate = firstTurnHeld(model, c, bridge, phone)
+            gate.countDown()
+            settle { model.outgoing.files.phase(key) is FilePhase.AwaitingAck }
+            val begin = bridge.ofType("message.begin").single()
+            assertTrue(bridge.ofType("message.part").isNotEmpty())
+            model.receive(c.host, message("ack", "of" to begin.getString("id")))
+            settle { Snapshot.sendApplyNotifications(); model.outgoing.files.phase(key) == FilePhase.Draft }
+            shadowOf(Looper.getMainLooper()).idleFor(3_000, TimeUnit.MILLISECONDS)
+            assertEquals("the call counts from the turn's handoff", 3L, model.voice.seconds)
+            assertFalse(phone.rings)
+            // The bridge's receipt is not the runtime answering: no answered cue.
+            assertEquals(listOf(VoiceCue.Sent), phone.cues)
         }
     }
 

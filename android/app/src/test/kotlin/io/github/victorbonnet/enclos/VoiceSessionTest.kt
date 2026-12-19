@@ -262,6 +262,35 @@ class VoiceSessionTest {
         assertEquals(listOf(VoiceCue.Sent), phone.cues)
     }
 
+    @Test fun a_first_turn_dropped_before_the_agent_shows_anything_gives_the_call_back() {
+        assertNull(session.start(c))
+        phone.say(1_600)
+        assertEquals(0L, session.seconds)
+        // Its upload stopped: delivery unknown, said, and dropped.
+        host.phase = FilePhase.Unknown((host.phase as FilePhase.Sending).send)
+        idle()
+        assertEquals(listOf("clip-1"), host.dismissed)
+        assertNull("the agent did not take the call", session.seconds)
+        assertEquals(listOf(VoiceCue.Sent, VoiceCue.Error), phone.cues)
+        // The turn said again takes it.
+        now += 2_000
+        phone.say(1_600)
+        assertEquals(0L, session.seconds)
+        assertFalse(phone.rings)
+    }
+
+    @Test fun a_first_turn_dropped_after_the_agent_answered_keeps_the_call() {
+        assertNull(session.start(c))
+        phone.say(1_600)
+        receive(reply("Nothing new.", "catch-up"))
+        now += 3_000
+        host.phase = FilePhase.Failed("clip-1", "", listOf(VOICE_NAME), "refused", spoken = true)
+        idle()
+        assertEquals(listOf("clip-1"), host.dismissed)
+        assertEquals("the agent took the call", 3L, session.seconds)
+        assertFalse(phone.rings)
+    }
+
     @Test fun a_first_turn_waiting_for_a_busy_host_does_not_start_the_call_clock_until_sent() {
         assertNull(session.start(c))
         host.busy = true

@@ -208,9 +208,22 @@ class VoiceMode(private val catchUp: String, private val stopWords: Collection<S
         return listOf(VoiceAction.Cue(VoiceCue.Error))
     }
 
-    /** A turn handed to the connection did not reach the agent, or may not have: [why], in words safe to show. */
+    /**
+     * A turn handed to the connection did not reach the agent, or may not have: [why], in words
+     * safe to show. Only the turn is settled: a catch-up not yet answered is still waited for.
+     */
     fun notSent(why: String): List<VoiceAction> {
+        pending = (pending - 1).coerceAtLeast(if (state.catchingUp) 1 else 0)
+        return said(why)
+    }
+
+    /** The catch-up asked for did not reach the agent, or may not have: [why], in words safe to show. It is no longer waited for. */
+    fun catchUpNotSent(why: String): List<VoiceAction> {
         settledOne()
+        return said(why)
+    }
+
+    private fun said(why: String): List<VoiceAction> {
         state = state.copy(problem = why)
         if (state.phase == VoicePhase.Working) rest()
         return listOf(VoiceAction.Cue(VoiceCue.Error))

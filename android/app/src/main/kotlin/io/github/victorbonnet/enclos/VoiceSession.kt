@@ -134,6 +134,12 @@ internal class VoiceSession(
      * it, or the person's first turn was sent. In [clock]'s milliseconds.
      */
     private var answered by mutableStateOf<Long?>(null)
+    /**
+     * The id of the clip whose handover alone took the call ([answered]), until the agent shows
+     * at work or answers. Accepted for upload is not reached: dropped (refused, or of unknown
+     * delivery, its upload perhaps never begun), the call was not taken: it is calling again.
+     */
+    private var takenBy: String? = null
     /** Whether the phone was asked to ring: it does until the agent is on the line, while nobody speaks and no other app holds the audio. */
     private var ringing = false
 
@@ -178,7 +184,10 @@ internal class VoiceSession(
 
     /** The agent shows at work on the catch-up asked for: it took the call, which lasts from now. */
     private fun pickedUp() {
-        if (mode == null || answered != null) return
+        if (mode == null) return
+        // Runtime evidence: a call a turn's handover took is the agent's now.
+        takenBy = null
+        if (answered != null) return
         answered = clock()
         ring()
         if (!state.paused) phone.cue(VoiceCue.Answered)
@@ -269,6 +278,7 @@ internal class VoiceSession(
         missed = null
         muted = false
         answered = null
+        takenBy = null
         state = VoiceState()
         ring()
         if (!closing && was != null) host.closed(was.host)
@@ -354,7 +364,7 @@ internal class VoiceSession(
             return true
         }
         if (texts.remove(of)) {
-            step { notSent(refusal(code, reason)) }
+            step { catchUpNotSent(refusal(code, reason)) }
             return true
         }
         if (clip && told.add(of)) step { notSent(refusal(code, reason)) }
@@ -370,6 +380,12 @@ internal class VoiceSession(
         val phase = host.clip(c)
         val id = phase.operation()
         if (id != null && phase.spoken() && (phase is FilePhase.Failed || phase is FilePhase.Unknown)) {
+            if (id == takenBy) {
+                // The turn that took the call did not reach the agent: it was not taken.
+                takenBy = null
+                answered = null
+                ring()
+            }
             if (id in clips && told.add(id)) step { notSent(if (phase is FilePhase.Failed) phase.reason else "Your last turn may not have reached the agent. Say it again.") }
             host.dismissClip(c, id)
         }
@@ -414,11 +430,14 @@ internal class VoiceSession(
                 agentChecked()
                 continue
             }
-            host.clip(c).send()?.takeIf { it.spoken }?.let { clips += it.id }
+            val sent = host.clip(c).send()?.takeIf { it.spoken }?.id
+            sent?.let { clips += it }
             // Handed to the host's connection: only now does the sent cue sound and the person's
-            // first turn take the call. A recorded or queued clip is not pickup.
+            // first turn take the call. A recorded or queued clip is not pickup; one dropped
+            // before the agent shows anything gives the call back ([settled]).
             if (answered == null) {
                 answered = clock()
+                takenBy = sent
                 ring()
             }
             step { turnSent() }
@@ -452,14 +471,17 @@ internal class VoiceSession(
         val machine = mode ?: return
         val actions = machine.event()
         state = machine.state
-        if (answered == null && machine.replied) answered = clock()
+        if (machine.replied) {
+            takenBy = null
+            if (answered == null) answered = clock()
+        }
         ring()
         for (action in actions) {
             if (mode !== machine) return
             when (action) {
                 is VoiceAction.SendText -> {
                     val id = conversation()?.let { host.sendText(it, action.text, voice) }
-                    if (id != null) texts += id else step { notSent("Not sent: not connected.") }
+                    if (id != null) texts += id else step { catchUpNotSent("Not sent: not connected.") }
                 }
                 is VoiceAction.SendClip -> {
                     turns.addLast(action.wav)
