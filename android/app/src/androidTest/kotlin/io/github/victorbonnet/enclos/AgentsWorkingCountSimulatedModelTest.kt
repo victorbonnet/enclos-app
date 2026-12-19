@@ -364,9 +364,12 @@ class AgentsWorkingCountSimulatedModelTest {
         assertEquals("SIMULATED-MODEL FAIL ($context): one count control: $buttons", 1, buttons.size)
         assertEquals("SIMULATED-MODEL FAIL ($context): enabled", enabled, buttons.single().enabled)
         assertEquals("SIMULATED-MODEL FAIL ($context): click label", label, buttons.single().clickLabel)
-        val stated = ui.nodes().filter { it.visible && it.state != null && description in it.texts }
-        assertEquals("SIMULATED-MODEL FAIL ($context): one spoken state: $stated", 1, stated.size)
-        assertEquals("SIMULATED-MODEL FAIL ($context): spoken state", state, stated.single().state)
+        // AccessibilityNodeInfo exposes stateDescription only from API 30.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val stated = ui.nodes().filter { it.visible && it.state != null && description in it.texts }
+            assertEquals("SIMULATED-MODEL FAIL ($context): one spoken state: $stated", 1, stated.size)
+            assertEquals("SIMULATED-MODEL FAIL ($context): spoken state", state, stated.single().state)
+        }
         assertTrue("SIMULATED-MODEL FAIL ($context): another count shown", ui.nodes().none { it.visible && it.desc?.matches(Regex("\\d+ working, agents shown at work")) == true && it.desc != description })
     }
 
