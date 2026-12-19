@@ -159,6 +159,7 @@ class VoiceTurnSendTest {
             assertTrue("nothing of the turn left the phone", bridge.ofType("message.begin").isEmpty() && bridge.ofType("message.part").isEmpty())
             assertEquals("said not to have reached the agent", listOf(VoiceCue.Sent, VoiceCue.Error), phone.cues)
             assertNull("the agent did not take the call", model.voice.seconds)
+            assertTrue("the catch-up is still unanswered", phone.rings)
         }
     }
 

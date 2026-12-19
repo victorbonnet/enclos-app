@@ -172,6 +172,28 @@ class VoiceModeTest {
         assertNull(mode.state.problem)
     }
 
+    @Test fun a_turn_not_sent_before_the_catch_up_came_leaves_the_catch_up_waited_for() {
+        val mode = mode().apply { opened() }
+        mode.turnRecorded(byteArrayOf(1)); mode.turnSent()
+        assertEquals(listOf(cue(VoiceCue.Error)), mode.notSent("Your last turn may not have reached the agent. Say it again."))
+        assertEquals("back to listening, as before the turn", VoicePhase.Listening, mode.state.phase)
+        assertTrue("the catch-up is still to come", mode.state.catchingUp)
+        assertFalse(mode.replied)
+        // Its answer is still taken as the catch-up's.
+        assertEquals(listOf(VoiceAction.Play(audio)), mode.message(spokenReply("Nothing new.")))
+        assertFalse(mode.state.catchingUp)
+        mode.playbackEnded()
+        assertEquals(VoicePhase.Listening, mode.state.phase)
+    }
+
+    @Test fun a_catch_up_not_sent_is_no_longer_waited_for() {
+        val mode = mode().apply { opened() }
+        assertEquals(listOf(cue(VoiceCue.Error)), mode.catchUpNotSent("Not sent: not connected."))
+        assertEquals(VoicePhase.Listening to "Not sent: not connected.", mode.state.phase to mode.state.problem)
+        assertFalse(mode.state.catchingUp)
+        assertTrue("a later message is no reply to it", mode.message(textReply("A routine ran.")).isEmpty())
+    }
+
     @Test fun a_reply_that_cannot_be_played_is_an_error_cue_with_its_text_kept() {
         val mode = mode().apply { opened(); message(spokenReply("Here it is.")) }
         assertEquals(listOf(cue(VoiceCue.Error)), mode.playbackEnded(failed = true))

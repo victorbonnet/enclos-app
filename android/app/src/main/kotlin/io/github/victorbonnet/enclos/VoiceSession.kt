@@ -364,7 +364,7 @@ internal class VoiceSession(
             return true
         }
         if (texts.remove(of)) {
-            step { notSent(refusal(code, reason)) }
+            step { catchUpNotSent(refusal(code, reason)) }
             return true
         }
         if (clip && told.add(of)) step { notSent(refusal(code, reason)) }
@@ -481,7 +481,7 @@ internal class VoiceSession(
             when (action) {
                 is VoiceAction.SendText -> {
                     val id = conversation()?.let { host.sendText(it, action.text, voice) }
-                    if (id != null) texts += id else step { notSent("Not sent: not connected.") }
+                    if (id != null) texts += id else step { catchUpNotSent("Not sent: not connected.") }
                 }
                 is VoiceAction.SendClip -> {
                     turns.addLast(action.wav)
