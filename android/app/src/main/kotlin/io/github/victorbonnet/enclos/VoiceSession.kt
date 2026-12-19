@@ -447,7 +447,8 @@ internal class VoiceSession(
         val machine = mode ?: return
         val actions = machine.event()
         state = machine.state
-        if (answered == null && (!state.catchingUp || state.phase == VoicePhase.Working || state.phase == VoicePhase.Speaking)) answered = clock()
+        // A catch-up refused, never sent or cut off by a disconnection is no answer: only a reply is.
+        if (answered == null && (machine.replied || state.phase == VoicePhase.Working || state.phase == VoicePhase.Speaking)) answered = clock()
         ring()
         for (action in actions) {
             if (mode !== machine) return

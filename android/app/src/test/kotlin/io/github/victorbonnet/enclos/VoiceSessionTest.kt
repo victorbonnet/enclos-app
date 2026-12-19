@@ -118,7 +118,14 @@ class VoiceSessionTest {
         val opened = mutableListOf<String>()
         val named = mutableListOf<String?>()
         override fun opened(c: Conversation): String? = if (keepsVoice) "voice-${opened.size + 1}".also { opened += it } else null
-        override fun sendText(c: Conversation, text: String, voice: String?): String { texts += text; named += voice; return "text-${texts.size}" }
+        /** Whether the host's connection takes the spoken words sent (the catch-up asked for). */
+        var takesText = true
+        override fun sendText(c: Conversation, text: String, voice: String?): String? {
+            if (!takesText) return null
+            texts += text
+            named += voice
+            return "text-${texts.size}"
+        }
         override fun sendClip(c: Conversation, wav: ByteArray, voice: String?): String? {
             // As [SendingFiles]: one message with files at a time, on the host and in the conversation.
             if (busy) return "Wait for the current message."
@@ -253,6 +260,43 @@ class VoiceSessionTest {
         assertFalse(phone.rings)
         assertEquals(0L, session.seconds)
         assertEquals(listOf(VoiceCue.Sent), phone.cues)
+    }
+
+    @Test fun a_refused_catch_up_is_no_answer() {
+        assertNull(session.start(c))
+        assertTrue(session.refused("h", "text-1", "agent_unavailable", "not connected"))
+        assertNull("the agent did not take the call", session.seconds)
+        assertFalse(VoiceCue.Answered in phone.cues)
+        // Its first answer, later, is.
+        now += 4_000
+        receive(reply("Nothing new.", "catch-up"))
+        now += 2_000
+        assertEquals(2L, session.seconds)
+    }
+
+    @Test fun a_catch_up_never_sent_is_no_answer() {
+        host.takesText = false
+        assertNull(session.start(c))
+        assertEquals(listOf(VoiceCue.Error), phone.cues)
+        assertNull("the agent did not take the call", session.seconds)
+        // The person's first turn still starts the clock.
+        now += 4_000
+        phone.say(1_600)
+        assertEquals(0L, session.seconds)
+        assertEquals(listOf(VoiceCue.Error, VoiceCue.Sent), phone.cues)
+    }
+
+    @Test fun a_disconnection_before_the_agent_takes_the_call_is_no_answer() {
+        assertNull(session.start(c))
+        session.disconnected("h")
+        assertNull("the agent did not take the call", session.seconds)
+        assertEquals("the catch-up may not have reached it", listOf(VoiceCue.Error), phone.cues)
+        // Seen at work later: it takes the call then.
+        host.works = true
+        shadowOf(Looper.getMainLooper()).idleFor(VoiceSession.RING_LEAST_MS, TimeUnit.MILLISECONDS)
+        idle()
+        assertEquals(0L, session.seconds)
+        assertEquals(listOf(VoiceCue.Error, VoiceCue.Answered), phone.cues)
     }
 
     @Test fun nothing_rings_over_another_apps_call_or_after_the_end() {
