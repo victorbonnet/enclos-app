@@ -66,20 +66,55 @@ private fun ActionButton(text: String, enabled: Boolean = true, onClick: () -> U
 private enum class Stage(val label: String) {
     Available("Update available"), Preview("Review update"), Confirm("Confirmation"), Running("In progress"),
     Interrupted("Connection interrupted"), Checking("Checking operation"), Unknown("Unknown / unreachable"),
-    Restored("Failed · files restored"), Recovery("Recovery needed"), Success("Completed"),
+    Restored("Failed · rollback confirmed"), Recovery("Recovery needed"), Success("Completed"),
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+private const val ORIGINAL_BUILD = "Release 1.4.2 · build 142"
+
+private data class Preview(
+    val track: String,
+    val build: String = "$track 1.4.3 · build 143",
+    val commit: String = "7ac41d2",
+    val workflow: String = "Enclos $track workflow",
+    val notes: String = "Maintenance and compatibility updates",
+    val affected: String = "The host bridge will restart. In research, the proxy and runtime will stop. " +
+        "In ops, both services are already stopped.",
+)
+
+// The selector can jump straight to any fixture, including the actual confirmation dialog.
+private data class Scenario(
+    val stage: Stage = Stage.Available,
+    val offer: Preview = Preview("Release"),
+    val snapshot: Preview? = null,
+) {
+    val canSelectTrack get() = stage == Stage.Available || stage == Stage.Preview
+
+    fun selectTrack(track: String) =
+        if (canSelectTrack && track != offer.track) Scenario(offer = Preview(track)) else this
+
+    fun show(next: Stage) = copy(
+        stage = next,
+        snapshot = if (next == Stage.Available) null else snapshot ?: offer,
+    )
+
+    fun advance(from: Stage, reviewed: Preview): Scenario = when {
+        stage != from -> this
+        reviewed !== snapshot || reviewed != offer -> show(Stage.Available)
+        stage == Stage.Preview -> show(Stage.Confirm)
+        stage == Stage.Confirm -> show(Stage.Running)
+        else -> this
+    }
+}
+
 @Composable
 private fun HostUpdatePrototype() {
     val p = palette
     val context = LocalContext.current
-    var stage by remember { mutableStateOf(Stage.Available) }
-    var track by remember { mutableStateOf("Release") }
-    var showConfirm by remember { mutableStateOf(false) }
+    var scenario by remember { mutableStateOf(Scenario()) }
+    val stage = scenario.stage
+    val track = scenario.offer.track
+    val snapshot = scenario.snapshot
     var showStageMenu by remember { mutableStateOf(false) }
-    var checking by remember { mutableStateOf(false) }
-    var statusAnnouncement by remember { mutableIntStateOf(0) }
     val scroll = rememberScrollState()
 
     val dark = isSystemInDarkTheme()
@@ -89,8 +124,7 @@ private fun HostUpdatePrototype() {
     }
 
     fun moveTo(next: Stage) {
-        stage = next
-        statusAnnouncement++
+        scenario = scenario.show(next)
     }
 
     GlassScaffold(
@@ -109,7 +143,9 @@ private fun HostUpdatePrototype() {
                     Text("Update track", style = Type.label, color = p.textMuted)
                     Column(Modifier.fillMaxWidth().selectableGroup()) {
                         listOf("Release", "Dev").forEach { option ->
-                            Row(Modifier.fillMaxWidth().selectable(track == option, enabled = stage !in setOf(Stage.Running, Stage.Interrupted, Stage.Checking), role = Role.RadioButton) { track = option }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.fillMaxWidth().selectable(track == option, enabled = scenario.canSelectTrack, role = Role.RadioButton) {
+                                scenario = scenario.selectTrack(option)
+                            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(selected = track == option, onClick = null, modifier = Modifier.size(48.dp))
                                 Column(Modifier.padding(start = 8.dp)) {
                                     Text(option, style = Type.name, color = p.text)
@@ -123,8 +159,13 @@ private fun HostUpdatePrototype() {
             }
             Card(colors = CardDefaults.cardColors(containerColor = p.surface), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Installed · Release 1.4.2 · build 142", style = Type.label, color = p.text)
-                    if (track == "Dev") Text("Selected Dev track · changes no installed files", style = Type.small, color = p.textMuted)
+                    val installed = when (stage) {
+                        Stage.Success -> "Installed · ${requireNotNull(snapshot).build}"
+                        Stage.Available, Stage.Preview, Stage.Confirm, Stage.Restored -> "Installed · $ORIGINAL_BUILD"
+                        else -> "Before update · $ORIGINAL_BUILD"
+                    }
+                    Text(installed, style = Type.label, color = p.text)
+                    if (scenario.canSelectTrack && track == "Dev") Text("Selected Dev track · changes no installed files", style = Type.small, color = p.textMuted)
                     Text("PROPOSED capability · Not available on a real host", style = Type.small, color = p.accent)
                     Text(when(stage) {
                         Stage.Available -> "A newer $track build is shown here when the host can verify one."
@@ -134,42 +175,50 @@ private fun HostUpdatePrototype() {
                         Stage.Interrupted -> "Connection lost during the update. The operation may have reached the host; its outcome is not known."
                         Stage.Checking -> "Checking the status of this operation. No update request is sent."
                         Stage.Unknown -> "Host unreachable. Outcome unknown; reconnect only checks this operation. No update is resent."
-                        Stage.Restored -> "Update failed. Host report says the Enclos binary and databases were restored. Service states are reported separately and may need checking."
+                        Stage.Restored -> "Update failed. The host confirmed restoration of the previous Enclos binary and both sandbox databases. Some service states remain unverified."
                         Stage.Recovery -> "Recovery required. Files are not confirmed restored and the host may need repair. Do not start another update."
-                        Stage.Success -> "Update complete · $track 1.4.3 · build 143. Host reports the prior service states resumed."
+                        Stage.Success -> "Update complete · ${requireNotNull(snapshot).build}. The host bridge is running."
                     }, style = Type.body, color = p.text, modifier = Modifier.semantics {
                         liveRegion = LiveRegionMode.Polite
-                        contentDescription = "${stage.label}. $statusAnnouncement"
                     })
-                    if (stage == Stage.Available) Text("$track 1.4.3 · build 143\nNotes: maintenance and compatibility updates", style = Type.small, color = p.textMuted)
+                    if (stage == Stage.Available) Text("${scenario.offer.build}\nNotes · ${scenario.offer.notes}", style = Type.small, color = p.textMuted)
                 }
             }
-            if (stage == Stage.Preview || stage == Stage.Confirm || stage == Stage.Available) {
+            if (stage == Stage.Available) {
+                ActionButton("Review preview") { moveTo(Stage.Preview) }
+            }
+            if (stage == Stage.Preview || stage == Stage.Confirm) {
+                val preview = requireNotNull(snapshot)
                 Text("Before you continue", style = Type.label, color = p.text)
                 Text("The host may restart services. Newer session or network records may be lost if data is restored. Policies, secrets and sandbox home contents are not rolled back; actions already performed by agents cannot be undone.", style = Type.small, color = p.textMuted)
-                Text("Preview · fake host laptop · proposed provenance: Enclos release workflow · verified mark required", style = Type.small, color = p.text)
-                Text("Target · $track 1.4.3 · build 143 · commit 7ac41d2 · SHA-256 verified (fake data)", style = Type.code, color = p.text)
-                Text("Notes · maintenance and compatibility updates", style = Type.small, color = p.textMuted)
-                Text("Affected · bridge, proxy and runtime services may stop; fake sandbox ‘research’ had bridge, proxy and runtime services running; sandbox ‘ops’ was stopped. Existing agent actions are not reversed.", style = Type.small, color = p.textMuted)
-                Text("Preview and all host-update behavior are proposed; this screen uses fake data only.", style = Type.small, color = p.accent)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ActionButton("Review preview", enabled = stage == Stage.Available, onClick = { moveTo(Stage.Preview) })
-                    ActionButton("Update…", enabled = stage == Stage.Preview, onClick = { showConfirm = true; moveTo(Stage.Confirm) })
+                Text("Preview · fake host laptop · proposed provenance: ${preview.workflow} · verified mark required", style = Type.small, color = p.text)
+                Text("Target · ${preview.build} · commit ${preview.commit} · SHA-256 verified (fake data)", style = Type.code, color = p.text)
+                Text("Notes · ${preview.notes}", style = Type.small, color = p.textMuted)
+                Text("Affected · ${preview.affected}", style = Type.small, color = p.textMuted)
+                Text("Preview and all host-update behavior are proposed. This screen uses fake data only.", style = Type.small, color = p.accent)
+                ActionButton("Update…", enabled = stage == Stage.Preview) {
+                    scenario = scenario.advance(Stage.Preview, preview)
                 }
             }
-            if (stage == Stage.Interrupted) ActionButton("Reconnect and check", onClick = { moveTo(Stage.Checking); checking = true })
-            if (stage == Stage.Checking && checking) {
-                LaunchedEffect(stage) { kotlinx.coroutines.delay(900); checking = false; moveTo(Stage.Unknown) }
+            if (stage == Stage.Interrupted) ActionButton("Reconnect and check") { moveTo(Stage.Checking) }
+            if (stage == Stage.Checking) {
+                LaunchedEffect(stage) { kotlinx.coroutines.delay(900); moveTo(Stage.Unknown) }
             }
-            if (stage == Stage.Unknown) ActionButton("Check operation again", onClick = { moveTo(Stage.Checking); checking = true })
+            if (stage == Stage.Unknown) ActionButton("Check operation again") { moveTo(Stage.Checking) }
+            if (stage == Stage.Success) {
+                Text("research · Proxy and runtime restarted and are running.", style = Type.body, color = p.text)
+                Text("ops · Proxy and runtime remained stopped.", style = Type.body, color = p.text)
+            }
             if (stage == Stage.Restored) {
-                Text("Restored files do not prove that services are running.", style = Type.small, color = p.textMuted)
-                Text("Bridge · status not verified\nProxy · status not verified\nRuntime · status not verified", style = Type.code, color = p.text)
+                Text("Host bridge · Running again.", style = Type.body, color = p.text)
+                Text("research · Database restored. Proxy running again. Runtime status unverified.", style = Type.body, color = p.text)
+                Text("ops · Database restored. Proxy remains stopped. Runtime status unverified.", style = Type.body, color = p.text)
+                ActionButton("Dismiss") { moveTo(Stage.Available) }
             }
             if (stage == Stage.Recovery) {
                 Text("Do not retry the update. Keep this host available for recovery.", style = Type.small, color = p.textMuted)
                 Text("Proposed recovery checklist · fake data", style = Type.label, color = p.text)
-                Text("1. Preserve the operation record.\n2. Inspect host logs and restored files.\n3. Verify each service before resuming.", style = Type.body, color = p.text)
+                Text("1. Preserve the operation record.\n2. Inspect host logs and verify the binary and databases.\n3. Verify each service before resuming.", style = Type.body, color = p.text)
             }
             ExposedDropdownMenuBox(
                 expanded = showStageMenu,
@@ -199,13 +248,7 @@ private fun HostUpdatePrototype() {
                             text = { Text(option.label, style = Type.body, color = p.text) },
                             onClick = {
                                 showStageMenu = false
-                                if (option == Stage.Checking) {
-                                    checking = true
-                                    moveTo(Stage.Checking)
-                                } else {
-                                    checking = false
-                                    moveTo(option)
-                                }
+                                moveTo(option)
                             },
                             modifier = Modifier.semantics {
                                 contentDescription = "Show prototype state: ${option.label}"
@@ -217,13 +260,27 @@ private fun HostUpdatePrototype() {
         }
     }
 
-    if (showConfirm) AlertDialog(
-        onDismissRequest = { showConfirm = false; if (stage == Stage.Confirm) moveTo(Stage.Preview) },
-        title = { Text("Update this host?", style = Type.heading) },
-        text = { Text("Host laptop · Install $track 1.4.3 · build 143 (commit 7ac41d2)\n\nAffected: bridge, proxy, runtime services; ‘research’ was running and ‘ops’ stopped. Policies, secrets and sandbox home contents are not rolled back; newer session/network records may be lost, and agent actions cannot be undone. This fake preview uses proposed capability only.", style = Type.body) },
-        confirmButton = { TextButton(onClick = { showConfirm = false; moveTo(Stage.Running) }) { Text("Confirm host update") } },
-        dismissButton = { TextButton(onClick = { showConfirm = false; moveTo(Stage.Preview) }) { Text("Cancel") } },
-    )
+    if (stage == Stage.Confirm) {
+        val preview = requireNotNull(snapshot)
+        AlertDialog(
+            onDismissRequest = { moveTo(Stage.Preview) },
+            title = { Text("Update this host?", style = Type.heading) },
+            text = {
+                Text(
+                    "Host laptop · Install ${preview.build} (commit ${preview.commit})\n" +
+                        "${preview.workflow} · ${preview.notes}\n\n${preview.affected}\n\n" +
+                        "Policies, secrets and sandbox home contents are not rolled back. Newer session or network " +
+                        "records may be lost, and agent actions cannot be undone. Fake preview only.",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    style = Type.body,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { scenario = scenario.advance(Stage.Confirm, preview) }) { Text("Confirm host update") }
+            },
+            dismissButton = { TextButton(onClick = { moveTo(Stage.Preview) }) { Text("Cancel") } },
+        )
+    }
 }
 
 private fun android.content.Context.findActivity(): ComponentActivity? = when (this) {
