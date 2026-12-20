@@ -308,7 +308,10 @@ class MainActivity : ComponentActivity() {
             val locked = model.lock.locked.value
             LaunchedEffect(hosts, locked) { if (!locked) askNotificationsOnce() }
             EnclosTheme(dark) {
-                CompositionLocalProvider(LocalAgentPictures provides model.agentImages.pictures) {
+                CompositionLocalProvider(
+                    LocalAgentPictures provides model.agentImages.pictures,
+                    LocalDotChoices provides model.agentImages.dots.saved,
+                ) {
                     LockGate(
                         model.lock.locked.value,
                         lockScreen = { LockScreen(model.lock, unlock = ::unlock, leave = { moveTaskToBack(true) }) },
