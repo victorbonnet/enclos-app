@@ -2120,6 +2120,13 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
             val runtime = model.statusSource(conversation)
             // A line's own item. The runtime about itself: a quiet line, not a
             // bubble. One with files is drawn as a message, so they show.
+            @Composable
+            fun taskNotice(line: Line, event: TaskEvent) {
+                TaskLineItem(conversation.host, line, event, { model.agentLabel(it) }, { model.tasks[it] }, { model.taskDetails.show(it) }) {
+                    Files(conversation.host, line.attachments, model.files) { model.fetch(conversation.host, it) }
+                }
+            }
+
             fun lineItem(entry: HistoryItem.Entry) {
                 val line = lines[entry.line]
                 val drawn = drawnAs(line)
@@ -2146,7 +2153,10 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
                                                 }
                                             }
                                             part.lines.forEach { notice ->
-                                                MarkedBox(marks, RunMark.Last.takeIf { notice.seq == last }) { StatusLine(runtime, notice.text, Times.clock(notice.time)) }
+                                                MarkedBox(marks, RunMark.Last.takeIf { notice.seq == last }) {
+                                                    if (notice.taskEvent != null) taskNotice(notice, notice.taskEvent)
+                                                    else StatusLine(runtime, notice.text, Times.clock(notice.time))
+                                                }
                                             }
                                         }
                                         is RunPart.Day -> MarkedBox(marks, RunMark.Part(part)) { DaySeparator(Times.day(lines[part.line].time)) }
@@ -2166,14 +2176,17 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
                         }
                         return@item
                     }
+                    // A linked status stands alone and keeps the plain, non-interactive status renderer.
+                    if (drawn == Drawn.Status) {
+                        Arriving { StatusLine(runtime, line.text, Times.clock(line.time)) }
+                        return@item
+                    }
                     // The runtime about one of its tasks: a task line, never a bubble (enclos ADR 0071),
                     // with Open task when this phone keeps the task. Its files, if any, still show.
                     val event = line.taskEvent
                     if (drawn == Drawn.TaskLine && event != null) {
                         Arriving {
-                            TaskLineItem(conversation.host, line, event, { model.agentLabel(it) }, { model.tasks[it] }, { model.taskDetails.show(it) }) {
-                                Files(conversation.host, line.attachments, model.files) { model.fetch(conversation.host, it) }
-                            }
+                            taskNotice(line, event)
                         }
                         return@item
                     }

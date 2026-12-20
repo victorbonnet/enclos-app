@@ -387,7 +387,7 @@ fun ReplyChoices(replies: List<String>, enabled: Boolean, send: (String) -> Unit
     }
 }
 
-/** Consecutive runtime notices are grouped without hiding an agent's actual messages. */
+/** Consecutive runtime notices and task completions are grouped without hiding an agent's actual messages. */
 fun statusRuns(lines: List<Line>): Map<Long, List<Line>> {
     val groups = mutableMapOf<Long, List<Line>>()
     var pending = mutableListOf<Line>()
@@ -398,7 +398,7 @@ fun statusRuns(lines: List<Line>): Map<Long, List<Line>> {
         }
     }
     for (line in lines) {
-        if (line.status && line.attachments.isEmpty()) pending += line
+        if (line.foldableActivity) pending += line
         else flush()
     }
     flush()

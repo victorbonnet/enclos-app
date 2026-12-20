@@ -28,6 +28,32 @@ class HistoryPlanTest {
     /** By index: the seqs each status item draws, and whether it has the fold control. */
     private fun HistoryPlan.drawn() = status.mapValues { (_, item) -> item.notices.map { it.seq } to item.control }
 
+    @Test fun completions_fold_with_notices_but_requests_and_files_stay_visible() {
+        val event = TaskEvent("task", "Build", null, TaskEventKind.Done, TaskState.Done)
+        val done = Line(1, "agent", "ignored", TASK_EVENT, at(1, 10), taskEvent = event)
+        val notice = status(2, at(2, 10))
+        val last = done.copy(seq = 3, time = at(2, 11))
+        val lines = listOf(done, notice, last)
+        assertEquals(mapOf(2 to (listOf(3L) to true)), plan(lines).drawn())
+        assertEquals(setOf(2), plan(lines).separators)
+        val folded = historyItems(lines, plan(lines), emptyMap())
+        assertEquals(listOf("run-1", "day-run-1"), folded.map { it.key })
+        val open = plan(lines, setOf(1L))
+        assertEquals(lines, open.status.getValue(2).notices)
+        assertEquals(setOf(0, 1), open.separators)
+        val boundaries = listOf(
+            done.copy(attachments = listOf(file)), done.copy(taskEvent = event.copy(state = TaskState.Blocked)),
+            notice.copy(heldTask = "held"), notice.copy(question = "q"),
+            reply(2, at(2, 10)).copy(kind = "notify"),
+        ) + TaskEventKind.entries.filter { it != TaskEventKind.Done }.map { done.copy(taskEvent = event.copy(event = it)) }
+        for (boundary in boundaries) {
+            val split = listOf(done, boundary.copy(seq = 2), last)
+            val items = historyItems(split, plan(split), emptyMap())
+            assertEquals(listOf(3L, 2L, 1L), items.filterIsInstance<HistoryItem.Entry>().map { split[it.line].seq })
+            assertEquals(setOf(0, 2), plan(split).status.keys)
+        }
+    }
+
     @Test fun no_history_has_no_separator() {
         assertEquals(HistoryPlan(emptyMap(), emptySet()), plan(emptyList()))
     }
