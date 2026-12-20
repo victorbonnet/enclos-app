@@ -6,17 +6,23 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -179,5 +185,150 @@ class PolicyRequestDetailsTest {
         compose.onNodeWithText("Reconnect to test-host and sync to check the decision.").assertExists()
         compose.onNodeWithText("Close request").assertDoesNotExist()
         compose.onNodeWithText("Nothing was sent.").assertExists()
+    }
+
+    // A scope the host says the phone cannot approve (issue #244): a synthetic request with a concrete host reason.
+    private val unavailableReason = "Host step 244: widening lab's network policy needs the host operator; run the policy edit on test-host."
+    private val unavailable = request.copy(available = false, reason = unavailableReason, change = "")
+
+    /** The generic explanation and the host's reason, each once; no Approve, no review gate and no Ask why. */
+    private fun assertUnavailableExplained() {
+        compose.onAllNodesWithText(POLICY_CANNOT_APPROVE).assertCountEquals(1)
+        compose.onAllNodesWithText(unavailableReason).assertCountEquals(1)
+        compose.onNodeWithText("What approval changes").assertDoesNotExist()
+        listOf("Approve", "Approve & restart").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        compose.onNodeWithText(POLICY_REVIEW_REQUIRED).assertDoesNotExist()
+        compose.onNode(hasText("why", substring = true) and hasClickAction()).assertDoesNotExist()
+    }
+
+    /**
+     * An unavailable request with this phone's Deny in flight while the host still says pending: the explanation and
+     * reason stay, Approve never appears, the in-flight decision and Deny are disabled, and no state change or
+     * recomposition calls a decision, Close, Ask or Open. Deny stays behind the ordinary gates (answerable, live, busy).
+     */
+    @Test fun an_unavailable_request_being_denied_keeps_its_explanation_and_calls_nothing() {
+        val calls = mutableListOf<String>()
+        var shown by mutableStateOf(unavailable)
+        var live by mutableStateOf(true)
+        var reviewed by mutableStateOf(false)
+        var answerable by mutableStateOf(true)
+        var operation by mutableStateOf<PolicyRequestAction?>(null)
+        compose.setContent {
+            EnclosTheme(dark = false) {
+                Column {
+                    PolicyRequestDetails(shown, agentLabel = { "Worker" }, asked = worker, askedWrote = true,
+                        ask = { calls += "ask" }, openConversation = { calls += "open" })
+                    PolicyDecisions(shown, operation, live, closable = true, error = null,
+                        decide = { calls += if (it) "approve" else "deny" }, consentReviewed = reviewed,
+                        answerable = answerable) { calls += "close" }
+                }
+            }
+        }
+        // Pending, live, answerable: only Deny, enabled whether or not the consent was reviewed.
+        assertUnavailableExplained()
+        compose.onNodeWithText("Deny").assertIsEnabled()
+        compose.onNodeWithText("Close request").assertIsEnabled()
+        compose.onNodeWithText("Open conversation →").assertExists()
+        compose.runOnIdle { reviewed = true }
+        assertUnavailableExplained()
+        compose.onNodeWithText("Deny").assertIsEnabled()
+
+        // This phone's Deny in flight, the request still pending on the host.
+        compose.runOnIdle { operation = PolicyRequestAction.Deny }
+        assertUnavailableExplained()
+        compose.onNodeWithText("Saving decision…").assertIsNotEnabled().performClick()
+        compose.onNodeWithText("Deny").assertIsNotEnabled().performClick()
+        compose.onNodeWithText("Close request").assertIsNotEnabled().performClick()
+
+        // A new revision of the same pending request, the host going stale, and review reset: nothing changes that.
+        compose.runOnIdle { shown = unavailable.copy(revision = "fixture-2"); live = false; reviewed = false }
+        assertUnavailableExplained()
+        compose.onNodeWithText("Saving decision…").assertIsNotEnabled()
+        compose.onNodeWithText("Deny").assertIsNotEnabled()
+        compose.onNodeWithText("Reconnect to test-host and sync to respond.").assertExists()
+        compose.runOnIdle { live = true; reviewed = true }
+        assertUnavailableExplained()
+        compose.onNodeWithText("Deny").assertIsNotEnabled()
+
+        // Not answerable (consent and decisions cannot show whole at once): no Deny at all, the saving status stays.
+        compose.runOnIdle { answerable = false }
+        assertUnavailableExplained()
+        compose.onNodeWithText("Saving decision…").assertExists()
+        compose.onNodeWithText("Deny").assertDoesNotExist()
+        // Nothing in flight, still not answerable: still no Deny; Close request is back.
+        compose.runOnIdle { operation = null }
+        assertUnavailableExplained()
+        compose.onNodeWithText("Saving decision…").assertDoesNotExist()
+        compose.onNodeWithText("Deny").assertDoesNotExist()
+        compose.onNodeWithText("Close request").assertIsEnabled()
+        // Answerable but not live: Deny shows, disabled.
+        compose.runOnIdle { answerable = true; live = false }
+        assertUnavailableExplained()
+        compose.onNodeWithText("Deny").assertIsNotEnabled().performClick()
+        compose.waitForIdle()
+        assertEquals(emptyList<String>(), calls)
+    }
+
+    /**
+     * The real screen (the reduced page in this tall window) with this phone's Deny of an unavailable request in
+     * flight: the explanation and reason stay, no decision is offered, Close request and Open conversation are
+     * disabled, and nothing is sent or routed as the model's state changes under it.
+     */
+    @Test fun the_screen_saving_a_deny_of_an_unavailable_request_explains_it_and_calls_nothing() {
+        val asked = mutableListOf<String>()
+        val opened = mutableListOf<String>()
+        val backs = mutableListOf<String>()
+        val model = fixtureModel()
+        val bridge = FakeBridge()
+        try {
+            bridge.attach(model, host, files = false)
+            model.paired.add(fixtureHost(host))
+            model.agents.add(worker)
+            model.conversations.add(Conversation(host, "lab/worker", "c1"))
+            model.field<MutableMap<String, Set<String>>>("hostCapabilities")[host] = setOf("approval.close")
+            model.approvalsFresh[host] = true
+            model.approvals[unavailable.key] = unavailable
+            model.pendingApprovalActions[unavailable.key] = PendingPolicyRequestAction("m-deny", PolicyRequestAction.Deny)
+            compose.setContent {
+                EnclosTheme(dark = false) {
+                    PolicyRequestScreen(model, unavailable.key, back = { backs += "back" }, openChat = { opened += it },
+                        ask = { asked += it }, insets = WindowInsets(bottom = 24.dp))
+                }
+            }
+            compose.waitForIdle()
+            fun assertSaving() {
+                compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Saving decision")
+                assertUnavailableExplained()
+                compose.onNodeWithText(unavailableReason).performScrollTo().assertIsDisplayed()
+                compose.onNode(hasText("Deny") and hasClickAction()).assertDoesNotExist()
+                compose.onNode(hasText("Close request") and hasClickAction()).performScrollTo().assertIsNotEnabled().performClick()
+                compose.onNodeWithText(POLICY_SAVING_WAIT).assertExists()
+                compose.onNode(hasText("Open conversation") and hasClickAction()).performScrollTo().assertIsNotEnabled().performClick()
+            }
+            assertSaving()
+            // Stale on the host: still saving, and it says how to check the decision.
+            compose.runOnIdle { model.approvalsFresh[host] = false }
+            assertSaving()
+            compose.onNodeWithText("Reconnect to $host and sync to check the decision.").assertExists()
+            // Fresh again, with a new revision of the same pending request.
+            compose.runOnIdle {
+                model.approvalsFresh[host] = true
+                model.approvals[unavailable.key] = unavailable.copy(revision = "fixture-2")
+            }
+            assertSaving()
+            // Nothing in flight any more and still pending: Deny alone comes back, behind the ordinary gates.
+            compose.runOnIdle { model.pendingApprovalActions.remove(unavailable.key) }
+            compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Pending · connected and freshly synced")
+            assertUnavailableExplained()
+            compose.onNode(hasText("Deny") and hasClickAction()).assertIsDisplayed().assertIsEnabled()
+            compose.runOnIdle {
+                assertEquals(emptyList<String>(), asked)
+                assertEquals(emptyList<String>(), opened)
+                assertEquals(emptyList<String>(), backs)
+                assertTrue(bridge.types().isEmpty())
+            }
+        } finally {
+            model.endFixture()
+        }
     }
 }

@@ -445,4 +445,128 @@ class PolicyRequestLayoutTest {
             model.endFixture()
         }
     }
+
+    // A scope the host says the phone cannot approve (issue #244): a synthetic request with a concrete host reason.
+    private val unavailableReason = "Host step 244: widening lab's network policy needs the host operator; run the policy edit on test-host."
+    private val unavailable = short.copy(id = "unavailable-1", available = false, reason = unavailableReason, change = "")
+
+    /** [fixture] on the production [PolicyRequestScreen], its host connected; freshly synced (live) only when [fresh]. */
+    private fun production(fixture: PolicyRequest, fresh: Boolean, body: (AppModel, FakeBridge) -> Unit) {
+        request = fixture
+        val model = fixtureModel()
+        val bridge = FakeBridge()
+        try {
+            bridge.attach(model, fixture.host, files = false)
+            model.paired.add(fixtureHost(fixture.host))
+            model.agents.add(worker)
+            model.field<MutableMap<String, Set<String>>>("hostCapabilities")[fixture.host] = setOf("approval.close")
+            if (fresh) model.approvalsFresh[fixture.host] = true
+            model.approvals[fixture.key] = fixture
+            show {
+                PolicyRequestScreen(model, fixture.key, back = { calls += "Back" }, openChat = { calls += "Open conversation" },
+                    ask = { calls += "Ask" }, insets = WindowInsets(bottom = 48.dp))
+            }
+            body(model, bridge)
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    /** The generic explanation and the host's reason are each in the tree once, with no Approve and no Ask why. */
+    private fun assertUnavailableExplained() {
+        compose.onAllNodesWithText(POLICY_CANNOT_APPROVE).assertCountEquals(1)
+        compose.onAllNodesWithText(unavailableReason).assertCountEquals(1)
+        listOf("Approve", "Approve & restart").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+        compose.onNode(hasText("why", substring = true) and hasClickAction()).assertDoesNotExist()
+    }
+
+    /** Scrolls to the generic explanation and the host's reason, each in turn, and checks it is on screen. */
+    private fun assertExplanationReachable() {
+        listOf(POLICY_CANNOT_APPROVE, unavailableReason).forEach { compose.onNodeWithText(it).performScrollTo().assertIsDisplayed() }
+    }
+
+    // An unavailable request whose host is not live, in a short window: the production screen keeps the earlier page
+    // ([policyKeepsEarlierPage]), which offers neither Approve nor Deny whatever the scroll or size.
+    @Test fun production_short_window_offline_unavailable_request_offers_no_decision_and_keeps_its_explanation() =
+        production(unavailable, fresh = false) { _, bridge ->
+            val host = unavailable.host
+            compose.runOnIdle { height = 460.dp }
+            compose.onNodeWithText("Sandbox policy").assertIsDisplayed()
+            // Every explanation is on screen at some point of a scroll from start to end, and no decision ever is.
+            val explanations = mutableSetOf(POLICY_CANNOT_APPROVE, unavailableReason, "Reconnect to $host and sync to respond.")
+            traverse {
+                assertNoDecisions()
+                assertUnavailableExplained()
+                val visible = page().getUnclippedBoundsInRoot()
+                explanations.removeAll { compose.onNodeWithText(it).getUnclippedBoundsInRoot().within(visible) }
+            }
+            assertTrue("Not reached by scrolling: $explanations", explanations.isEmpty())
+            assertExplanationReachable()
+            // Close request stays, disabled while the host is not live; tapping it sends nothing.
+            action("Close request").performScrollTo().assertIsDisplayed().assertIsNotEnabled().performClick()
+            assertNoDecisions()
+            // Scrolled to the end, then resized within the short window, kept offsets included.
+            scroll(1_000_000f)
+            assertNoDecisions()
+            compose.runOnIdle { width = 412.dp; height = PolicyShortWindow - 1.dp }
+            compose.onNodeWithText("Sandbox policy").assertIsDisplayed()
+            assertNoDecisions()
+            assertUnavailableExplained()
+            scroll(1_000_000f)
+            assertNoDecisions()
+            compose.runOnIdle { width = 360.dp; height = 300.dp }
+            assertNoDecisions()
+            assertExplanationReachable()
+            // A tiny window with large text: Back beside the page, still no decision, the reason still reachable.
+            compose.runOnIdle { height = 145.dp; font = 2f }
+            assertNoDecisions()
+            assertUnavailableExplained()
+            assertExplanationReachable()
+            action("Close request").performScrollTo().assertIsNotEnabled().performClick()
+            compose.onNodeWithContentDescription("Back").assertIsDisplayed().performClick()
+            compose.runOnIdle {
+                assertEquals(listOf("Back"), calls)
+                assertTrue(bridge.types().isEmpty())
+            }
+        }
+
+    // An unavailable request whose host is live in a tall window: the reduced page ([PolicyRequestPage]), where Deny
+    // alone is offered, and only while the whole consent fits above it unscrolled.
+    @Config(qualifiers = "w412dp-h1600dp-xhdpi")
+    @Test fun production_live_unavailable_request_offers_only_deny_beside_the_whole_consent() =
+        production(unavailable, fresh = true) { _, bridge ->
+            compose.runOnIdle { width = 412.dp }
+            val fit = fitHeight(high = 1600)
+            assertTrue("The reduced page, not the earlier one", compose.onAllNodesWithText("Sandbox policy").fetchSemanticsNodes().isEmpty())
+            compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Pending · connected and freshly synced")
+            compose.onNodeWithText(POLICY_TALLER_NOTICE).assertDoesNotExist()
+            assertUnavailableExplained()
+            page().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.ScrollBy))
+            val window = region("phone")
+            val decisions = region(PolicyRequestTags.DECISIONS)
+            val above = DpRect(window.left, window.top, window.right, decisions.top)
+            val fields = mutableSetOf(unavailable.title, POLICY_CANNOT_APPROVE, unavailableReason,
+                "Worker · lab sandbox · test-host", unavailable.action, unavailable.shown)
+            fields.removeAll { compose.onNodeWithText(it).getUnclippedBoundsInRoot().within(above) }
+            assertTrue("Consent not wholly in view above Deny: $fields", fields.isEmpty())
+            deny().assertIsDisplayed().assertIsEnabled()
+            assertTrue(deny().getUnclippedBoundsInRoot().within(window))
+            // One dp short: no decision at all, the page says to make it taller, and the explanation scrolls into view.
+            compose.runOnIdle { height = (fit - 1).dp }
+            listOf("Approve", "Approve & restart", "Deny").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+            compose.onNodeWithText(POLICY_TALLER_NOTICE).assertIsDisplayed()
+            assertUnavailableExplained()
+            assertExplanationReachable()
+            scroll(1_000_000f)
+            listOf("Approve", "Approve & restart", "Deny").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+            // Back at the fit, no kept offset: Deny alone again, beside the whole consent.
+            compose.runOnIdle { height = fit.dp }
+            page().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.ScrollBy))
+            assertUnavailableExplained()
+            deny().assertIsDisplayed().assertIsEnabled()
+            compose.runOnIdle {
+                assertTrue(calls.isEmpty())
+                assertTrue(bridge.types().isEmpty())
+            }
+        }
 }
