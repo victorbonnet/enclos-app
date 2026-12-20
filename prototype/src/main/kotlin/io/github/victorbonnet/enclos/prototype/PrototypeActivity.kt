@@ -257,7 +257,7 @@ private fun HostUpdatePrototype() {
                     } else {
                         Column(Modifier.fillMaxWidth().selectableGroup()) {
                             listOf("Release", "Dev").forEach { option ->
-                                val selected = scenario.canSelectTrack && track == option
+                                val selected = stage != Stage.Custom && track == option
                                 Row(Modifier.fillMaxWidth().selectable(selected, enabled = scenario.canSelectTrack, role = Role.RadioButton) {
                                     scenario = scenario.selectTrack(option)
                                 }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
