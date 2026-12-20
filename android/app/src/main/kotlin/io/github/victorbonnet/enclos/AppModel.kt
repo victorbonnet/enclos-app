@@ -328,8 +328,8 @@ internal fun unreadAmong(lines: List<Line>, read: Long, quietHold: (Line) -> Boo
 
 /** Structured runtime activity stays searchable but never supplies an inbox preview or its age.
  * Raw voice turns count here because [chatLines] represents a call at its last turn. */
-internal fun inboxLine(lines: List<Line>): Line? =
-    lines.lastOrNull { !it.status && !it.taskLine && (!it.unshown || it.inVoice) }
+internal fun inboxLine(lines: List<Line>, foldReports: Boolean = false): Line? =
+    lines.lastOrNull { !it.status && !it.taskLine && (!it.unshown || it.inVoice) && !(foldReports && it.plainReport) }
 
 internal fun previewOf(lines: List<Line>): Line? = inboxLine(chatLines(lines))
 
@@ -589,12 +589,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         isDraft = { it.id in drafts },
         cannotDelete = { c -> deletionUnsupported(c) },
     )
+    internal val routineAlerts = RoutineAlerts(application)
     val forgetting = AgentForgetting(
         connected = ::connected,
         supported = { host -> hostSupports(host, AGENT_FORGET) },
         send = { host, command -> connections[host]?.send(command) == true },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
-        removedAgent = { taskBoardLinks.forget(it) },
+        removedAgent = {
+            taskBoardLinks.forget(it)
+            routineAlerts.set(it, null)
+        },
     )
     /** Whether hosts push to this phone: they do only to a person with no device connected. A test says so itself. */
     internal var pushOn: () -> Boolean = { PushTokens.current(getApplication()) != null }
@@ -1174,14 +1178,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** The agent's messages in [conversation] not read on this device yet. */
     fun unread(conversation: String): Int {
         val history = lines[conversation].orEmpty()
-        val home = conversations.firstOrNull { it.id == conversation && it.home && !it.group }
-        return unreadAmong(history, lastRead[conversation] ?: 0, compactIntroductions(home, history))
+        val chat = conversations.firstOrNull { it.id == conversation }
+        val compact = compactIntroductions(chat, history)
+        val fold = chat != null && foldReports(chat)
+        return unreadAmong(history, lastRead[conversation] ?: 0) { compact(it) || (fold && it.plainReport) }
     }
+
+    internal fun foldReports(chat: Conversation): Boolean =
+        !chat.group && routineAlerts.mode(AgentKey(chat.host, chat.agent)) == RoutineMode.Activity
 
     /** Use the same team-wait exclusions as the preview, without building call summaries to sort. */
     internal fun inboxTime(conversation: Conversation): Long? {
         val history = lines[conversation.id].orEmpty()
-        val latest = inboxLine(history) ?: return null
+        val latest = inboxLine(history, foldReports(conversation)) ?: return null
         if (latest.heldTask == null) return latest.time
         return conversationPreview(conversation)?.time
     }
@@ -1190,7 +1199,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     internal fun conversationPreview(conversation: Conversation): Line? {
         val history = lines[conversation.id].orEmpty()
         val compact = compactIntroductions(conversation, history)
-        return previewOf(history.filterNot(compact))
+        return inboxLine(chatLines(history.filterNot(compact)), foldReports(conversation))
     }
 
     private fun compactIntroductions(conversation: Conversation?, history: List<Line>): (Line) -> Boolean {
@@ -3114,6 +3123,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Forgets what [host] sent, on screen and on the phone. */
     private fun forget(host: String) {
         provisioningEnded(host)
+        routineAlerts.forget(host)
         runtimeUpdates.forget(host)
         pause.forget(host)
         taskBoard.ended(host)

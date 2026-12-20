@@ -131,6 +131,7 @@ object Notifier {
             lastShown = { host, conversation ->
                 Push.shownKey(host, conversation).takeIf(prefs::contains)?.let { prefs.getLong(it, 0) }
             },
+            allowRoutine = { host, agent -> RoutineAlerts.allowsPush(context, AgentKey(host, agent)) },
             unwrapFailed = { _, e -> Log.w("enclos", "a host's push key could not be unwrapped: ${e.javaClass.simpleName}") },
         )
         when (decision) {

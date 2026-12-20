@@ -486,6 +486,7 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                     }
                 }
             }
+            Section("Notifications") { RoutineAlertSetting(model.routineAlerts, AgentKey(agent.host, agent.name)) }
             if (agent.offersModel) {
                 Section("Model") {
                     SettingRow(Modifier.clickable(onClickLabel = "Choose its model", onClick = openModel)) {

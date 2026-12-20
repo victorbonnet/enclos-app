@@ -888,7 +888,7 @@ internal fun FoldHeading(
 private fun TreeRow(model: AppModel, c: Conversation, match: Line?, query: String, now: Long, last: Boolean, onClick: () -> Unit) {
     val p = palette
     val unread = model.unread(c.id)
-    val latest = inboxLine(model.lines[c.id].orEmpty())
+    val latest = model.inboxTime(c)
     ConversationActions(model, c, onClick) { action ->
         Column(
             Modifier.fillMaxWidth().then(action).branch(p.lineStrong, last)
@@ -906,7 +906,7 @@ private fun TreeRow(model: AppModel, c: Conversation, match: Line?, query: Strin
                 )
                 when {
                     model.working(c.id) -> WorkingWave(square = 4.dp, lift = 3.dp)
-                    latest != null -> Text(Times.ago(latest.time, now), style = Type.small, color = if (unread > 0) p.accent else p.textFaint, maxLines = 1)
+                    latest != null -> Text(Times.ago(latest, now), style = Type.small, color = if (unread > 0) p.accent else p.textFaint, maxLines = 1)
                 }
                 Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
             }
@@ -1039,8 +1039,7 @@ internal fun highlighted(text: String, query: String, accent: Color): AnnotatedS
 private fun ConversationRow(model: AppModel, c: Conversation, match: Line?, query: String, onClick: () -> Unit) {
     val p = palette
     // The last message, not a status line (gateway online) or a task line.
-    val all = model.lines[c.id].orEmpty()
-    val last = previewOf(all)
+    val last = model.conversationPreview(c)
     val unread = model.unread(c.id)
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.fillMaxWidth().padding(start = 74.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)) {
@@ -1125,8 +1124,7 @@ private fun AgentRow(model: AppModel, entry: AgentEntry, query: String, onOpen: 
     val host = entry.address.substringBefore('/')
     val name = model.agentLabel(entry.address)
     val home = entry.home
-    val all = home?.let { model.lines[it.id] }.orEmpty()
-    val last = previewOf(all)
+    val last = home?.let(model::conversationPreview)
     val unread = home?.let { model.unread(it.id) } ?: 0
     val working = model.workingOn(entry.address)
     val newest = model.lastAt(entry.address)
@@ -1738,6 +1736,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask
                 }
             }
             Section("Security") { LockSetting(model.lock, ask) }
+            Section("Notifications") { RoutineAlertSetting(model.routineAlerts) }
             Section("Appearance") { ThemeSetting(model) }
             // What the phone keeps: synced again from the hosts when cleared.
             Section("On this phone") {
@@ -1820,6 +1819,8 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
     // A voice conversation is one line, which opens all of it.
     val talks = remember(received) { voiceTalks(received) }
     val lines = remember(received) { chatLines(received, talks).filterNot { it.unshown } }
+    val foldReports = model.foldReports(conversation)
+    val openReports = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
@@ -2203,6 +2204,13 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
                         val held = line.heldTask?.takeIf { question == null && introductions[it] == line.seq }
                             ?.let { model.heldTasks.current(conversation, it) }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (foldReports && line.plainReport) {
+                            val expanded = openReports[line.seq] == true
+                            RoutineReportToggle(line, expanded) {
+                                if (expanded) openReports.remove(line.seq) else openReports[line.seq] = true
+                            }
+                            if (!expanded) return@Column
+                        }
                         Bubble(
                             text = line.shownText,
                             spoken = line.spoken,
