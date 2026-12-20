@@ -1,6 +1,10 @@
 package io.github.victorbonnet.enclos
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.json.JSONArray
 import org.json.JSONObject
@@ -23,23 +27,77 @@ class SandboxPageRefreshTest {
 
     @After fun end() { if (::model.isInitialized) model.endFixture() }
 
-    @Test fun opening_a_sandbox_page_requests_its_hosts_sandbox_list() {
+    private val pageOpen = mutableStateOf(true)
+
+    private fun authenticate(capabilities: JSONArray = JSONArray().put("sandboxes")) {
         model = fixtureModel()
         bridge = FakeBridge()
         bridge.attach(model, "mac")
         model.receive("mac", JSONObject()
             .put("type", "authenticated")
             .put("person", "fixture-person")
-            .put("capabilities", JSONArray().put("sandboxes")))
-        val before = bridge.ofType("sandboxes").size
+            .put("capabilities", capabilities))
+    }
 
+    private fun openPage() {
         compose.setContent {
             EnclosTheme {
-                SandboxScreen(model, "mac/home", back = {}, openAgent = {}, openChat = {}, openPolicy = {})
+                if (pageOpen.value) {
+                    SandboxScreen(model, "mac/home", back = { pageOpen.value = false },
+                        openAgent = {}, openChat = {}, openPolicy = {})
+                }
             }
         }
         compose.waitForIdle()
+    }
 
-        assertEquals(before + 1, bridge.ofType("sandboxes").size)
+    private fun requests() = bridge.ofType("sandboxes").size
+
+    @Test fun opening_a_sandbox_page_offline_does_not_refresh() {
+        authenticate()
+        // Keep the capable bridge attached so an unexpected request would be recorded.
+        model.links["mac"] = HostLink.Ended("offline")
+        val before = requests()
+
+        openPage()
+
+        assertEquals(before, requests())
+    }
+
+    @Test fun opening_a_sandbox_page_without_the_sandboxes_capability_does_not_refresh() {
+        authenticate(capabilities = JSONArray())
+        val before = requests()
+
+        openPage()
+
+        assertEquals(before, requests())
+    }
+
+    @Test fun receiving_the_sandbox_inventory_recomposes_without_requesting_it_again() {
+        authenticate()
+        val before = requests()
+        openPage()
+        assertEquals(before + 1, requests())
+
+        compose.runOnIdle {
+            model.receive("mac", JSONObject("""{"type":"sandboxes.list","sandboxes":[{"sandbox":"home","runtime":null}]}"""))
+        }
+        compose.onNodeWithText("No runtime installed · mac").assertExists()
+        compose.waitForIdle()
+        assertEquals(before + 1, requests())
+    }
+
+    @Test fun each_opening_of_the_same_sandbox_page_requests_one_fresh_list() {
+        authenticate()
+        val before = requests()
+        openPage()
+        assertEquals(before + 1, requests())
+
+        compose.onNodeWithContentDescription("Back").performClick().assertDoesNotExist()
+        assertEquals(before + 1, requests())
+
+        compose.runOnIdle { pageOpen.value = true }
+        compose.waitForIdle()
+        assertEquals(before + 2, requests())
     }
 }
