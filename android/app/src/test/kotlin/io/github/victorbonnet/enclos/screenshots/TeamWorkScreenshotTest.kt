@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -53,12 +55,36 @@ class TeamWorkScreenshotTest {
                 task("e", "Refresh the setup guide", "writer", TaskState.Running, 30),
                 task("f", "Check the nightly build", "builder", TaskState.Done, 50),
             ))
+            val sandbox = androidx.compose.runtime.mutableStateOf(true)
             compose.setContent {
                 EnclosTheme(dark = false) {
-                    Box(Modifier.fillMaxSize().background(palette.bg)) { TeamWorkScreen(model, {}, {}) }
+                    Box(Modifier.fillMaxSize().background(palette.bg)) {
+                        if (sandbox.value) {
+                            SandboxScreen(model, "studio/lab", {}, {}, {}, {}, openWork = { sandbox.value = false })
+                        } else TeamWorkScreen(model, {}, {})
+                    }
                 }
             }
-            compose.onRoot().captureRoboImage(folder!!.resolve("team-work.png").absolutePath)
+            compose.onRoot().captureRoboImage(folder!!.resolve("team-shortcut.png").absolutePath)
+            compose.onNodeWithText("Team work").performClick()
+            compose.onNodeWithText("lab · studio").assertExists()
+            compose.runOnIdle { model.selectWorkSandbox(null) }
+            compose.runOnIdle {
+                model.agents.add(Agent("studio", "docs/editor", "fixture", listOf("tasks"), displayName = "Editor"))
+                model.tasks.received(task("a", "Publish the onboarding guide", "editor", TaskState.Running, 9)
+                    .copy(assignee = "docs/editor"))
+            }
+            compose.onRoot().captureRoboImage(folder.resolve("team-grouped.png").absolutePath)
+            compose.onNodeWithText("All sandboxes").performClick()
+            compose.onNode(hasText("lab · studio") and hasClickAction()).performClick()
+            compose.mainClock.advanceTimeBy(600)
+            compose.onRoot().captureRoboImage(folder.resolve("team-filtered.png").absolutePath)
+            compose.runOnIdle {
+                model.selectWorkSandbox(null)
+                model.agents.removeAll { it.name == "docs/editor" }
+                model.tasks.removed("studio", "docs/editor", "a")
+            }
+            compose.onRoot().captureRoboImage(folder.resolve("team-work.png").absolutePath)
             compose.onNodeWithText("Ship the mobile update").performClick()
             compose.onRoot().captureRoboImage(folder.resolve("team-subtasks.png").absolutePath)
             compose.onNodeWithContentDescription("Back").performClick()

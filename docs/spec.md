@@ -217,6 +217,10 @@ The search finds agents by their address and runtime. With no host paired, the v
 
 From Agents, open Team work to see outstanding requests first, then active top-level tasks across paired hosts. Tap a parent to see its direct subtasks, or the focused task or a leaf to open its usual sheet. Back goes up one level. Recently ended work is collapsed. An ended parent stays in view while a descendant is active.
 
+On Android, the selector under the Team work title starts on **All sandboxes**. Active and recently ended tasks are grouped by sandbox, with the host shown to distinguish matching names. Selecting one sandbox limits requests, task trees, history, live activity and connection notices to that host and sandbox. Requests without a known sandbox remain in the global view.
+
+The device remembers the last choice. Opening Team work from a sandbox’s page selects that sandbox and Back returns to its page. If the selection is no longer listed, the selector stays available to switch teams. Forgetting the selected host clears the preference.
+
 Progress counts only visible direct children. Resolve an optional `parent_id` within the same host and sandbox. Missing or cyclic links leave tasks at the top level. Dependencies and requesters never group tasks. Agents without the tasks capability can show live activity separately, including OpenClaw. This view adds no messages or notifications.
 
 An empty view describes what the phone can show. A connected host and a finished sync still leave upstream coverage unknown. When possible, distinguish an in-progress sync, a disconnected host, no visible active tasks, and agents that share only live activity. Keep saved tasks and requests visible. Mark rows last known during sync or disconnection. Never expose a raw connection error on this page.

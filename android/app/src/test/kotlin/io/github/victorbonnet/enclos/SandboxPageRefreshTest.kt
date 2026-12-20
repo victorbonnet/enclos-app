@@ -27,6 +27,7 @@ class SandboxPageRefreshTest {
 
     @After fun end() { if (::model.isInitialized) model.endFixture() }
 
+    private var workOpened = false
     private val pageOpen = mutableStateOf(true)
 
     private fun authenticate(capabilities: JSONArray = JSONArray().put("sandboxes")) {
@@ -44,7 +45,7 @@ class SandboxPageRefreshTest {
             EnclosTheme {
                 if (pageOpen.value) {
                     SandboxScreen(model, "mac/home", back = { pageOpen.value = false },
-                        openAgent = {}, openChat = {}, openPolicy = {})
+                        openAgent = {}, openChat = {}, openPolicy = {}, openWork = { workOpened = true })
                 }
             }
         }
@@ -83,6 +84,9 @@ class SandboxPageRefreshTest {
             model.receive("mac", JSONObject("""{"type":"sandboxes.list","sandboxes":[{"sandbox":"home","runtime":null}]}"""))
         }
         compose.onNodeWithText("No runtime installed · mac").assertExists()
+        compose.onNodeWithText("Team work").performClick()
+        assertEquals(true, workOpened)
+        assertEquals("mac/home", model.workSandbox.value)
         compose.waitForIdle()
         assertEquals(before + 1, requests())
     }

@@ -804,6 +804,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     private val settings = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    /** Canonical host/sandbox address. A missing preference means all sandboxes. */
+    val workSandbox = mutableStateOf(settings.getString("team.work.sandbox", null))
+
+    fun selectWorkSandbox(address: String?) {
+        workSandbox.value = address
+        settings.edit { putString("team.work.sandbox", address) }
+    }
+
     /** Light or dark: the system's until the person chooses, then theirs, kept on this device. */
     val theme = mutableStateOf(ThemeChoice.read(settings.getString("theme", null)))
 
@@ -2969,6 +2977,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 android.util.Log.w("enclos", "the forgotten host's key was not deleted: ${e.javaClass.simpleName}")
             }
         }
+        if (workSandbox.value?.substringBefore('/') == name) selectWorkSandbox(null)
         paired.removeAll { it.name == name }
         links.remove(name)
         said.remove(name)
