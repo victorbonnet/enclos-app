@@ -87,6 +87,33 @@ class TeamWorkTest {
         } finally { model.endFixture() }
     }
 
+    @Test fun overlapping_decision_refreshes_mark_tasks_last_known_until_both_finish() {
+        val model = fixtureModel()
+        try {
+            val bridge = FakeBridge()
+            bridge.attach(model, "host")
+            model.field<MutableMap<String, Set<String>>>("hostCapabilities")["host"] = setOf(HELD_TASK_DECISIONS)
+            model.paired.add(fixtureHost("host"))
+            model.agents.add(Agent("host", "lab/builder", "fixture", listOf("tasks")))
+            model.tasks.received(task("Build"))
+            compose.setContent { EnclosTheme(dark = false) { TeamWorkScreen(model, {}, {}) } }
+            compose.onNodeWithText("last known", substring = true).assertDoesNotExist()
+            compose.runOnIdle {
+                for (agent in listOf("lab/builder", "lab/lead")) {
+                    model.refreshDecision(OpenItem("host", "id", "held_task", agent, "chat", "Review", 12,
+                        expired = false, version = "1"))
+                }
+                assertEquals(2, bridge.ofType("sync").size)
+            }
+            compose.onNodeWithText("last known · running", substring = true).assertIsDisplayed()
+            compose.runOnIdle { model.receive("host", message("synced", "seq" to 0)) }
+            compose.onNodeWithText("last known · running", substring = true).assertIsDisplayed()
+            compose.runOnIdle { model.receive("host", message("synced", "seq" to 0)) }
+            compose.onNodeWithText("Build").assertIsDisplayed()
+            compose.onNodeWithText("last known", substring = true).assertDoesNotExist()
+        } finally { model.endFixture() }
+    }
+
     @Test fun connection_and_sync_do_not_prove_a_complete_board() {
         val model = fixtureModel()
         try {

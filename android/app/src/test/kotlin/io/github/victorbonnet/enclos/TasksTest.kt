@@ -99,6 +99,25 @@ class TasksTest {
     }
 
     @Test
+    fun refresh_during_initial_sync_preserves_inventory_and_ends_with_the_connection() {
+        val cache = TaskCache()
+        cache.load(listOf(task("mac", "old")))
+        cache.syncing("mac")
+        val kept = cache.received(task("mac", "kept"))
+        cache.refreshing("mac")
+        cache.refreshing("pi")
+        assertEquals(listOf(TaskKey("mac", "lab", "old")), cache.synced("mac"))
+        assertTrue(cache.isSyncing("mac"))
+        cache.ended("mac")
+        assertTrue(!cache.isSyncing("mac"))
+        assertTrue(cache.isSyncing("pi"))
+        assertTrue(cache.synced("mac").isEmpty())
+        assertEquals(kept, cache[kept.key])
+        cache.forget("pi")
+        assertTrue(!cache.isSyncing("pi"))
+    }
+
+    @Test
     fun a_sync_cut_by_the_connection_drops_nothing() {
         val cache = TaskCache()
         cache.load(listOf(task("mac", "old")))

@@ -153,8 +153,16 @@ class TaskCache(private val into: MutableMap<TaskKey, AgentTask> = mutableMapOf(
     /** By host: the tasks a sync under way has sent so far. */
     private val syncing = mutableStateMapOf<String, MutableSet<TaskKey>>()
 
+    // Each queued sync gets one ordered synced reply. Follow-up requests affect
+    // freshness only, so they cannot reset the initial inventory or prune cached rows.
+    private val refreshes = mutableStateMapOf<String, Int>()
+
+    fun refreshing(host: String) {
+        refreshes[host] = (refreshes[host] ?: 0) + 1
+    }
+
     /** Sync in progress says nothing about whether the upstream board was readable. */
-    fun isSyncing(host: String) = host in syncing
+    fun isSyncing(host: String) = host in syncing || host in refreshes
 
     /** Every task kept. */
     val all: Collection<AgentTask> get() = into.values
@@ -191,7 +199,12 @@ class TaskCache(private val into: MutableMap<TaskKey, AgentTask> = mutableMapOf(
      * again over the same connection, which this phone did not follow).
      */
     fun synced(host: String): List<TaskKey> {
-        val seen = syncing.remove(host) ?: return emptyList()
+        val seen = syncing.remove(host)
+        if (seen == null) {
+            val pending = refreshes[host] ?: return emptyList()
+            if (pending == 1) refreshes.remove(host) else refreshes[host] = pending - 1
+            return emptyList()
+        }
         val dropped = into.keys.filter { it.host == host && it !in seen }
         dropped.forEach { into.remove(it) }
         return dropped
@@ -200,11 +213,12 @@ class TaskCache(private val into: MutableMap<TaskKey, AgentTask> = mutableMapOf(
     /** [host]'s connection ended: a sync it started will not end, and drops nothing. */
     fun ended(host: String) {
         syncing.remove(host)
+        refreshes.remove(host)
     }
 
     /** [host] was forgotten: its tasks go, and are returned. */
     fun forget(host: String): List<TaskKey> {
-        syncing.remove(host)
+        ended(host)
         val gone = into.keys.filter { it.host == host }
         gone.forEach { into.remove(it) }
         return gone
@@ -212,6 +226,7 @@ class TaskCache(private val into: MutableMap<TaskKey, AgentTask> = mutableMapOf(
 
     fun clear() {
         syncing.clear()
+        refreshes.clear()
         into.clear()
     }
 
