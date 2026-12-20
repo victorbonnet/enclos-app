@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -455,8 +456,6 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                     Text("$others other ${if (others == 1) "conversation" else "conversations"}, in the conversations view.", style = Type.small, color = p.textMuted)
                 }
             }
-            AgentUsageSection(model, agent)
-            ScopedUsageSection(model, agent.host, agent.sandbox, agent.agent, agent.label)
             if (model.offersTasks(agent.address)) AgentTasks(model, agent)
             // Only from a host that answers `feature_progress.get` (its person); the runtime may still report none.
             if (model.featureProgress.offered(agent.host)) {
@@ -472,6 +471,7 @@ fun AgentScreen(model: AppModel, address: String, back: () -> Unit, openChat: (S
                     }
                 }
             }
+            AgentUsageSection(model, agent)
             if (agent.offersRoutines) {
                 Section("Routines") {
                     SettingRow(Modifier.clickable(onClickLabel = "Manage routines", onClick = openRoutines)) {
@@ -550,6 +550,26 @@ private fun AgentUsageSection(model: AppModel, agent: Agent) {
     RecentUsageRefresh(model, listOf(agent.host))
     val recent = model.recentUsage[agent.host]
     val row = recent?.of(agent.name)
+    var expanded by rememberSaveable(agent.address) { mutableStateOf(false) }
+    SettingRow(
+        Modifier.clickable(
+            role = Role.Button,
+            onClickLabel = if (expanded) "Hide usage details" else "Show usage details",
+        ) { expanded = !expanded }.semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Usage", style = Type.name, color = p.text)
+                if (!expanded) row?.total?.let(::recentUsageText)?.let {
+                    Text(it, style = Type.small, color = p.textMuted)
+                }
+            }
+            Box(Modifier.rotate(if (expanded) 90f else 0f)) {
+                Glyph(Glyphs.chevron, p.textMuted, size = 16.dp)
+            }
+        }
+    }
+    if (!expanded) return
     Section("Usage · last 24 hours") {
         SettingRow {
             when {
@@ -578,12 +598,13 @@ private fun AgentUsageSection(model: AppModel, agent: Agent) {
             }
         }
     }
+    ScopedUsageSection(model, agent.host, agent.sandbox, agent.agent, agent.label)
 }
 
 /**
  * What a sandbox, or one agent of it, used and cost over time, on its page (docs/spec.md, Usage:
  * Cost): the window's tabs, cost or tokens, the window's total, and a bar a bucket, from a host
- * that estimates cost. Asked when the page opens and from its tabs; cost or tokens only redraws.
+ * that estimates cost. Asked when the section opens and from its tabs; cost or tokens only redraws.
  */
 @Composable
 private fun ScopedUsageSection(model: AppModel, host: String, sandbox: String, agent: String?, label: String) {
