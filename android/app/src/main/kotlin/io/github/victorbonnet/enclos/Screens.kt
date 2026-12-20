@@ -402,7 +402,17 @@ fun InboxScreen(
         }
         mine = true
     }
-    val found = inboxSearchResults(query, listed, searched)
+    val found = remember(query, listed, searched) {
+        val results = inboxSearchResults(query, listed, searched)
+        if (query.isBlank() || results.isEmpty()) return@remember results
+        // A retained match can predate a metadata update. Keep its preview,
+        // but use the current conversation for the row and its age in times.
+        val current = listed.associate { (c, _) -> ConversationKey(c.host, c.id) to c }
+        results.map { result ->
+            val c = result.conversation
+            result.copy(conversation = current.getValue(ConversationKey(c.host, c.id)))
+        }
+    }
     // A search reads every message, off the main thread. Until its first pass
     // after the tabs come back is done there is no row at all: a row here
     // would move a place restored on Back (#66), because a list that has rows
@@ -483,7 +493,7 @@ fun InboxScreen(
                             }
                             if (groupsShown) {
                                 items(groupsFound, key = { "group:${it.conversation.id}" }) { f ->
-                                    Arriving { GroupRow(model, f.conversation, f.match, query, now) { open(f.conversation.id) } }
+                                    Arriving { GroupRow(model, f.conversation, f.match, query, times[f.conversation], now) { open(f.conversation.id) } }
                                 }
                                 item(key = "groups-gap") { Gap(if (agents.isEmpty()) 14.dp else 6.dp) }
                             }
@@ -564,11 +574,11 @@ fun InboxScreen(
  * message a search found), and its unread count.
  */
 @Composable
-private fun GroupRow(model: AppModel, c: Conversation, match: Line?, query: String, now: Long, onClick: () -> Unit) {
+private fun GroupRow(model: AppModel, c: Conversation, match: Line?, query: String, newest: Long?, now: Long, onClick: () -> Unit) {
     val p = palette
     val handles = c.members.map { it.substringAfterLast('/') }
     val all = model.lines[c.id].orEmpty()
-    val last = match ?: previewOf(all)
+    val shown = match ?: previewOf(all)
     val unread = model.unread(c.id)
     val working = model.groups[c.id]?.state == "working"
     ConversationActions(model, c, onClick) { action ->
@@ -582,15 +592,15 @@ private fun GroupRow(model: AppModel, c: Conversation, match: Line?, query: Stri
                     Text(c.title ?: c.members.joinToString(", ") { model.agentLabel("${c.host}/$it") }, style = Type.name, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                     when {
                         working -> WorkingWave(square = 4.dp, lift = 3.dp)
-                        last != null -> Text(Times.ago(last.time, now), style = Type.small, color = if (unread > 0) p.accent else p.textFaint)
+                        newest != null -> Text(Times.ago(newest, now), style = Type.small, color = if (unread > 0) p.accent else p.textFaint)
                     }
                     Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
                 }
                 Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     val text = when {
-                        last == null -> "${handles.size} agents: ${handles.joinToString(" ") { "@$it" }}"
-                        last.from != "agent" -> "You: ${last.shownText}"
-                        else -> (last.agent?.let { "${model.agentLabel(it)}: " } ?: "") + remember(last.text) { words(last) }
+                        shown == null -> "${handles.size} agents: ${handles.joinToString(" ") { "@$it" }}"
+                        shown.from != "agent" -> "You: ${shown.shownText}"
+                        else -> (shown.agent?.let { "${model.agentLabel(it)}: " } ?: "") + remember(shown.text) { words(shown) }
                     }
                     Text(
                         if (match != null) highlighted(text, query, p.accent) else AnnotatedString(text),
