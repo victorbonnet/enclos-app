@@ -19,6 +19,7 @@ import android.os.SystemClock
 import android.util.Log
 import android.view.InputDevice
 import android.view.MotionEvent
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -271,11 +272,9 @@ class AgentsWorkingCountSimulatedModelTest {
 
         // 1. The Agents view: 3 agents, 2 working, collapsed; Working only off; the rows as reported.
         // The enabled Agents label can report isClickable=false. This fixture tap does not verify accessibility activation.
-        ui.tap("Agents tab") {
-            it.visible && it.enabled && it.desc == "Agents" && !it.bounds.isEmpty &&
-                it.bounds.left >= 0 && it.bounds.top >= 0 &&
-                it.bounds.right <= target.resources.displayMetrics.widthPixels &&
-                it.bounds.bottom <= target.resources.displayMetrics.heightPixels
+        // A timeout names each node described "Agents", its bounds and which geometry check it failed, and the display (#271).
+        ui.tap("Agents tab", detail = { "${ui.dump()}; ${agentsTabGeometry(ui.nodes())}" }) {
+            AgentsTabGeometry.accepts(it, target.resources.displayMetrics.widthPixels, target.resources.displayMetrics.heightPixels)
         }
         ui.waitNode("3 agents total") { it.visible && it.desc == "3 agents total" }
         assertCount(ui, 2, "initial", enabled = true, label = EXPAND, state = "Collapsed")
@@ -511,6 +510,21 @@ class AgentsWorkingCountSimulatedModelTest {
     private fun settle() {
         instrumentation.waitForIdleSync()
         SystemClock.sleep(200)
+    }
+
+    /**
+     * The Agents tab's geometry as the selector reads it ([AgentsTabGeometry]),
+     * read again for a timeout's diagnostic, then the window's own maximum
+     * bounds (screen coordinates, as the nodes' bounds are), which can differ
+     * from the display metrics the selector compares with.
+     */
+    private fun agentsTabGeometry(nodes: List<Node>): String {
+        val metrics = target.resources.displayMetrics
+        val window = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { target.getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds.toShortString() }
+                .getOrElse { "unread: ${it.javaClass.simpleName}" }
+        } else "unread below API 30"
+        return "${AgentsTabGeometry.describe(nodes, metrics.widthPixels, metrics.heightPixels)}; window maximum bounds $window"
     }
 
     private fun row(n: Node, label: String) = n.visible && n.clickable && n.clickLabel == "Open $label"
@@ -883,10 +897,10 @@ class AgentsWorkingCountSimulatedModelTest {
         /**
          * A real touchscreen tap, as a finger's, at the centre of the one visible
          * node that [match]es, whatever its accessibility actions say; two is
-         * an identity failure, never a guess.
+         * an identity failure, never a guess. [detail] is what a timeout shows.
          */
-        fun tap(what: String, match: (Node) -> Boolean) {
-            val n = poll("$what to tap", 20, { dump() }) {
+        fun tap(what: String, detail: () -> String = { dump() }, match: (Node) -> Boolean) {
+            val n = poll("$what to tap", 20, detail) {
                 val found = nodes().filter { it.visible && match(it) }
                 if (found.size > 1) throw AssertionError("SIMULATED-MODEL FAIL: ${found.size} nodes match $what")
                 found.singleOrNull()?.takeIf { !it.bounds.isEmpty }
@@ -952,6 +966,54 @@ class AgentsWorkingCountSimulatedModelTest {
         const val CAPTURE_SETTLE_MS = 1_000L
         /** The app's folders the model's stores live in (preferences, database, caches), checked as before after the run. */
         val APP_FOLDERS = listOf("shared_prefs", "databases", "cache")
+    }
+}
+
+/**
+ * #271: the scenario's Agents tab selector, and what its timeout says about
+ * the geometry. Pure: no window or display is read here, the display's size
+ * is given ([AgentsTabGeometryTest] checks both on synthetic nodes).
+ */
+internal object AgentsTabGeometry {
+    /** How many nodes described "Agents" a diagnostic lists, at most; the rest counted. */
+    const val MAX_NODES = 8
+
+    /** The diagnostic's length, at most, before its truncation mark. */
+    const val MAX_CHARS = 1_500
+
+    /**
+     * The Agents tab the scenario taps (#270): visible, enabled, described
+     * "Agents", its bounds not empty and inside a display of [width] x
+     * [height] px, edges included.
+     */
+    fun accepts(n: AgentsWorkingCountSimulatedModelTest.Node, width: Int, height: Int): Boolean =
+        n.visible && n.enabled && n.desc == "Agents" && !n.bounds.isEmpty &&
+            n.bounds.left >= 0 && n.bounds.top >= 0 &&
+            n.bounds.right <= width &&
+            n.bounds.bottom <= height
+
+    /** Each geometry check of [accepts] that [bounds] fails on a display of [width] x [height] px; none when it passes them all. */
+    fun problems(bounds: Rect, width: Int, height: Int): List<String> = listOfNotNull(
+        if (bounds.isEmpty) "empty" else null,
+        if (bounds.left < 0) "left ${bounds.left} < 0" else null,
+        if (bounds.top < 0) "top ${bounds.top} < 0" else null,
+        if (bounds.right > width) "right ${bounds.right} > display width $width" else null,
+        if (bounds.bottom > height) "bottom ${bounds.bottom} > display height $height" else null,
+    )
+
+    /**
+     * The display's size and every node of [nodes] described "Agents" (visible
+     * or not): its bounds, its other conditions, and the geometry checks it
+     * fails. Bounded to [MAX_NODES] nodes and [MAX_CHARS], each cut marked.
+     */
+    fun describe(nodes: List<AgentsWorkingCountSimulatedModelTest.Node>, width: Int, height: Int): String {
+        val named = nodes.filter { it.desc == "Agents" }
+        val listed = Bounded.first(named, MAX_NODES) { n ->
+            val failed = problems(n.bounds, width, height)
+            "bounds=${n.bounds.toShortString()} visible=${n.visible} enabled=${n.enabled} clickable=${n.clickable} " +
+                "geometry=${if (failed.isEmpty()) "inside" else failed.joinToString(", ", prefix = "outside (", postfix = ")")}"
+        }
+        return Bounded.text("display ${width}x$height px (resources.displayMetrics); ${named.size} nodes described \"Agents\": $listed", MAX_CHARS)
     }
 }
 
