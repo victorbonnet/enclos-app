@@ -83,6 +83,7 @@ private enum class Stage(val group: String, val label: String, val reviewed: Boo
     Confirm(PREVIEW, "Confirmation", true),
     StalePreview(PREVIEW, "Refused · preview out of date", true),
     Refused(PREVIEW, "Refused · preflight failed", true),
+    Waiting(OPERATION, "Waiting for host", true),
     Running(OPERATION, "In progress", true),
     Interrupted(OPERATION, "Connection interrupted", true),
     Checking(OPERATION, "Checking operation", true),
@@ -256,10 +257,11 @@ private fun HostUpdatePrototype() {
                     } else {
                         Column(Modifier.fillMaxWidth().selectableGroup()) {
                             listOf("Release", "Dev").forEach { option ->
-                                Row(Modifier.fillMaxWidth().selectable(track == option, enabled = scenario.canSelectTrack, role = Role.RadioButton) {
+                                val selected = scenario.canSelectTrack && track == option
+                                Row(Modifier.fillMaxWidth().selectable(selected, enabled = scenario.canSelectTrack, role = Role.RadioButton) {
                                     scenario = scenario.selectTrack(option)
                                 }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    RadioButton(selected = track == option, onClick = null, enabled = scenario.canSelectTrack, modifier = Modifier.size(48.dp))
+                                    RadioButton(selected = selected, onClick = null, enabled = scenario.canSelectTrack, modifier = Modifier.size(48.dp))
                                     Column(Modifier.padding(start = 8.dp)) {
                                         Text(option, style = Type.name, color = p.text)
                                         Text(if (option == "Release") "Default · stable, published builds" else "Development builds · not tested by hand · asks before switching", style = Type.small, color = p.textMuted)
@@ -284,7 +286,7 @@ private fun HostUpdatePrototype() {
                     }
                     val installed = when (stage) {
                         Stage.Success -> "Installed · ${requireNotNull(snapshot).build}"
-                        Stage.Running, Stage.Interrupted, Stage.Checking, Stage.Unknown, Stage.Recovery -> "Before update · ${scenario.installed}"
+                        Stage.Waiting, Stage.Running, Stage.Interrupted, Stage.Checking, Stage.Unknown, Stage.Recovery -> "Before update · ${scenario.installed}"
                         else -> "Installed · ${scenario.installed}"
                     }
                     Text(installed, style = Type.label, color = p.text)
@@ -305,6 +307,7 @@ private fun HostUpdatePrototype() {
                         Stage.NotRestored -> "Update failed. The host confirmed restoration of the previous Enclos binary and host state database, but one service did not return to its earlier state."
                         Stage.Preview -> "Preview is read-only. Check every affected sandbox and service before confirming."
                         Stage.Confirm -> "Confirm once for this host-wide update. This state is shown in the confirmation dialog."
+                        Stage.Waiting -> "The update request is waiting for the host to accept it. No files have been installed and no service has been stopped yet. Check this operation again when the host responds."
                         Stage.Running -> "Update in progress. If the connection ends, check this operation after reconnecting."
                         Stage.Interrupted -> "Connection lost during the update. The operation may have reached the host; its outcome is not known."
                         Stage.Checking -> "Checking the status of this operation. No update request is sent."
