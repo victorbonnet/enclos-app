@@ -356,8 +356,12 @@ fun InboxScreen(
             value = System.currentTimeMillis() / 1000
         }
     }
-    val sorted = inboxConversations(model.conversations.filter(model::listed), archivedOnly)
-        .sortedByDescending { c -> model.lines[c.id]?.lastOrNull()?.time ?: 0L }
+    val eligible = inboxConversations(model.conversations.filter(model::listed), archivedOnly)
+    // Scan a tail of quiet events only once per conversation, outside the comparator.
+    val times = eligible.associateWith(model::inboxTime)
+    val sorted = eligible.sortedByDescending { times[it] ?: 0L }
+    val newestByAgent = eligible.filterNot { it.group }.groupBy { it.address }
+        .mapValues { (_, chats) -> chats.mapNotNull { times[it] }.maxOrNull() }
     val filter = if (unreadOnly) InboxFilter.Unread else InboxFilter.All
     // What search reads, taken here on the main thread: lists that are
     // replaced, never changed, when a message arrives.
@@ -517,6 +521,7 @@ fun InboxScreen(
                                         now,
                                         archivedOnly,
                                         narrowed,
+                                        newest = newestByAgent[entry.address]?.takeIf { it > 0 },
                                         branches = rows.isNotEmpty() || more,
                                         menu = AgentMenu(
                                             start = agent?.let { { start(it) } },
@@ -624,7 +629,7 @@ private fun Modifier.branch(color: Color, last: Boolean) = drawBehind {
  * With conversations under it, the tree's trunk starts below the initial.
  */
 @Composable
-private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, narrowed: Boolean, branches: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
+private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Long, archived: Boolean, narrowed: Boolean, newest: Long?, branches: Boolean, menu: AgentMenu, onOpen: (() -> Unit)?) {
     val p = palette
     val name = model.agentLabel(entry.address)
     val haptics = LocalHapticFeedback.current
@@ -635,7 +640,6 @@ private fun AgentHead(model: AppModel, entry: AgentEntry, query: String, now: Lo
     val home = entry.home
     val last = home?.let(model::conversationPreview)
     val unread = home?.let { model.unread(it.id) } ?: 0
-    val newest = model.lastAt(entry.address, archived)
     val line = p.lineStrong
     val hasMenu = home != null || menu.start != null || menu.all != null || menu.about != null || menu.routines != null
     val showMenu: () -> Unit = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); menuOpen = true }
@@ -884,7 +888,7 @@ internal fun FoldHeading(
 private fun TreeRow(model: AppModel, c: Conversation, match: Line?, query: String, now: Long, last: Boolean, onClick: () -> Unit) {
     val p = palette
     val unread = model.unread(c.id)
-    val latest = model.lines[c.id]?.lastOrNull()
+    val latest = inboxLine(model.lines[c.id].orEmpty())
     ConversationActions(model, c, onClick) { action ->
         Column(
             Modifier.fillMaxWidth().then(action).branch(p.lineStrong, last)
@@ -1034,7 +1038,7 @@ internal fun highlighted(text: String, query: String, accent: Color): AnnotatedS
 @Composable
 private fun ConversationRow(model: AppModel, c: Conversation, match: Line?, query: String, onClick: () -> Unit) {
     val p = palette
-    // The last message, not a status line (gateway online) or a task line when there is anything else.
+    // The last message, not a status line (gateway online) or a task line.
     val all = model.lines[c.id].orEmpty()
     val last = previewOf(all)
     val unread = model.unread(c.id)
