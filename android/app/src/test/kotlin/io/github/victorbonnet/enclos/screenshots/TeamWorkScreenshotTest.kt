@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -60,6 +61,37 @@ class TeamWorkScreenshotTest {
             compose.onRoot().captureRoboImage(folder!!.resolve("team-work.png").absolutePath)
             compose.onNodeWithText("Ship the mobile update").performClick()
             compose.onRoot().captureRoboImage(folder.resolve("team-subtasks.png").absolutePath)
+            compose.onNodeWithContentDescription("Back").performClick()
+            compose.mainClock.advanceTimeBy(600)
+            compose.runOnIdle {
+                model.paired.add(fixtureHost("laptop"))
+                model.agents.add(Agent("laptop", "lab/helper", "fixture", listOf("tasks")))
+            }
+            compose.onRoot().captureRoboImage(folder.resolve("team-mixed.png").absolutePath)
+            compose.runOnIdle {
+                model.agents.removeAll { it.host == "laptop" }
+                model.paired.removeAll { it.name == "laptop" }
+            }
+            compose.runOnIdle {
+                model.needsYou.items.clear()
+                model.agents.removeAll { "activity" in it.capabilities }
+                model.links["studio"] = HostLink.Ended("fixture")
+            }
+            compose.onRoot().captureRoboImage(folder.resolve("team-cached.png").absolutePath)
+            compose.runOnIdle { model.tasks.clear() }
+            compose.onRoot().captureRoboImage(folder.resolve("team-unavailable.png").absolutePath)
+            compose.runOnIdle {
+                model.links["studio"] = HostLink.Connected("fixture")
+                model.tasks.syncing("studio")
+            }
+            compose.onRoot().captureRoboImage(folder.resolve("team-syncing.png").absolutePath)
+            compose.runOnIdle { model.tasks.synced("studio") }
+            compose.onRoot().captureRoboImage(folder.resolve("team-empty.png").absolutePath)
+            compose.runOnIdle {
+                model.agents.clear()
+                model.agents.add(Agent("studio", "lab/writer", "fixture", listOf("activity")))
+            }
+            compose.onRoot().captureRoboImage(folder.resolve("team-activity.png").absolutePath)
         } finally { model.endFixture() }
     }
 }

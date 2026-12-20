@@ -86,4 +86,59 @@ class TeamWorkTest {
             compose.runOnIdle { assertEquals("host/lab/builder", opened) }
         } finally { model.endFixture() }
     }
+
+    @Test fun connection_and_sync_do_not_prove_a_complete_board() {
+        val model = fixtureModel()
+        try {
+            model.paired.add(fixtureHost("host"))
+            model.agents.add(Agent("host", "lab/builder", "fixture", listOf("tasks")))
+            compose.setContent { EnclosTheme(dark = false) { TeamWorkScreen(model, {}, {}) } }
+            compose.onNodeWithText("Task updates unavailable").assertIsDisplayed()
+            compose.runOnIdle {
+                FakeBridge().attach(model, "host")
+                model.tasks.syncing("host")
+            }
+            compose.onNodeWithText("Checking for tasks…").assertIsDisplayed()
+            compose.runOnIdle { model.tasks.synced("host") }
+            compose.onNodeWithText("No active tasks to show").assertIsDisplayed()
+            compose.onNodeWithText("Some may be missing.", substring = true).assertIsDisplayed()
+            compose.runOnIdle {
+                model.tasks.received(task("Build"))
+                model.agents.add(Agent("host", "lab/lead", "other", listOf("tasks")))
+            }
+            compose.onNodeWithText("Build").assertIsDisplayed()
+            compose.onNodeWithText("Some may be missing.", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("No active tasks to show").assertDoesNotExist()
+            compose.runOnIdle { model.links["host"] = HostLink.Ended("private error") }
+            compose.onNodeWithText("last known · running", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("private error", substring = true).assertDoesNotExist()
+            compose.runOnIdle {
+                val request = OpenItem("host", "q", "question", "lab/builder", "chat", "Choose a date", 12, expired = false, version = "1")
+                model.needsYou.items[request.key] = request
+                model.tasks.clear()
+            }
+            compose.onNodeWithText("Needs you").assertIsDisplayed()
+            compose.onNodeWithText("Task updates unavailable").assertIsDisplayed()
+        } finally { model.endFixture() }
+    }
+
+    @Test fun mixed_hosts_keep_available_work_and_separate_activity() {
+        val model = fixtureModel()
+        try {
+            for (host in listOf("host", "studio")) {
+                model.paired.add(fixtureHost(host))
+                model.agents.add(Agent(host, "lab/builder", "fixture", listOf("tasks")))
+            }
+            FakeBridge().attach(model, "host")
+            model.tasks.received(task("Build"))
+            model.agents.add(Agent("studio", "lab/helper", "other", listOf("activity")))
+            compose.setContent { EnclosTheme(dark = true) { TeamWorkScreen(model, {}, {}) } }
+            compose.onNodeWithText("Build").assertIsDisplayed()
+            compose.onNodeWithText("studio is disconnected.", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Live activity unavailable").assertIsDisplayed()
+            compose.runOnIdle { FakeBridge().attach(model, "studio") }
+            compose.onNodeWithText("No live activity to show").assertIsDisplayed()
+            compose.onNodeWithText("studio is disconnected.", substring = true).assertDoesNotExist()
+        } finally { model.endFixture() }
+    }
 }

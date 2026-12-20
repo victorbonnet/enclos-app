@@ -1,5 +1,6 @@
 package io.github.victorbonnet.enclos
 
+import androidx.compose.runtime.mutableStateMapOf
 import org.json.JSONException
 import org.json.JSONObject
 
@@ -150,7 +151,10 @@ fun oneLine(text: String, max: Int): String {
  */
 class TaskCache(private val into: MutableMap<TaskKey, AgentTask> = mutableMapOf()) {
     /** By host: the tasks a sync under way has sent so far. */
-    private val syncing = mutableMapOf<String, MutableSet<TaskKey>>()
+    private val syncing = mutableStateMapOf<String, MutableSet<TaskKey>>()
+
+    /** Sync in progress says nothing about whether the upstream board was readable. */
+    fun isSyncing(host: String) = host in syncing
 
     /** Every task kept. */
     val all: Collection<AgentTask> get() = into.values

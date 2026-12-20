@@ -1,6 +1,7 @@
 package io.github.victorbonnet.enclos
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -12,6 +13,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.*
 import kotlinx.coroutines.delay
@@ -55,7 +58,8 @@ private fun TaskKey.saved() = Route.joined(host, Route.joined(sandbox, id))
 @Composable
 internal fun TeamWorkScreen(model: AppModel, back: () -> Unit, openAgent: (String) -> Unit) {
     val agents = roster(model.paired.map { it.name }, model.agents)
-    val reporters = agents.filter { "tasks" in it.capabilities }.map { it.address }.toSet()
+    val sources = agents.filter { "tasks" in it.capabilities }
+    val reporters = sources.map { it.address }.toSet()
     val list = model.tasks.all.filter { it.assigneeAddress in reporters }
     val work = remember(list) { TeamWork(list) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -70,7 +74,10 @@ internal fun TeamWorkScreen(model: AppModel, back: () -> Unit, openAgent: (Strin
     val roots = work.under(null)
     val active = roots.filter { it.key in work.ongoing }
     val recent = roots.filterNot { it.key in work.ongoing }
-    val activityOnly = agents.filter { it.address !in reporters }
+    val activityOnly = agents.filter { it.address !in reporters && "activity" in it.capabilities }
+    val hosts = sources.map { it.host }.distinct()
+    val offline = hosts.filterNot { model.connected(it) }
+    val syncing = hosts.any { model.tasks.isSyncing(it) && model.connected(it) }
     val online = activityOnly.filter { model.connected(it.host) && model.activityOf(it.address) != null }
     val overview = rememberLazyListState()
     val showTask: @Composable (AgentTask) -> Unit = { task ->
@@ -106,8 +113,9 @@ internal fun TeamWorkScreen(model: AppModel, back: () -> Unit, openAgent: (Strin
                         }
                     }
                     if (reporters.isNotEmpty()) item {
-                        WorkHeading("In progress")
-                        if (active.isEmpty()) WorkNote("No active tasks reported.")
+                        val standalone = requests.isEmpty() && roots.isEmpty() && activityOnly.isEmpty()
+                        if (!standalone) WorkHeading(if (active.isEmpty()) "Tasks" else "In progress")
+                        TaskAvailability(active.isEmpty(), offline, hosts.size, syncing, standalone)
                     }
                 }
                 val rows = if (focus == null) active else work.under(focus.key)
@@ -120,8 +128,14 @@ internal fun TeamWorkScreen(model: AppModel, back: () -> Unit, openAgent: (Strin
                     }
                     if (history) items(recent, key = { it.key.saved() }) { task -> showTask(task) }
                     if (activityOnly.isNotEmpty()) item {
-                        WorkHeading("Live activity")
-                        WorkNote("For agents without task lists." + if (online.isEmpty()) " No live activity reported." else "")
+                        val standalone = requests.isEmpty() && reporters.isEmpty() && online.isEmpty()
+                        if (!standalone) WorkHeading("Live activity")
+                        when {
+                            online.isNotEmpty() -> WorkNote("These agents share activity only.")
+                            activityOnly.none { model.connected(it.host) } ->
+                                WorkMessage("Live activity unavailable", "Waiting for a connection to these agents.", standalone)
+                            else -> WorkMessage("No live activity to show", "These agents share activity only.", standalone)
+                        }
                     }
                     items(online) { agent ->
                         SettingRow(Modifier.clickable { openAgent(agent.address) }) {
@@ -136,10 +150,65 @@ internal fun TeamWorkScreen(model: AppModel, back: () -> Unit, openAgent: (Strin
                             }
                         }
                     }
-                    if (agents.isEmpty()) item { WorkNote("No agents available.") }
+                    if (agents.isEmpty()) item {
+                        if (model.paired.none { model.connected(it.name) }) {
+                            WorkMessage("Team work unavailable", "Waiting for a connection to a paired host.", requests.isEmpty())
+                        } else {
+                            WorkMessage("No agents to show", "Tasks and live activity appear here when agents share them.", requests.isEmpty())
+                        }
+                    } else if (reporters.isEmpty() && activityOnly.isEmpty()) item {
+                        WorkMessage("Task lists unavailable", "These agents don’t share tasks or live activity.", requests.isEmpty())
+                    }
                 }
             }
         }
+    }
+}
+
+// Only describe what this phone knows. An authenticated host, even after sync,
+// cannot establish that every agent successfully reported its board.
+@Composable
+private fun TaskAvailability(empty: Boolean, offline: List<String>, hostCount: Int, syncing: Boolean, standalone: Boolean) {
+    val disconnected = when (offline.size) {
+        0 -> null
+        1 -> "${offline.first()} is disconnected."
+        else -> "${offline.size} hosts are disconnected."
+    }
+    when {
+        offline.size == hostCount && empty ->
+            WorkMessage("Task updates unavailable", "$disconnected No active tasks are saved on this device.", standalone)
+        disconnected != null -> {
+            val detail = "$disconnected Tasks may be missing or out of date."
+            if (empty) WorkMessage("No active tasks to show", detail, standalone) else WorkNote(detail)
+        }
+        syncing && empty -> WorkMessage("Checking for tasks…", "Waiting for updates from your team.", standalone)
+        syncing -> WorkNote("Updating tasks… Some reports may still be missing.")
+        empty -> WorkMessage("No active tasks to show", "Only reported tasks appear here. Some may be missing.", standalone)
+        else -> WorkNote("Only reported tasks appear here. Some may be missing.")
+    }
+}
+
+@Composable
+private fun WorkMessage(title: String, detail: String, standalone: Boolean) {
+    val align = if (standalone) TextAlign.Center else TextAlign.Start
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = if (standalone) 36.dp else 16.dp)
+            .padding(top = if (standalone) 96.dp else 12.dp, bottom = 16.dp),
+        horizontalAlignment = if (standalone) Alignment.CenterHorizontally else Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(if (standalone) 8.dp else 4.dp),
+    ) {
+        if (standalone) {
+            val ink = palette.accent
+            Canvas(Modifier.padding(bottom = 16.dp).size(64.dp, 38.dp)) {
+                for (row in 0..2) for (col in 0..4) {
+                    val distance = kotlin.math.abs(col - 2) + kotlin.math.abs(row - 1)
+                    drawCircle(ink.copy(alpha = 1f - distance * 0.26f), 4.dp.toPx(),
+                        Offset((6 + col * 13).dp.toPx(), (6 + row * 13).dp.toPx()))
+                }
+            }
+        }
+        Text(title, style = if (standalone) Type.heading else Type.name, color = palette.text, textAlign = align)
+        Text(detail, style = Type.small, color = palette.textMuted, textAlign = align)
     }
 }
 
@@ -156,13 +225,13 @@ private fun WorkNote(text: String) {
 @Composable
 private fun WorkRow(model: AppModel, task: AgentTask, children: List<AgentTask>, now: Long, action: String, open: () -> Unit) {
     val label = model.agentLabel(task.assigneeAddress)
-    val live = model.connected(task.host)
+    val live = model.connected(task.host) && !model.tasks.isSyncing(task.host)
     SettingRow(Modifier.clickable(onClickLabel = action, onClick = open)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             AgentInitial(label, false, side = 32.dp, photo = PhotoKey(task.host, task.assignee))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(task.title, style = Type.name, color = palette.text)
-                val status = taskStatus(task, now) + if (live) "" else " · last known"
+                val status = if (live) taskStatus(task, now) else "last known · ${task.state.wire}"
                 Text("$label · $status", style = Type.small, color = palette.textMuted)
                 if (children.isNotEmpty()) {
                     val done = children.count { it.state == TaskState.Done }
