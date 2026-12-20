@@ -1681,7 +1681,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 pendingApprovalActions.keys.filter { it.startsWith("${host.name}/") }.forEach { pendingApprovalActions.remove(it) }
                 approvals.keys.filter { approvals[it]?.host == host.name }.forEach { approvals.remove(it) }
                 saving.execute { approvalCache.edit { approvalCache.all.keys.filter { it.startsWith("${host.name}/") }.forEach { remove(it) } } }
-                failures.remove(host.name)
                 links[host.name] = HostLink.Connected(m.optString("person"))
                 provisioningClient.authenticated(host.name, hostCapabilitiesIn(m))
                 runtimeUpdates.authenticated(host.name, hostCapabilitiesIn(m))
@@ -1691,7 +1690,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 tasks.ended(host.name)
                 forgetting.authenticated(host.name)
                 // What is on the phone is kept: only what is newer comes.
-                requestSync(host.name, initial = true)
+                if (!requestSync(host.name, initial = true)) {
+                    // Without the initial inventory the connection cannot establish freshness.
+                    // Retire it now so no queued frame can make the old cache look current.
+                    val why = "Could not request the initial sync."
+                    connections[host.name]?.close(why)
+                    ended(host, why)
+                    return
+                }
+                failures.remove(host.name)
                 // The token at each connection: the host keeps the last one given.
                 // None yet (Firebase could not give one at start): asked again.
                 when (val token = PushTokens.current(getApplication())) {

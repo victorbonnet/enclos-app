@@ -87,6 +87,38 @@ class TeamWorkTest {
         } finally { model.endFixture() }
     }
 
+    @Test fun rejected_initial_sync_keeps_cached_rows_stale_through_reconnect() {
+        val model = fixtureModel()
+        try {
+            val host = fixtureHost("host")
+            model.paired.add(host)
+            model.agents.add(Agent("host", "lab/builder", "fixture", listOf("tasks")))
+            val saved = task("Build")
+            model.tasks.load(listOf(saved))
+            val auth = message("authenticated", "person" to "fixture-person", "capabilities" to org.json.JSONArray())
+            lateinit var bridge: FakeBridge
+            model.connect(host) { bridge = FakeBridge(it).apply { rejectType = "sync" } }
+            model.receive("host", auth)
+            compose.setContent { EnclosTheme(dark = false) { TeamWorkScreen(model, {}, {}) } }
+            compose.onNodeWithText("last known · running", substring = true).assertIsDisplayed()
+            compose.runOnIdle {
+                assertFalse(model.connected("host"))
+                assertFalse(model.tasks.isSyncing("host"))
+                assertEquals(1, bridge.closes.get())
+                model.connect(host) { bridge = FakeBridge(it) }
+                model.receive("host", auth)
+                assertEquals(1, bridge.ofType("sync").size)
+            }
+            compose.onNodeWithText("last known · running", substring = true).assertIsDisplayed()
+            compose.runOnIdle {
+                model.tasks.received(saved)
+                model.receive("host", message("synced", "seq" to 0))
+            }
+            compose.onNodeWithText("Build").assertIsDisplayed()
+            compose.onNodeWithText("last known", substring = true).assertDoesNotExist()
+        } finally { model.endFixture() }
+    }
+
     @Test fun overlapping_decision_refreshes_mark_tasks_last_known_until_both_finish() {
         val model = fixtureModel()
         try {
