@@ -5,6 +5,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import io.github.victorbonnet.enclos.ui.EnclosTheme
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.Executor
+import kotlinx.coroutines.asCoroutineDispatcher
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,7 +42,39 @@ class InboxGroupSearchTest {
     @Test fun older_reply_match_keeps_latest_message_age() =
         checkSearch("draft", "Earlier draft")
 
-    private fun checkSearch(query: String, preview: String, archived: Boolean = false, activityOnly: Boolean = false) {
+    @Test fun status_match_keeps_current_message_age_during_and_after_refresh() {
+        checkSearch("links", "Checking links") { model, group ->
+            val waiting = ConcurrentLinkedQueue<Runnable>()
+            compose.runOnIdle {
+                model.searchContext = Executor { waiting.add(it) }.asCoroutineDispatcher()
+                model.conversations[0] = group.copy(title = "Updated team", revision = group.revision + 1)
+                model.lines[group.id] = replies + activity + Line(5, "agent", "Checked links", "status", now - 60)
+            }
+            compose.waitForIdle()
+            check(waiting.isNotEmpty()) { "The refresh was never dispatched" }
+            try {
+                compose.onNodeWithText("Checking links").assertExists()
+                compose.onNodeWithText("2 hours ago").assertExists()
+                compose.onNodeWithText("Updated team").assertExists()
+            } finally {
+                while (waiting.isNotEmpty()) waiting.remove().run()
+            }
+            // Only the refreshed pass can show the new matching status.
+            compose.waitUntil(5_000L) {
+                compose.onAllNodesWithText("Checked links").fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("2 hours ago").assertExists()
+            compose.onNodeWithText("Updated team").assertExists()
+        }
+    }
+
+    private fun checkSearch(
+        query: String,
+        preview: String,
+        archived: Boolean = false,
+        activityOnly: Boolean = false,
+        afterSearch: (AppModel, Conversation) -> Unit = { _, _ -> },
+    ) {
         val model = fixtureModel()
         try {
             val host = "enclos-org"
@@ -63,6 +98,7 @@ class InboxGroupSearchTest {
             } else {
                 compose.onNodeWithText("2 hours ago").assertExists()
             }
+            afterSearch(model, group)
         } finally {
             model.endFixture()
         }

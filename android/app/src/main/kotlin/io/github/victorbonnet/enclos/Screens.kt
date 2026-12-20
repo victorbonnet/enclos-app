@@ -402,7 +402,17 @@ fun InboxScreen(
         }
         mine = true
     }
-    val found = inboxSearchResults(query, listed, searched)
+    val found = remember(query, listed, searched) {
+        val results = inboxSearchResults(query, listed, searched)
+        if (query.isBlank() || results.isEmpty()) return@remember results
+        // A retained match can predate a metadata update. Keep its preview,
+        // but use the current conversation for the row and its age in times.
+        val current = listed.associate { (c, _) -> ConversationKey(c.host, c.id) to c }
+        results.map { result ->
+            val c = result.conversation
+            result.copy(conversation = current.getValue(ConversationKey(c.host, c.id)))
+        }
+    }
     // A search reads every message, off the main thread. Until its first pass
     // after the tabs come back is done there is no row at all: a row here
     // would move a place restored on Back (#66), because a list that has rows
