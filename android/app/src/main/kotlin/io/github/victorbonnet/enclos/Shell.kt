@@ -120,6 +120,7 @@ fun HomeShell(
     pair: () -> Unit,
     createSandbox: (String) -> Unit,
     openHost: (String) -> Unit,
+    openWork: () -> Unit,
 ) {
     val p = palette
     // The view settled on: the top bar's actions and the search's label
@@ -178,7 +179,7 @@ fun HomeShell(
             Box(Modifier.fillMaxSize().background(p.bg)) {
                 when (View.entries[page]) {
                     View.Conversations -> InboxScreen(model, query, unreadOnly, archivedOnly, openChat, start, openAgent, openRoutines, pair, openApproval, state = inboxPlace, room = room, matches = inboxMatches)
-                    View.Agents -> AgentsScreen(model, query, openAgent, openSandbox, pair, createSandbox, openHost, state = agentsPlace, room = room)
+                    View.Agents -> AgentsScreen(model, query, openAgent, openSandbox, pair, createSandbox, openHost, state = agentsPlace, room = room, openWork = openWork)
                 }
             }
         }

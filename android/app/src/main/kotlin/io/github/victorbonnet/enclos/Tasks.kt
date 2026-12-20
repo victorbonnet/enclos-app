@@ -56,6 +56,8 @@ data class AgentTask(
      * task's detail again ([TaskDetails.updated]).
      */
     val comments: Int? = null,
+    /** Structural containment only. Dependencies are shown separately in task details. */
+    val parentId: String? = null,
 ) {
     val sandbox: String get() = assignee.substringBefore('/')
     val key: TaskKey get() = TaskKey(host, sandbox, id)
@@ -66,7 +68,7 @@ data class AgentTask(
     fun json(): JSONObject = JSONObject()
         .put("host", host).put("id", id).put("title", title).put("assignee", assignee)
         .put("asked_by", askedBy).put("conversation", conversation).put("state", state.wire)
-        .put("since", since).put("summary", summary).put("placed", placed).put("comments", comments)
+        .put("since", since).put("summary", summary).put("placed", placed).put("comments", comments).put("parent_id", parentId)
 
     companion object {
         /** The most characters of a title shown, as the bridge cuts it. */
@@ -110,6 +112,7 @@ data class AgentTask(
                 summary = (t.opt("summary") as? String)?.let { oneLine(it, MAX_SUMMARY) }?.ifEmpty { null },
                 placed = placed ?: since,
                 comments = count(t.opt("comments")),
+                parentId = protocolId(t.opt("parent_id"))?.takeUnless { it == id || it.isBlank() || Visible.hasHidden(it) },
             )
         }
 
