@@ -19,7 +19,7 @@ data class PushData(val host: String, val seq: Long, val sealed: ByteArray) {
  * generic `held_decision_reminder` (enclos ADR 0080): it names no agent or conversation, its text is
  * the app's own, and its `seq` is never compared with, nor advances, a conversation's last shown.
  */
-data class PushPreview(val host: String, val agent: String, val conversation: String, val text: String, val seq: Long, val reminder: Boolean = false, val routineResult: Boolean = false)
+data class PushPreview(val host: String, val agent: String, val conversation: String, val text: String, val seq: Long, val reminder: Boolean = false, val routineSuccess: Boolean = false)
 
 /** What becomes of a push: shown, or dropped, and why when that is worth a log line. */
 sealed interface PushDecision {
@@ -116,7 +116,7 @@ object Push {
         if (json.opt("kind") == REMINDER_KIND) return PushPreview(host, "", "", REMINDER_TEXT, seq, reminder = true)
         val agent = json.optString("agent").takeIf { it.isNotEmpty() && it.length <= ID_CHARS && !Visible.hasHidden(it) } ?: return null
         val conversation = json.optString("conversation").takeIf { it.isNotEmpty() && it.length <= ID_CHARS && !Visible.hasHidden(it) } ?: return null
-        return PushPreview(host, agent, conversation, json.optString("text"), seq, routineResult = json.opt("kind") == "routine_result")
+        return PushPreview(host, agent, conversation, json.optString("text"), seq, routineSuccess = json.opt("kind") == "routine_success")
     }
 
     /**
@@ -139,7 +139,7 @@ object Push {
         val preview = open(push, hosts, unwrap, open, unwrapFailed)
             ?: return PushDecision.Drop("a push no paired host opens")
         // Consult only the authenticated preview. A suppressed report must not advance lastShown.
-        if (preview.routineResult && !allowRoutine(preview.host, preview.agent)) return PushDecision.Drop(null)
+        if (preview.routineSuccess && !allowRoutine(preview.host, preview.agent)) return PushDecision.Drop(null)
         // A reminder's `seq` is the history message it authenticates against, not a push cursor.
         if (!preview.reminder && seen(preview, lastShown(preview.host, preview.conversation))) return PushDecision.Drop(null)
         return PushDecision.Show(preview)

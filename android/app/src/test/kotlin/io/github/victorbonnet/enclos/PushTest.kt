@@ -150,7 +150,7 @@ class PushTest {
 
     @Test fun only_a_sealed_routine_hint_uses_the_paired_hosts_preference() {
         fun result(kind: String?, allow: Boolean = false) = Push.decide(
-            data = data(host = "other", seq = "42") + ("kind" to "routine_result"),
+            data = data(host = "other", seq = "42") + ("kind" to "routine_success"),
             hosts = listOf(host("mac", 7)),
             decode = decode,
             unwrap = { it },
@@ -162,8 +162,9 @@ class PushTest {
                 allow
             },
         )
-        assertEquals(PushDecision.Drop(null), result("routine_result"))
-        assertTrue(result("routine_result", true) is PushDecision.Show)
+        assertEquals(PushDecision.Drop(null), result("routine_success"))
+        assertTrue(result("routine_success", true) is PushDecision.Show)
+        assertTrue(result("routine_result") is PushDecision.Show) // Old, outcome unknown.
         assertTrue(result(null) is PushDecision.Show)
         assertTrue(result("unknown") is PushDecision.Show)
         assertTrue((result(Push.REMINDER_KIND) as PushDecision.Show).preview.reminder)

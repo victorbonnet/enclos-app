@@ -20,7 +20,7 @@ class RoutineAlertsTest {
     @get:Rule val compose = createComposeRule()
     private val chat = Conversation("host", "lab/worker", "home", home = true)
     private val key = AgentKey(chat.host, chat.agent)
-    private val report = Line(2, "agent", "Synthetic report", "notify", 20, routine = RoutineRef("job", "Daily check"))
+    private val report = Line(2, "agent", "Synthetic report", "notify", 20, routine = RoutineRef("job", "Daily check", success = true))
 
     @Test fun only_plain_identified_results_qualify() {
         assertTrue(report.plainReport)
@@ -30,6 +30,27 @@ class RoutineAlertsTest {
             report.copy(voice = VoiceRef("call")), report.copy(suggestedReplies = listOf("Yes")),
             report.copy(attachments = listOf(Attachment("id", "text/plain", "notes", 1))),
         ).forEach { assertFalse(it.plainReport) }
+    }
+
+    @Test fun failures_and_unknown_runs_survive_a_later_quiet_success() {
+        val model = fixtureModel()
+        try {
+            model.conversations.add(chat)
+            for (value in listOf(false, null, "true", 1)) {
+                val json = report.routine!!.json().put("success", value)
+                val ref = RoutineRef.from(json)!!
+                assertEquals(ref, RoutineRef.from(ref.json()))
+                val failed = report.copy(routine = ref)
+                assertFalse(failed.plainReport)
+                model.lines[chat.id] = listOf(failed, report.copy(seq = 3, time = 30))
+                assertEquals(1, model.unread(chat.id))
+                assertEquals(20L, model.inboxTime(chat))
+                assertEquals(failed, model.conversationPreview(chat))
+            }
+            assertTrue(report.copy(routine = RoutineRef.from(report.routine!!.json())).plainReport)
+        } finally {
+            model.endFixture()
+        }
     }
 
     @Test fun inheritance_restart_and_host_isolation() {

@@ -24,7 +24,7 @@ import io.github.victorbonnet.enclos.ui.Glyphs
 import io.github.victorbonnet.enclos.ui.Type
 import io.github.victorbonnet.enclos.ui.palette
 
-/** The runtime identifies the source of a report, not whether its contents are important. */
+/** Preferences apply only to confirmed successful runs. */
 internal enum class RoutineMode(val label: String, val detail: String) {
     Activity("Activity only", "Fold reports in chat. No unread count, inbox bump or alert."),
     Inbox("Inbox only", "Show reports as unread messages without push alerts."),
@@ -32,7 +32,7 @@ internal enum class RoutineMode(val label: String, val detail: String) {
 }
 
 internal val Line.plainReport: Boolean
-    get() = from == "agent" && kind == "notify" && routine != null &&
+    get() = from == "agent" && kind == "notify" && routine?.success == true &&
         question == null && heldTask == null && attachments.isEmpty() && suggestedReplies.isEmpty() &&
         taskEvent == null && !spoken && voice == null
 
@@ -91,7 +91,7 @@ internal fun RoutineAlertSetting(alerts: RoutineAlerts, agent: AgentKey? = null)
         title = { Text("Routine results") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()).selectableGroup()) {
-                Text("Applies to scheduled text reports on this phone, including errors sent as reports. Questions and approvals stay visible.")
+                Text("Only successful runs can be quiet. Failures and unknown outcomes keep normal alerts.")
                 val options = if (agent == null) RoutineMode.entries else listOf(null) + RoutineMode.entries
                 for (option in options) {
                     val checked = option == (if (agent == null) alerts.mode() else selected)
@@ -110,7 +110,7 @@ internal fun RoutineAlertSetting(alerts: RoutineAlerts, agent: AgentKey? = null)
                         }
                     }
                 }
-                Text("Older hosts may still send alerts without a routine label.", style = Type.small)
+                Text("Older hosts may alert for every run.", style = Type.small)
             }
         },
         confirmButton = { TextButton(onClick = { open = false }) { Text("Cancel") } },
