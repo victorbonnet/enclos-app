@@ -847,22 +847,22 @@ class AgentsWorkingCountSimulatedModelTest {
         }
 
         /** Visits every node of the window, then runs [then] while they are still the walk's; gives them all back, whatever [then] did. */
-        private fun <R> walk(visit: (AccessibilityNodeInfo, Node) -> Unit, then: () -> R): R {
+        private fun <R> walk(visit: (AccessibilityNodeInfo, Node, List<AccessibilityNodeInfo>) -> Unit, then: () -> R): R {
             val held = mutableListOf<AccessibilityNodeInfo>()
             walks++
             try {
                 root()?.let { root ->
                     held += root
-                    fun go(n: AccessibilityNodeInfo, depth: Int): List<String> {
+                    fun go(n: AccessibilityNodeInfo, depth: Int, ancestors: List<AccessibilityNodeInfo>): List<String> {
                         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) n.refresh()
                         val own = listOfNotNull(n.text?.toString(), n.contentDescription?.toString())
                         val children = (0 until n.childCount).mapNotNull { n.getChild(it) }
                         held += children
-                        val below = children.flatMap { go(it, depth + 1) }
-                        visit(n, read(n, depth, own + below))
+                        val below = children.flatMap { go(it, depth + 1, ancestors + n) }
+                        visit(n, read(n, depth, own + below), ancestors)
                         return own + below
                     }
-                    go(root, 0)
+                    go(root, 0, emptyList())
                 }
                 return then()
             } finally {
@@ -873,7 +873,7 @@ class AgentsWorkingCountSimulatedModelTest {
             }
         }
 
-        private fun walk(visit: (AccessibilityNodeInfo, Node) -> Unit) = walk(visit) { }
+        private fun walk(visit: (AccessibilityNodeInfo, Node) -> Unit) = walk({ info, node, _ -> visit(info, node) }) { }
 
         // isChecked: deprecated from API 36 for a tri-state; the boolean is still set.
         @Suppress("DEPRECATION")
@@ -891,7 +891,7 @@ class AgentsWorkingCountSimulatedModelTest {
         /** The visible nodes that [match], handed to [use] while the walk still holds them (never kept after it). */
         private fun <R> live(match: (Node) -> Boolean, use: (List<Pair<AccessibilityNodeInfo, Node>>) -> R): R {
             val found = mutableListOf<Pair<AccessibilityNodeInfo, Node>>()
-            return walk({ info, n -> if (n.visible && match(n)) found += info to n }) { use(found) }
+            return walk({ info, n, _ -> if (n.visible && match(n)) found += info to n }) { use(found) }
         }
 
         fun waitNode(what: String, seconds: Long = 20, match: (Node) -> Boolean): Node =
@@ -903,42 +903,44 @@ class AgentsWorkingCountSimulatedModelTest {
 
         /** [walk] visits children first, so the next shallower node is the parent, up to the root. */
         fun probeAgentsClick(): Boolean? {
-            val path = mutableListOf<Pair<AccessibilityNodeInfo, Node>>()
+            val path = mutableListOf<Pair<AccessibilityNodeInfo, AgentsTabClickTarget.Step>>()
             var matches = 0
             var settingsClicks = 0
-            fun record(name: String, info: AccessibilityNodeInfo, n: Node) {
-                val actions = info.actionList.joinToString(prefix = "[", postfix = "]") {
-                    "${it.id}=${it.label?.let { label -> JSONObject.quote(label.toString()) }}"
-                }
-                probeLine("node=$name depth=${n.depth} class=${n.className} bounds=${n.bounds.toShortString()} " +
-                    "isEnabled=${info.isEnabled} isClickable=${info.isClickable} actionList=$actions")
-            }
-            return walk({ info, n ->
+            fun step(info: AccessibilityNodeInfo, n: Node) = AgentsTabClickTarget.Step(
+                n, info.isSelected, info.actionList.map { it.id to it.label?.toString() },
+            )
+            return walk({ info, n, ancestors ->
                 if (n.visible && n.desc == "Settings") {
-                    record("Settings", info, n)
-                    if (info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) settingsClicks++
+                    val settings = step(info, n)
+                    probeLine(AgentsTabClickTarget.line("Settings", settings))
+                    if (settings.advertisesClick) settingsClicks++
                 }
                 if (n.visible && n.desc == "Agents") {
                     matches++
-                    path += info to n
-                } else if (path.isNotEmpty() && n.depth < path.last().second.depth) {
-                    path += info to n
+                    path.clear()
+                    path += info to step(info, n)
+                    ancestors.asReversed().forEachIndexed { index, ancestor ->
+                        val depth = n.depth - index - 1
+                        val accessible = listOfNotNull(ancestor.text?.toString(), ancestor.contentDescription?.toString())
+                        val ancestorNode = read(ancestor, depth, accessible)
+                        path += ancestor to step(ancestor, ancestorNode)
+                    }
                 }
             }) {
                 probeLine("control=Settings nodesWithClick=$settingsClicks visibleAgents=$matches")
                 setup(matches == 1) { "expected one visible Agents node, found $matches" }
-                fun name(index: Int) = if (index == 0) "Agents" else "ancestor-$index"
-                path.forEachIndexed { index, (info, n) -> record(name(index), info, n) }
-                val target = path.indexOfFirst { (info, _) ->
-                    info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
-                }
+                val steps = path.map { it.second }
+                AgentsTabClickTarget.lines(steps).forEach { probeLine(it) }
+                val target = AgentsTabClickTarget.index(steps)
                 if (target == -1) {
-                    probeLine("target=none from=Conversations ACTION_CLICK advertised=false result=unavailable")
+                    probeLine("target=none from=Conversations ACTION_CLICK advertisedOnPath=${steps.any { it.advertisesClick }} " +
+                        "eligibleOnAgentsBounds=false result=unavailable")
                     return@walk null
                 }
-                val (info, n) = path[target]
+                val (info, chosen) = path[target]
                 val accepted = info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                probeLine("target=${name(target)} depth=${n.depth} from=Conversations ACTION_CLICK advertised=true result=$accepted")
+                probeLine("target=${AgentsTabClickTarget.name(target)} depth=${chosen.node.depth} bounds=${chosen.node.bounds.toShortString()} " +
+                    "from=Conversations ACTION_CLICK advertised=true result=$accepted")
                 accepted
             }
         }
@@ -1039,6 +1041,68 @@ class AgentsWorkingCountSimulatedModelTest {
         const val CAPTURE_SETTLE_MS = 1_000L
         /** The app's folders the model's stores live in (preferences, database, caches), checked as before after the run. */
         val APP_FOLDERS = listOf("shared_prefs", "databases", "cache")
+    }
+}
+
+/**
+ * #275: which node the #269 action probe sends ACTION_CLICK to, and the
+ * probe's bounded description of the Agents node and its ancestors. Pure:
+ * no window is read here ([AgentsTabGeometryTest] checks it on synthetic
+ * nodes).
+ */
+internal object AgentsTabClickTarget {
+    /** How many ancestors of the Agents node the probe describes, at most; the rest counted. */
+    const val MAX_ANCESTORS = 8
+
+    /** A text, description or state in a probe line, at most, before its truncation mark. */
+    const val MAX_FIELD_CHARS = 160
+
+    /** A probe line's action list, at most, before its truncation mark. */
+    const val MAX_ACTIONS_CHARS = 400
+
+    /** One node of the path, read during the walk: [actions] its advertised action ids and labels. */
+    data class Step(
+        val node: AgentsWorkingCountSimulatedModelTest.Node,
+        val selected: Boolean,
+        val actions: List<Pair<Int, String?>>,
+    ) {
+        val advertisesClick: Boolean get() = actions.any { it.first == AccessibilityNodeInfo.ACTION_CLICK }
+    }
+
+    /**
+     * The index in [path] (the Agents node first, then its ancestors toward
+     * the root) of the first node that is visible, enabled, advertises
+     * ACTION_CLICK and has exactly the Agents node's (non-empty) bounds; -1
+     * when none does. A larger clickable ancestor is never chosen.
+     */
+    fun index(path: List<Step>): Int {
+        val tab = path.firstOrNull()?.node ?: return -1
+        if (tab.bounds.isEmpty) return -1
+        return path.indexOfFirst { step ->
+            step.node.visible && step.node.enabled && step.node.bounds == tab.bounds && step.advertisesClick
+        }
+    }
+
+    fun name(index: Int) = if (index == 0) "Agents" else "ancestor-$index"
+
+    /** One line per node of [path], the Agents node and up to [MAX_ANCESTORS] ancestors; a last line counts those left out. */
+    fun lines(path: List<Step>): List<String> {
+        val shown = path.take(1 + MAX_ANCESTORS).mapIndexed { index, step -> line(name(index), step) }
+        val cut = path.size - shown.size
+        return if (cut > 0) shown + "ancestors omitted=$cut (truncated)" else shown
+    }
+
+    /** [step]'s accessible text, description, state, selected and enabled state, bounds and actions, each field bounded. */
+    fun line(name: String, step: Step): String {
+        val n = step.node
+        fun quoted(value: String?) = JSONObject.quote(Bounded.text(value ?: "", MAX_FIELD_CHARS))
+        val actions = Bounded.text(
+            step.actions.joinToString(prefix = "[", postfix = "]") { (id, label) -> "$id=${label?.let(JSONObject::quote)}" },
+            MAX_ACTIONS_CHARS,
+        )
+        return "node=$name depth=${n.depth} class=${n.className} bounds=${n.bounds.toShortString()} " +
+            "text=${quoted(n.text)} desc=${quoted(n.desc)} state=${quoted(n.state)} selected=${step.selected} " +
+            "isVisible=${n.visible} isEnabled=${n.enabled} isClickable=${n.clickable} actionList=$actions"
     }
 }
 
