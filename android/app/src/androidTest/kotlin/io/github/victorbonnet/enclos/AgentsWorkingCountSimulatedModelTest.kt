@@ -270,7 +270,13 @@ class AgentsWorkingCountSimulatedModelTest {
         val model = owned.model!!
 
         // 1. The Agents view: 3 agents, 2 working, collapsed; Working only off; the rows as reported.
-        ui.clickUnique("Agents tab") { it.clickable && it.desc == "Agents" }
+        // The enabled Agents label can report isClickable=false. This fixture tap does not verify accessibility activation.
+        ui.tap("Agents tab") {
+            it.visible && it.enabled && it.desc == "Agents" && !it.bounds.isEmpty &&
+                it.bounds.left >= 0 && it.bounds.top >= 0 &&
+                it.bounds.right <= target.resources.displayMetrics.widthPixels &&
+                it.bounds.bottom <= target.resources.displayMetrics.heightPixels
+        }
         ui.waitNode("3 agents total") { it.visible && it.desc == "3 agents total" }
         assertCount(ui, 2, "initial", enabled = true, label = EXPAND, state = "Collapsed")
         assertFalse("SIMULATED-MODEL FAIL (initial): Working only checked", ui.waitNode("Working only") { switch(it) }.checked)
@@ -399,7 +405,7 @@ class AgentsWorkingCountSimulatedModelTest {
         val ui = owned.ui
         val evidence = Evidence(s.nonce)
         try {
-            // The view switch as accessibility reports it, for the record (the scenario's Agents tab selector asks for clickable).
+            // Record the view switch as accessibility reports it before the tap.
             note("view switch nodes: " + ui.nodes().filter { it.visible && (it.desc == "Agents" || it.desc?.startsWith("Conversations") == true) }
                 .joinToString(" | ") { "desc=${it.desc}, clickable=${it.clickable}, enabled=${it.enabled}, label=${it.clickLabel}, bounds=${it.bounds.toShortString()}" })
 
