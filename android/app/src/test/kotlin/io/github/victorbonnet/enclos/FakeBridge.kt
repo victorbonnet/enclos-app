@@ -30,6 +30,7 @@ internal class FakeBridge(
 ) {
     val frames: MutableList<JSONObject> = Collections.synchronizedList(mutableListOf())
     val closes = AtomicInteger()
+    var rejectType: String? = null
 
     init {
         val socket = object : WebSocket {
@@ -38,6 +39,7 @@ internal class FakeBridge(
             override fun send(text: String) = false
             override fun send(bytes: ByteString): Boolean {
                 val frame = JSONObject(bytes.utf8())
+                if (frame.optString("type") == rejectType) return false
                 beforeSend(frame)
                 frames.add(frame)
                 return true

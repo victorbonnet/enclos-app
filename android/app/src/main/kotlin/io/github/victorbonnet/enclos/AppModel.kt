@@ -438,7 +438,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         refreshSandboxes = { host -> provisioningClient.refreshProvisioning(host) },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
         // The bridge sends `pause.state` at a sync: the way to read it again.
-        resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) },
+        resync = { host -> requestSync(host) },
     )
     private val sandboxes get() = provisioningClient.sandboxes
     val runtimes get() = provisioningClient.runtimes
@@ -510,7 +510,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         accepts = { question -> paired.any { it.name == question.host } && conversations.any(question::belongsTo) },
         changed = { question -> save { question(question) } },
         later = { wait, action -> main.postDelayed({ action() }, wait) },
-        resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) == true },
+        resync = { host -> requestSync(host) },
         dropped = { why -> android.util.Log.d("enclos", "question not shown: $why") },
         closeSupported = { host -> hostSupports(host, "question.close") },
         sendClose = { question, id -> connections[question.host]?.send(message("question.close", "question" to question.id, "revision" to question.revision).put("id", id)) == true },
@@ -536,7 +536,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // Saved by [persist] before shown.
         changed = {},
         later = { wait, action -> main.postDelayed({ action() }, wait) },
-        resync = { host -> connections[host]?.send(message("sync", "since" to since(host), "open_items" to true)) == true },
+        resync = { host -> requestSync(host) },
         dropped = { why -> android.util.Log.w("enclos", "held task not shown: $why") },
         quiet = { card ->
             quietDecisions.gate(card, needsYou.items[heldItemKey(card)], needsYou.freshHosts[card.host] == true)
@@ -561,6 +561,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         ui { done(outcomes) }
     }
 
+    /** Count only successfully queued requests. Replies are dispatched on the main thread. */
+    private fun requestSync(host: String, initial: Boolean = false): Boolean {
+        val connection = connections[host] ?: return false
+        if (!connection.send(message("sync", "since" to since(host), "open_items" to true))) return false
+        if (initial) tasks.syncing(host) else tasks.refreshing(host)
+        return true
+    }
+
     /**
      * The person asked to check a held decision again: a fresh index and that agent's status,
      * over the open connection only. Nothing is resent or decided by it.
@@ -569,7 +577,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (!connected(item.host)) return
         val agent = item.agent ?: return
         quietDecisions.refresh(item.host, agent) {
-            connections[item.host]?.send(message("sync", "since" to since(item.host), "open_items" to true)) == true
+            requestSync(item.host)
         }
     }
     internal val taskBoard = TaskBoardClient(
@@ -1673,17 +1681,24 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 pendingApprovalActions.keys.filter { it.startsWith("${host.name}/") }.forEach { pendingApprovalActions.remove(it) }
                 approvals.keys.filter { approvals[it]?.host == host.name }.forEach { approvals.remove(it) }
                 saving.execute { approvalCache.edit { approvalCache.all.keys.filter { it.startsWith("${host.name}/") }.forEach { remove(it) } } }
-                failures.remove(host.name)
                 links[host.name] = HostLink.Connected(m.optString("person"))
                 provisioningClient.authenticated(host.name, hostCapabilitiesIn(m))
                 runtimeUpdates.authenticated(host.name, hostCapabilitiesIn(m))
                 pause.authenticated(host.name, hostCapabilitiesIn(m))
                 connections[host.name]?.send(message("agents"))
-                // The sync sends every task the bridge keeps for this person: those it does not are dropped at `synced`.
-                tasks.syncing(host.name)
+                // A replacement connection cannot finish the previous one's syncs.
+                tasks.ended(host.name)
                 forgetting.authenticated(host.name)
                 // What is on the phone is kept: only what is newer comes.
-                connections[host.name]?.send(message("sync", "since" to since(host.name), "open_items" to true))
+                if (!requestSync(host.name, initial = true)) {
+                    // Without the initial inventory the connection cannot establish freshness.
+                    // Retire it now so no queued frame can make the old cache look current.
+                    val why = "Could not request the initial sync."
+                    connections[host.name]?.close(why)
+                    ended(host, why)
+                    return
+                }
+                failures.remove(host.name)
                 // The token at each connection: the host keeps the last one given.
                 // None yet (Firebase could not give one at start): asked again.
                 when (val token = PushTokens.current(getApplication())) {
