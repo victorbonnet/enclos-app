@@ -148,6 +148,28 @@ class PushTest {
         assertEquals("😀".repeat(Push.PREVIEW_CHARS - 1) + "…", emoji)
     }
 
+    @Test fun only_a_sealed_routine_hint_uses_the_paired_hosts_preference() {
+        fun result(kind: String?, allow: Boolean = false) = Push.decide(
+            data = data(host = "other", seq = "42") + ("kind" to "routine_success"),
+            hosts = listOf(host("mac", 7)),
+            decode = decode,
+            unwrap = { it },
+            open = { _, _, _, _ -> JSONObject(String(previewOf())).put("kind", kind).toString().toByteArray() },
+            lastShown = { _, _ -> null },
+            allowRoutine = { host, agent ->
+                assertEquals("mac", host)
+                assertEquals("lab/main", agent)
+                allow
+            },
+        )
+        assertEquals(PushDecision.Drop(null), result("routine_success"))
+        assertTrue(result("routine_success", true) is PushDecision.Show)
+        assertTrue(result("routine_result") is PushDecision.Show) // Old, outcome unknown.
+        assertTrue(result(null) is PushDecision.Show)
+        assertTrue(result("unknown") is PushDecision.Show)
+        assertTrue((result(Push.REMINDER_KIND) as PushDecision.Show).preview.reminder)
+    }
+
     private fun decide(push: Map<String, String>, shown: Map<String, Long> = emptyMap()) = Push.decide(
         data = push,
         hosts = listOf(host("mac", 7)),

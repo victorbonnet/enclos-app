@@ -360,8 +360,7 @@ fun InboxScreen(
     // Scan a tail of quiet events only once per conversation, outside the comparator.
     val times = eligible.associateWith(model::inboxTime)
     val sorted = eligible.sortedByDescending { times[it] ?: 0L }
-    val newestByAgent = eligible.filterNot { it.group }.groupBy { it.address }
-        .mapValues { (_, chats) -> chats.mapNotNull { times[it] }.maxOrNull() }
+    val newestByAgent = agentInboxTimes(times)
     val filter = if (unreadOnly) InboxFilter.Unread else InboxFilter.All
     // What search reads, taken here on the main thread: lists that are
     // replaced, never changed, when a message arrives.
@@ -888,7 +887,7 @@ internal fun FoldHeading(
 private fun TreeRow(model: AppModel, c: Conversation, match: Line?, query: String, now: Long, last: Boolean, onClick: () -> Unit) {
     val p = palette
     val unread = model.unread(c.id)
-    val latest = inboxLine(model.lines[c.id].orEmpty())
+    val latest = model.inboxTime(c)
     ConversationActions(model, c, onClick) { action ->
         Column(
             Modifier.fillMaxWidth().then(action).branch(p.lineStrong, last)
@@ -906,7 +905,7 @@ private fun TreeRow(model: AppModel, c: Conversation, match: Line?, query: Strin
                 )
                 when {
                     model.working(c.id) -> WorkingWave(square = 4.dp, lift = 3.dp)
-                    latest != null -> Text(Times.ago(latest.time, now), style = Type.small, color = if (unread > 0) p.accent else p.textFaint, maxLines = 1)
+                    latest != null -> Text(Times.ago(latest, now), style = Type.small, color = if (unread > 0) p.accent else p.textFaint, maxLines = 1)
                 }
                 Glyph(Glyphs.chevron, p.textFaint, size = 16.dp)
             }
@@ -1039,8 +1038,7 @@ internal fun highlighted(text: String, query: String, accent: Color): AnnotatedS
 private fun ConversationRow(model: AppModel, c: Conversation, match: Line?, query: String, onClick: () -> Unit) {
     val p = palette
     // The last message, not a status line (gateway online) or a task line.
-    val all = model.lines[c.id].orEmpty()
-    val last = previewOf(all)
+    val last = model.conversationPreview(c)
     val unread = model.unread(c.id)
     Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.fillMaxWidth().padding(start = 74.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)) {
@@ -1109,72 +1107,6 @@ private fun Doing(text: String, modifier: Modifier = Modifier) {
     Row(modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         WorkingWave(square = 4.dp, lift = 3.dp)
         Text(text, style = Type.small, color = palette.accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-/**
- * An agent in the inbox: its avatar (pulsing while it works), its name,
- * the time of its newest message, its Home's last message (or the one a
- * search found) or, while it works, the wave and what it does and where,
- * and its Home's unread count. Tapping it opens its Home; its other
- * conversations unfold from the [MoreRow] that ends its group.
- */
-@Composable
-private fun AgentRow(model: AppModel, entry: AgentEntry, query: String, onOpen: () -> Unit) {
-    val p = palette
-    val host = entry.address.substringBefore('/')
-    val name = model.agentLabel(entry.address)
-    val home = entry.home
-    val all = home?.let { model.lines[it.id] }.orEmpty()
-    val last = previewOf(all)
-    val unread = home?.let { model.unread(it.id) } ?: 0
-    val working = model.workingOn(entry.address)
-    val newest = model.lastAt(entry.address)
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth()
-                .clickable(onClickLabel = if (home != null) "Open $name's Home" else null, onClick = onOpen)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            AgentAvatar(name, live = model.connected(host), working = working.isNotEmpty(), photo = entry.photo)
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(name, style = Type.name, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (newest != null) {
-                        Text(Times.inList(newest), style = Type.code, color = if (unread > 0) p.accent else p.textFaint, modifier = Modifier.padding(bottom = 2.dp))
-                    }
-                }
-                Row(Modifier.padding(top = 3.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val at = working.firstOrNull()
-                    if (at != null && entry.homeMatch == null) {
-                        val where = when {
-                            working.size > 1 -> " · in ${working.size} conversations"
-                            at.home -> ""
-                            else -> " · in ${at.title ?: "a new conversation"}"
-                        }
-                        Doing((model.doing(at.id) ?: "working") + where, Modifier.weight(1f))
-                    } else {
-                        Preview(
-                            entry.homeMatch ?: last,
-                            entry.homeMatch != null,
-                            query,
-                            unread > 0,
-                            if (home != null) "Routines and the agent's notices come here." else "${entry.others} conversations",
-                            home?.let(model::statusSource).orEmpty(),
-                            Modifier.weight(1f),
-                        )
-                    }
-                    AnimatedVisibility(
-                        visible = unread > 0,
-                        enter = fadeIn(Motion.enter(Motion.SHORT)) + scaleIn(Motion.enter(Motion.SHORT), initialScale = 0.6f),
-                        exit = fadeOut(Motion.exit()) + scaleOut(Motion.exit(), targetScale = 0.6f),
-                    ) { UnreadBadge(unread.coerceAtLeast(1)) }
-                }
-            }
-        }
-        Hairline()
     }
 }
 
@@ -1738,6 +1670,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask
                 }
             }
             Section("Security") { LockSetting(model.lock, ask) }
+            Section("Notifications") { RoutineAlertSetting(model.routineAlerts) }
             Section("Appearance") { ThemeSetting(model) }
             // What the phone keeps: synced again from the hosts when cleared.
             Section("On this phone") {
@@ -1820,6 +1753,8 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
     // A voice conversation is one line, which opens all of it.
     val talks = remember(received) { voiceTalks(received) }
     val lines = remember(received) { chatLines(received, talks).filterNot { it.unshown } }
+    val foldReports = model.foldReports(conversation)
+    val openReports = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Which runs of status lines are open, by their key (statusRuns).
     val statusExpanded = remember(id) { mutableStateMapOf<Long, Boolean>() }
     // Where each held task's card is drawn: the newest message that introduced it.
@@ -2203,6 +2138,13 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
                         val held = line.heldTask?.takeIf { question == null && introductions[it] == line.seq }
                             ?.let { model.heldTasks.current(conversation, it) }
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (foldReports && line.plainReport) {
+                            val expanded = openReports[line.seq] == true
+                            RoutineReportToggle(line, expanded) {
+                                if (expanded) openReports.remove(line.seq) else openReports[line.seq] = true
+                            }
+                            if (!expanded) return@Column
+                        }
                         Bubble(
                             text = line.shownText,
                             spoken = line.spoken,
@@ -2826,3 +2768,8 @@ object Times {
         }
     }
 }
+
+/** Agent ages use precisely the same eligible conversations and times as inbox ordering. */
+internal fun agentInboxTimes(times: Map<Conversation, Long?>): Map<String, Long?> =
+    times.keys.filterNot { it.group }.groupBy { it.address }
+        .mapValues { (_, chats) -> chats.mapNotNull { times[it] }.maxOrNull() }
