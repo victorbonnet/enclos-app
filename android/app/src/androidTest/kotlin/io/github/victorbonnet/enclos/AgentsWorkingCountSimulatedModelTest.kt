@@ -1054,6 +1054,9 @@ internal object AgentsTabClickTarget {
     /** How many ancestors of the Agents node the probe describes, at most; the rest counted. */
     const val MAX_ANCESTORS = 8
 
+    /** A probe line's class name, at most, before its truncation mark. */
+    private const val MAX_CLASS_NAME_CHARS = 80
+
     /** A text, description or state in a probe line, at most, before its truncation mark. */
     const val MAX_FIELD_CHARS = 160
 
@@ -1100,7 +1103,8 @@ internal object AgentsTabClickTarget {
             step.actions.joinToString(prefix = "[", postfix = "]") { (id, label) -> "$id=${label?.let(JSONObject::quote)}" },
             MAX_ACTIONS_CHARS,
         )
-        return "node=$name depth=${n.depth} class=${n.className} bounds=${n.bounds.toShortString()} " +
+        val className = Bounded.text(n.className.toString(), MAX_CLASS_NAME_CHARS)
+        return "node=$name depth=${n.depth} class=$className bounds=${n.bounds.toShortString()} " +
             "text=${quoted(n.text)} desc=${quoted(n.desc)} state=${quoted(n.state)} selected=${step.selected} " +
             "isVisible=${n.visible} isEnabled=${n.enabled} isClickable=${n.clickable} actionList=$actions"
     }

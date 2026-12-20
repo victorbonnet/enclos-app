@@ -129,6 +129,18 @@ class AgentsTabGeometryTest {
     }
 
     @Test
+    fun the_probe_class_name_is_bounded_and_normal_names_are_unchanged() {
+        val normal = AgentsTabClickTarget.line("Agents", step(tab.copy(className = "android.view.View")))
+        assertTrue(normal, normal.contains("class=android.view.View bounds="))
+
+        val maxClassNameChars = 80
+        val longClassName = "c".repeat(maxClassNameChars + 40)
+        val long = AgentsTabClickTarget.line("Agents", step(tab.copy(className = longClassName)))
+        assertTrue(long, long.contains("class=" + "c".repeat(maxClassNameChars) + "…[truncated 40 chars] bounds="))
+        assertFalse("full class name kept in line", long.contains(longClassName))
+    }
+
+    @Test
     fun the_probe_lines_are_bounded_and_their_cuts_marked() {
         val long = "x".repeat(AgentsTabClickTarget.MAX_FIELD_CHARS + 40)
         val line = AgentsTabClickTarget.line(
