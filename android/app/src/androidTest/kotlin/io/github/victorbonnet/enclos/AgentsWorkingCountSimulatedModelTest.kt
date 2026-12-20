@@ -147,6 +147,37 @@ class AgentsWorkingCountSimulatedModelTest {
     fun working_count_native_ui_over_simulated_connected_model() =
         runOwned("NATIVE UI OVER SIMULATED CONNECTED MODEL (not authenticated transport/sync evidence)", "scenario", ::scenario)
 
+    /** #269: direct platform action on the unselected tab, independent of touchscreen navigation. */
+    @Test
+    @SdkSuppress(minSdkVersion = 30)
+    fun agents_tab_native_action_over_simulated_connected_model() =
+        runOwned("AGENTS TAB ACTION OVER SIMULATED CONNECTED MODEL", "action probe") { owned, _ ->
+            val ui = owned.ui
+            ui.waitNode("Conversations search") { it.visible && it.desc == "Search conversations" }
+            ui.waitNode("Agents tab") { it.visible && it.desc == "Agents" }
+            ui.waitGone("Agents total before ACTION_CLICK") { it.desc == "3 agents total" }
+            val accepted = ui.probeAgentsClick()
+            if (accepted == true) {
+                ui.waitNode("Agents total after ACTION_CLICK") { it.visible && it.desc == "3 agents total" }
+                ui.waitNode("Agents search") { it.visible && it.desc == "Search sandboxes and agents" }
+                probeLine("destination=Agents")
+                ui.tap("Conversations tab") { it.desc == "Conversations" && it.enabled }
+                ui.waitNode("Conversations search restored") { it.visible && it.desc == "Search conversations" }
+                ui.waitGone("Agents total after reset") { it.desc == "3 agents total" }
+                probeLine("reset=Conversations")
+            } else {
+                settle()
+                val visible = ui.nodes().filter { it.visible }.map { it.desc }
+                probeLine("conversationsSearch=${"Search conversations" in visible} agentsTotal=${"3 agents total" in visible}")
+            }
+        }
+
+    private fun probeLine(detail: String) {
+        val line = "AGENTS_ACTION_PROBE $detail"
+        note(line)
+        instrumentation.sendStatus(0, Bundle().apply { putString("stream", "\n$line\n") })
+    }
+
     /**
      * NATIVE PIXELS OVER A SIMULATED CONNECTED MODEL, for app issue #246 (a
      * grey area behind Working only in the JVM screenshot fixture,
@@ -868,6 +899,48 @@ class AgentsWorkingCountSimulatedModelTest {
 
         fun waitGone(what: String, seconds: Long = 20, match: (Node) -> Boolean) {
             poll("$what gone", seconds, { dump() }) { if (nodes().none { it.visible && match(it) }) Unit else null }
+        }
+
+        /** [walk] visits children first, so the next shallower node is the parent, up to the root. */
+        fun probeAgentsClick(): Boolean? {
+            val path = mutableListOf<Pair<AccessibilityNodeInfo, Node>>()
+            var matches = 0
+            var settingsClicks = 0
+            fun record(name: String, info: AccessibilityNodeInfo, n: Node) {
+                val actions = info.actionList.joinToString(prefix = "[", postfix = "]") {
+                    "${it.id}=${it.label?.let { label -> JSONObject.quote(label.toString()) }}"
+                }
+                probeLine("node=$name depth=${n.depth} class=${n.className} bounds=${n.bounds.toShortString()} " +
+                    "isEnabled=${info.isEnabled} isClickable=${info.isClickable} actionList=$actions")
+            }
+            return walk({ info, n ->
+                if (n.visible && n.desc == "Settings") {
+                    record("Settings", info, n)
+                    if (info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }) settingsClicks++
+                }
+                if (n.visible && n.desc == "Agents") {
+                    matches++
+                    path += info to n
+                } else if (path.isNotEmpty() && n.depth < path.last().second.depth) {
+                    path += info to n
+                }
+            }) {
+                probeLine("control=Settings nodesWithClick=$settingsClicks visibleAgents=$matches")
+                setup(matches == 1) { "expected one visible Agents node, found $matches" }
+                fun name(index: Int) = if (index == 0) "Agents" else "ancestor-$index"
+                path.forEachIndexed { index, (info, n) -> record(name(index), info, n) }
+                val target = path.indexOfFirst { (info, _) ->
+                    info.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                }
+                if (target == -1) {
+                    probeLine("target=none from=Conversations ACTION_CLICK advertised=false result=unavailable")
+                    return@walk null
+                }
+                val (info, n) = path[target]
+                val accepted = info.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                probeLine("target=${name(target)} depth=${n.depth} from=Conversations ACTION_CLICK advertised=true result=$accepted")
+                accepted
+            }
         }
 
         /** Clicks (accessibility ACTION_CLICK) the one visible node that [match]es; two is an identity failure, never a guess. */
