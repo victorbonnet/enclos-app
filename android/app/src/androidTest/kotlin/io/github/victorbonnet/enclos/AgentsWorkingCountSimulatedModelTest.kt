@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
@@ -41,6 +42,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -98,6 +100,10 @@ import java.util.concurrent.TimeUnit
  * `foreground` and `failures` to show no connection was opened, and its
  * executors and [Store] to end them.
  *
+ * A second test, [working_only_native_capture_filter_on_and_search_empty],
+ * runs on the same fixture and saves two of its states as the display's
+ * pixels, for app issue #246; it keeps its PNGs for retrieval.
+ *
  * Not covered: the authenticated transport, sync and ordering, event
  * delivery, the no-host and large-text screens, edge-to-edge insets (the test
  * Activity is not MainActivity's window), rotation, process death, TalkBack
@@ -137,10 +143,50 @@ class AgentsWorkingCountSimulatedModelTest {
 
     @Test
     @SdkSuppress(minSdkVersion = 30)
-    fun working_count_native_ui_over_simulated_connected_model() {
+    fun working_count_native_ui_over_simulated_connected_model() =
+        runOwned("NATIVE UI OVER SIMULATED CONNECTED MODEL (not authenticated transport/sync evidence)", "scenario", ::scenario)
+
+    /**
+     * NATIVE PIXELS OVER A SIMULATED CONNECTED MODEL, for app issue #246 (a
+     * grey area behind Working only in the JVM screenshot fixture,
+     * `AgentsCountScreenshotTest`'s `03-filter-on` and `16-search-empty`;
+     * cause not established): the same two states on the production
+     * [Screens] composition, drawn by Android and saved as the display's own
+     * pixels ([android.app.UiAutomation.takeScreenshot]), never Robolectric.
+     * The same isolated model, Activity, precondition and give-back as
+     * [working_count_native_ui_over_simulated_connected_model]; the same
+     * disclaimer: no bridge, socket, pairing or sync is involved.
+     *
+     * The Agents view and Working only are reached as a person's finger
+     * does, by real touchscreen taps at the nodes' centres ([Ui.tap]),
+     * whatever their accessibility actions say; the search by the
+     * accessibility text action, as the scenario types it. Each state is
+     * asserted before its capture and again after it.
+     *
+     * Evidence, kept after the run for retrieval (the only thing the run
+     * leaves): `<the app's external files>/issue246/simulated-model-<run>/`,
+     * made by the run ([Evidence]): `01-filter-on.png`,
+     * `02-search-empty.png`, a `-hierarchy.txt` beside each (accessibility
+     * nodes with their bounds, to find the Working only row in the pixels),
+     * and `transcript.txt` (device, display, provenance, each PNG's SHA-256).
+     * On the emulator:
+     * `adb pull /sdcard/Android/data/io.github.victorbonnet.enclos/files/issue246/`.
+     * A failure also saves the screen as `failure.png` when it can.
+     */
+    @Test
+    @SdkSuppress(minSdkVersion = 30)
+    fun working_only_native_capture_filter_on_and_search_empty() =
+        runOwned("NATIVE CAPTURE OVER SIMULATED CONNECTED MODEL, issue #246 (not authenticated transport/sync evidence)", "captures", ::captures)
+
+    /**
+     * One run on what the test owns ([Owned]): refused or recorded, the
+     * isolated model made and seeded, the production composition shown,
+     * [body] run, then everything given back and checked as before, whatever failed.
+     */
+    private fun runOwned(heading: String, stage: String, body: (Owned, Synthetic) -> Unit) {
         val nonce = UUID.randomUUID().toString().take(8)
         val s = Synthetic(nonce)
-        note("NATIVE UI OVER SIMULATED CONNECTED MODEL (not authenticated transport/sync evidence) run $nonce pid ${Process.myPid()} package ${target.packageName}")
+        note("$heading run $nonce pid ${Process.myPid()} package ${target.packageName}")
         val owned = Owned(nonce)
         var failed: Throwable? = null
         try {
@@ -149,9 +195,9 @@ class AgentsWorkingCountSimulatedModelTest {
             seed(owned.model!!, s)
             assertPreconditions(owned, s)
             owned.launch { model -> EnclosTheme(dark = false) { CompositionLocalProvider(LocalAgentPictures provides model.agentImages.pictures) { Screens(model) { _, _ -> } } } }
-            scenario(owned, s)
-            assertNoConnection(owned, s, "after the scenario")
-            owned.assertIsolatedDatabase("after the scenario")
+            body(owned, s)
+            assertNoConnection(owned, s, "after the $stage")
+            owned.assertIsolatedDatabase("after the $stage")
         } catch (t: Throwable) {
             failed = t
         }
@@ -345,6 +391,115 @@ class AgentsWorkingCountSimulatedModelTest {
         // The same Activity and model throughout.
         assertSame("SIMULATED-MODEL FAIL: the Activity changed", owned.activity, onMain { owned.resumed() })
         note("scenario done: same activity ${System.identityHashCode(owned.activity)}, model ${System.identityHashCode(model)}, pid ${Process.myPid()}")
+    }
+
+    // ---- issue #246: the filter-on and search-empty states as native pixels
+
+    private fun captures(owned: Owned, s: Synthetic) {
+        val ui = owned.ui
+        val evidence = Evidence(s.nonce)
+        try {
+            // The view switch as accessibility reports it, for the record (the scenario's Agents tab selector asks for clickable).
+            note("view switch nodes: " + ui.nodes().filter { it.visible && (it.desc == "Agents" || it.desc?.startsWith("Conversations") == true) }
+                .joinToString(" | ") { "desc=${it.desc}, clickable=${it.clickable}, enabled=${it.enabled}, label=${it.clickLabel}, bounds=${it.bounds.toShortString()}" })
+
+            // The Agents view, by a tap on its half of the switch: its roster, its search, collapsed, Working only off.
+            ui.tap("Agents tab") { it.visible && it.desc == "Agents" }
+            ui.waitNode("3 agents total") { it.visible && it.desc == "3 agents total" }
+            ui.waitNode("Agents search") { it.visible && it.desc == "Search sandboxes and agents" }
+            assertCount(ui, 2, "capture: initial", enabled = true, label = EXPAND, state = "Collapsed")
+            assertFalse("SIMULATED-MODEL FAIL (capture: initial): Working only checked", ui.waitNode("Working only") { switch(it) }.checked)
+
+            // 1. Working only on, from collapsed (the fixture's 03-filter-on): idle Gamma hidden, the count held, the explanation once.
+            ui.tap("Working only") { switch(it) }
+            val filterOn = {
+                ui.waitNode("Working only checked") { switch(it) && it.checked }
+                ui.waitGone("Gamma hidden by Working only") { row(it, s.gammaLabel) }
+                ui.waitNode("Alpha under Working only") { row(it, s.alphaLabel) }
+                ui.waitNode("Beta under Working only") { row(it, s.betaLabel) }
+                assertCount(ui, 2, "capture: Working only", enabled = false, label = null, state = HELD)
+                assertEquals("SIMULATED-MODEL FAIL (capture: Working only): explanations", 1, explanations(ui))
+            }
+            filterOn()
+            evidence.capture(ui, "01-filter-on")
+            filterOn()
+
+            // 2. A search matching no working agent under Working only (the fixture's 16-search-empty).
+            ui.search(s.noMatch)
+            val searchEmpty = {
+                ui.waitNode("No working agents match your search") { it.visible && it.text == "No working agents match your search" }
+                ui.waitNode("Show all agents") { it.visible && it.clickable && "Show all agents" in it.texts }
+                ui.waitNode("Working only still checked") { switch(it) && it.checked }
+                ui.waitGone("Alpha hidden by Working only + search") { row(it, s.alphaLabel) }
+                ui.waitGone("Beta hidden by Working only + search") { row(it, s.betaLabel) }
+                assertCount(ui, 2, "capture: Working only + no-match search", enabled = false, label = null, state = HELD)
+            }
+            searchEmpty()
+            evidence.capture(ui, "02-search-empty")
+            searchEmpty()
+            note("captures done: ${evidence.dir.absolutePath}")
+        } catch (t: Throwable) {
+            // The screen the failure left, when it can be read: never hides the failure itself.
+            runCatching { evidence.capture(ui, "failure") }.onFailure { t.addSuppressed(it) }
+            throw t
+        }
+    }
+
+    /**
+     * A run's native evidence, in `<the app's external files>/issue246/simulated-model-<nonce>/`:
+     * made by the run (one already there is refused, kept as it is) and kept after it, to be pulled.
+     * Outside the app's `shared_prefs`, `databases` and `cache`, which the run checks as before.
+     */
+    private inner class Evidence(nonce: String) {
+        val dir: File
+        private var shots = 0
+
+        init {
+            val base = target.getExternalFilesDir(null) ?: throw AssertionError("SETUP (no product result): no external files directory")
+            val parent = File(base, "issue246").apply { mkdirs() }
+            dir = File(parent, "simulated-model-$nonce")
+            setup(dir.mkdir()) { "evidence folder $dir not made by this run (there already, or refused)" }
+            val metrics = target.resources.displayMetrics
+            transcript(
+                "NATIVE UI OVER A SIMULATED CONNECTED MODEL (issue #246): not connected or authenticated evidence; HostLink.Connected is set in the model, " +
+                    "no bridge, socket, pairing, Noise session or sync involved. Production Screens composition in the plain debug ComponentActivity, light theme.",
+            )
+            transcript("run $nonce pid ${Process.myPid()} package ${target.packageName} device ${Build.MANUFACTURER} ${Build.MODEL} sdk ${Build.VERSION.SDK_INT} (${Build.VERSION.RELEASE}) fingerprint ${Build.FINGERPRINT}")
+            transcript("display ${metrics.widthPixels}x${metrics.heightPixels} px, density ${metrics.densityDpi} dpi, font scale ${target.resources.configuration.fontScale}")
+        }
+
+        private fun transcript(line: String) {
+            note("evidence: $line")
+            File(dir, "transcript.txt").appendText("$line\n")
+        }
+
+        /** The display's pixels now ([android.app.UiAutomation.takeScreenshot]) as `<state>.png`, and the accessibility nodes beside it. */
+        fun capture(ui: Ui, state: String) {
+            settle()
+            // Compose's own animations (the explanation, the pager, a ripple) are not in the idle check: give them time.
+            SystemClock.sleep(CAPTURE_SETTLE_MS)
+            val bitmap = instrumentation.uiAutomation.takeScreenshot() ?: throw AssertionError("SETUP (no product result): no screenshot for $state")
+            val size = "${bitmap.width}x${bitmap.height}"
+            val bytes = try {
+                ByteArrayOutputStream().also { out -> setup(bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) { "$state.png not encoded" } }.toByteArray()
+            } finally {
+                bitmap.recycle()
+            }
+            val png = File(dir, "$state.png")
+            png.writeBytes(bytes)
+            setup(png.length() == bytes.size.toLong() && bytes.isNotEmpty()) { "$state.png not written" }
+            File(dir, "$state-hierarchy.txt").writeText(
+                ui.nodes().joinToString("\n") { n ->
+                    "  ".repeat(n.depth) + listOfNotNull(
+                        n.className, n.text?.let { "text=\"$it\"" }, n.desc?.let { "desc=\"$it\"" }, n.state?.let { "state=\"$it\"" },
+                        if (n.checkable) "checked=${n.checked}" else null, if (n.clickable) "click=\"${n.clickLabel}\"" else null,
+                        if (!n.enabled) "disabled" else null, if (n.editable) "editable" else null, if (!n.visible) "hidden" else null,
+                        n.bounds.toShortString(),
+                    ).joinToString(" ")
+                } + "\n",
+            )
+            transcript("${++shots}. $state.png $size sha256 ${AppStores.digest(bytes)} at uptime ${SystemClock.uptimeMillis()} ms")
+        }
     }
 
     private fun settle() {
@@ -715,8 +870,29 @@ class AgentsWorkingCountSimulatedModelTest {
                 assertFalse("SIMULATED-MODEL FAIL: unavailable $what accepted ACTION_CLICK", info.performAction(AccessibilityNodeInfo.ACTION_CLICK))
                 n
             }
-            val x = n.bounds.exactCenterX()
-            val y = n.bounds.exactCenterY()
+            val (x, y) = touch(what, n.bounds)
+            note("tapped unavailable $what at ($x, $y)")
+        }
+
+        /**
+         * A real touchscreen tap, as a finger's, at the centre of the one visible
+         * node that [match]es, whatever its accessibility actions say; two is
+         * an identity failure, never a guess.
+         */
+        fun tap(what: String, match: (Node) -> Boolean) {
+            val n = poll("$what to tap", 20, { dump() }) {
+                val found = nodes().filter { it.visible && match(it) }
+                if (found.size > 1) throw AssertionError("SIMULATED-MODEL FAIL: ${found.size} nodes match $what")
+                found.singleOrNull()?.takeIf { !it.bounds.isEmpty }
+            }
+            val (x, y) = touch(what, n.bounds)
+            note("tapped $what at ($x, $y)")
+        }
+
+        /** Injects a touchscreen DOWN and UP at the centre of [bounds], lets the app settle, and returns that point in whole pixels. */
+        private fun touch(what: String, bounds: Rect): Pair<Int, Int> {
+            val x = bounds.exactCenterX()
+            val y = bounds.exactCenterY()
             val at = SystemClock.uptimeMillis()
             val down = MotionEvent.obtain(at, at, MotionEvent.ACTION_DOWN, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
             val up = MotionEvent.obtain(at, at + 40, MotionEvent.ACTION_UP, x, y, 0).apply { source = InputDevice.SOURCE_TOUCHSCREEN }
@@ -728,7 +904,7 @@ class AgentsWorkingCountSimulatedModelTest {
                 up.recycle()
             }
             settle()
-            note("tapped unavailable $what at (${x.toInt()}, ${y.toInt()})")
+            return x.toInt() to y.toInt()
         }
 
         /** Types [value] into the Agents search, the one editable field its description labels; "" clears it. */
@@ -766,6 +942,8 @@ class AgentsWorkingCountSimulatedModelTest {
         const val EXPAND = "Expand work count explanation"
         const val COLLAPSE = "Collapse work count explanation"
         const val HELD = "Shown while Working only is on"
+        /** After the idle check, before a capture: Compose's animations (a few hundred ms) are over. */
+        const val CAPTURE_SETTLE_MS = 1_000L
         /** The app's folders the model's stores live in (preferences, database, caches), checked as before after the run. */
         val APP_FOLDERS = listOf("shared_prefs", "databases", "cache")
     }
