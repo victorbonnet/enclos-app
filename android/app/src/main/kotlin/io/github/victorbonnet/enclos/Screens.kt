@@ -1277,12 +1277,7 @@ fun AgentsScreen(model: AppModel, query: String, openAgent: (String) -> Unit, op
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) {
         // The total and the switch scroll with the list, so large text reaches every row.
         if (openWork != null && query.isBlank()) item(key = "team-work") {
-            SettingRow(Modifier.clickable(onClick = openWork)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Team work", color = palette.text, style = Type.name, modifier = Modifier.weight(1f))
-                    Glyph(Glyphs.chevron, palette.textMuted, size = 16.dp)
-                }
-            }
+            TeamWorkLink(openWork)
         }
         item(key = "agents-header") {
             AgentsHeader(view.total, working, explained, { explained = it }, workingOnly, { model.agentsWorkingOnly.value = it }, Modifier.focusRequester(toggleFocus))

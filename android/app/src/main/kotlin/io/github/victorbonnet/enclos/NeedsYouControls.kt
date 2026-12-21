@@ -23,7 +23,7 @@ import io.github.victorbonnet.enclos.ui.*
 import kotlinx.coroutines.flow.first
 
 @Composable
-fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey? = null, now: Long = System.currentTimeMillis() / 1000, assignee: String? = null, open: () -> Unit) {
+fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey? = null, now: Long = System.currentTimeMillis() / 1000, assignee: String? = null, location: String = item.host, open: () -> Unit) {
     val p = palette
     Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Review request from $label", onClick = open)
@@ -40,7 +40,7 @@ fun NeedsYouRow(item: OpenItem, label: String, online: Boolean, photo: PhotoKey?
             }
             // The question itself, wrapped, so the person sees what is asked (approved design, #392).
             Text(
-                listOfNotNull(item.host, "Offline, cached request".takeUnless { online }, requestKindLabel(item, assignee), item.summary).joinToString(" · "),
+                listOfNotNull(location, "Offline, cached request".takeUnless { online }, requestKindLabel(item, assignee), item.summary).joinToString(" · "),
                 style = Type.small, color = p.textMuted, maxLines = 3, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp),
             )

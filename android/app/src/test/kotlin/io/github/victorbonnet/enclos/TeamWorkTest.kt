@@ -29,7 +29,12 @@ class TeamWorkTest {
             wire.getJSONObject("task").put("parent_id", invalid)
             assertNull(AgentTask.from("host", wire).parentId)
         }
-        assertEquals(Route.TeamWork, Route.restore(Route.TeamWork.save()))
+        for (route in listOf(Route.TeamWork(), Route.TeamWork("host/lab"))) {
+            assertEquals(route, Route.restore(route.save()))
+            val agent = Route.AgentPage("host/lab/lead", fromWork = route)
+            assertEquals(route, Route.restore(agent.save()).up)
+        }
+        assertEquals(Route.SandboxPage("host/lab"), Route.TeamWork("host/lab").up)
     }
 
     @Test fun only_same_sandbox_and_host_can_group_work_and_cycles_stay_reachable() {
@@ -46,6 +51,87 @@ class TeamWorkTest {
         assertEquals(child.key, work.parent(nested.key))
         assertTrue(root.key in work.ongoing)
         assertEquals("leaf", work.under(b.key).single().id)
+    }
+
+    @Test fun selector_scopes_identical_names_and_ids_across_hosts_and_remembers_the_choice() {
+        val model = fixtureModel()
+        try {
+            for (host in listOf("host", "studio")) {
+                model.paired.add(fixtureHost(host))
+                FakeBridge().attach(model, host)
+                model.agents.add(Agent(host, "lab/builder", "fixture", listOf("tasks")))
+                model.tasks.received(task("a").copy(host = host, title = "Build on $host"))
+            }
+            model.agents.add(Agent("host", "other/lead", "fixture", listOf("tasks")))
+            model.tasks.received(task("other").copy(assignee = "other/lead", state = TaskState.Done))
+            val request = OpenItem("host", "q", "question", "lab/builder", "chat", "Choose a date", 12,
+                expired = false, version = "1")
+            model.needsYou.items[request.key] = request
+            compose.setContent { EnclosTheme(dark = false) { TeamWorkScreen(model, {}, {}) } }
+            compose.onNodeWithText("lab · host").assertIsDisplayed()
+            compose.onNodeWithText("lab · studio").assertIsDisplayed()
+            compose.onNodeWithText("All sandboxes").performClick()
+            compose.onNode(hasText("lab · studio") and hasClickAction()).performClick()
+            compose.onNodeWithText("Build on studio").assertIsDisplayed()
+            compose.onNodeWithText("Build on host").assertDoesNotExist()
+            compose.onNodeWithText("Needs you").assertDoesNotExist()
+            compose.onNodeWithText("Recently ended (1)").assertDoesNotExist()
+            compose.runOnIdle {
+                val restored = fixtureModel()
+                try { assertEquals("studio/lab", restored.workSandbox.value) } finally { restored.endFixture() }
+            }
+            compose.onNodeWithText("lab · studio").performClick()
+            compose.onNodeWithText("All sandboxes").performClick()
+            compose.onNodeWithText("Needs you").assertIsDisplayed()
+            compose.onNodeWithText("Build on host").assertIsDisplayed()
+            compose.runOnIdle { assertNull(model.workSandbox.value) }
+        } finally { model.endFixture() }
+    }
+
+    @Test fun switching_teams_from_a_parent_resets_drill_down_and_scopes_history_and_activity() {
+        val model = fixtureModel()
+        try {
+            model.paired.add(fixtureHost("host"))
+            FakeBridge().attach(model, "host")
+            model.agents.add(Agent("host", "lab/builder", "fixture", listOf("tasks")))
+            model.agents.add(Agent("host", "docs/editor", "fixture", listOf("tasks")))
+            model.agents.add(Agent("host", "lab/helper", "other", listOf("activity")))
+            model.activities.received("host", JSONObject("""{"agent":"lab/helper","doing":[{"kind":"answering","conversation":"c"}]}"""))
+            model.tasks.load(listOf(task("Parent"), task("Child", "Parent"),
+                task("Old build").copy(state = TaskState.Done),
+                task("Publish").copy(assignee = "docs/editor", state = TaskState.Done)))
+            compose.setContent { EnclosTheme(dark = true) { TeamWorkScreen(model, {}, {}) } }
+            compose.onNodeWithText("Parent").performClick()
+            compose.onNodeWithText("Child").assertIsDisplayed()
+            compose.onNodeWithText("All sandboxes").performClick()
+            compose.onNodeWithText("docs · host").performClick()
+            compose.onNodeWithText("Child").assertDoesNotExist()
+            compose.onNodeWithText("Live activity").assertDoesNotExist()
+            compose.onNodeWithText("Recently ended (1)").performClick()
+            compose.onNodeWithText("Publish").assertIsDisplayed()
+            compose.onNodeWithText("Old build").assertDoesNotExist()
+            compose.onNodeWithText("docs · host").performClick()
+            compose.onNodeWithText("All sandboxes").performClick()
+            compose.onNodeWithText("Parent").assertIsDisplayed()
+            compose.onNodeWithText("Recently ended (2)").assertIsDisplayed()
+            compose.onNodeWithText("answering", substring = true).assertIsDisplayed()
+        } finally { model.endFixture() }
+    }
+
+    @Test fun unavailable_selection_never_silently_displays_other_teams() {
+        val model = fixtureModel()
+        try {
+            model.paired.add(fixtureHost("host"))
+            model.agents.add(Agent("host", "lab/builder", "fixture", listOf("tasks")))
+            model.tasks.received(task("Build"))
+            model.selectWorkSandbox("host/gone")
+            compose.setContent { EnclosTheme(dark = true) { TeamWorkScreen(model, {}, {}) } }
+            compose.onNodeWithText("Sandbox unavailable").assertIsDisplayed()
+            compose.onNodeWithText("Build").assertDoesNotExist()
+            compose.onNodeWithText("gone · host").performClick()
+            compose.onNodeWithText("All sandboxes").performClick()
+            compose.onNodeWithText("Build").assertIsDisplayed()
+        } finally { model.endFixture() }
     }
 
     @Test fun parent_drills_into_children_and_the_existing_task_sheet() {
@@ -82,7 +168,7 @@ class TeamWorkTest {
             var opened: String? = null
             compose.setContent { EnclosTheme(dark = true) { TeamWorkScreen(model, {}, { opened = it }) } }
             compose.onNodeWithText("Old task").assertDoesNotExist()
-            compose.onNodeWithText("answering").performClick()
+            compose.onNodeWithText("answering", substring = true).performClick()
             compose.runOnIdle { assertEquals("host/lab/builder", opened) }
         } finally { model.endFixture() }
     }

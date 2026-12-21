@@ -109,6 +109,7 @@ class SandboxPageProbeActivity : ComponentActivity() {
                                     openAgent = { calls += "agent:${it.address}" },
                                     openChat = { calls += "chat:$it" },
                                     openPolicy = { calls += "policy" },
+                                    openWork = { calls += "work:$shown" },
                                 )
                             }
                         }

@@ -747,7 +747,7 @@ private fun AgentTasks(model: AppModel, agent: Agent) {
  * for the host person; and where its sessions show on the host.
  */
 @Composable
-fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent: (Agent) -> Unit, openChat: (String) -> Unit, openPolicy: () -> Unit) {
+fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent: (Agent) -> Unit, openChat: (String) -> Unit, openPolicy: () -> Unit, openWork: () -> Unit) {
     val p = palette
     val host = address.substringBefore('/')
     val sandbox = address.substringAfter('/')
@@ -781,6 +781,10 @@ fun SandboxScreen(model: AppModel, address: String, back: () -> Unit, openAgent:
                 Gap(14.dp)
                 Text(sandbox, style = Type.heading, color = p.text)
                 Text("${runtimeShown ?: "No runtime installed"} · $host", style = Type.code, color = p.textFaint)
+            }
+            TeamWorkLink {
+                model.selectWorkSandbox(address)
+                openWork()
             }
             SandboxPauseSection(model, host, sandbox, listed, agents.size)
             if (runtime == null) {
