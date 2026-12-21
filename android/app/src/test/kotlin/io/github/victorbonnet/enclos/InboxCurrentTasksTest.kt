@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.runtime.mutableStateOf
@@ -89,6 +90,29 @@ class InboxCurrentTasksTest {
 
     private fun topOf(text: String): Float =
         compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.top
+
+    @Test
+    fun live_task_overrides_stopped_only_while_the_agent_reports_it() {
+        val model = baseModel(System.currentTimeMillis() / 1000)
+        try {
+            model.pause.states[host] = HostPauseState(
+                false, false, null, null, null, 1,
+                mapOf("org" to SandboxPauseRow("org", paused = false, state = "stopped")),
+            )
+            model.tasks.received(task("t1"))
+            model.activities.received(host, activityMessage("org/pm", "t1"))
+            compose.setContent { EnclosTheme(dark = false) { AgentsScreen(model, "PM", {}, {}, {}, {}, {}) } }
+            compose.onNodeWithText("working on a task").assertExists()
+            compose.onNodeWithContentDescription("Show current tasks for PM").performClick()
+            compose.onNodeWithText("Check Lyon forecast").assertExists()
+
+            compose.runOnIdle { model.activities.received(host, activityMessage("org/pm")) }
+            compose.onNodeWithText("stopped").assertExists()
+            compose.onNodeWithText("Check Lyon forecast").assertDoesNotExist()
+        } finally {
+            model.endFixture()
+        }
+    }
 
     @Test
     fun current_task_neither_promotes_nor_unfolds_its_conversation_and_history_still_opens() {

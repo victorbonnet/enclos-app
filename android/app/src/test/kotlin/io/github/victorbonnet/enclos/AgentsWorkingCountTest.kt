@@ -82,6 +82,24 @@ class AgentsWorkingCountTest {
         assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, state))
 
     @Test
+    fun a_typing_agent_shows_work_in_a_stopped_sandbox_until_typing_ends() {
+        val model = fixture()
+        try {
+            model.pause.states[host] = HostPauseState(
+                false, false, null, null, null, 1,
+                mapOf("lab" to SandboxPauseRow("lab", paused = false, state = "stopped")),
+            )
+            compose.setContent { EnclosTheme(dark = false) { AgentsScreen(model, "Designer", {}, {}, {}, {}, {}) } }
+            compose.onNodeWithText("working").assertExists()
+            compose.runOnIdle { model.typing["fixture-1"] = false }
+            compose.onNodeWithText("stopped").assertExists()
+            count(1).assertExists()
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    @Test
     fun the_count_is_the_rosters_agents_at_work_whatever_the_search_or_filter() {
         val model = fixture()
         var query by mutableStateOf("")

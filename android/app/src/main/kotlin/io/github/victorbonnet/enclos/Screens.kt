@@ -1552,6 +1552,7 @@ internal fun RecentUsageRefresh(model: AppModel, hosts: List<String>) {
 private fun AppModel.agentRowOverride(agent: Agent): String? {
     val listedState = sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
     return sandboxAgentRowStatus(pause.states[agent.host], listedState, agent.sandbox, connected(agent.host))
+        .takeUnless { it == "stopped" && reportsWork(agent) }
 }
 
 /** The Agents list and sandbox pages share current activity, attention and usage. */
