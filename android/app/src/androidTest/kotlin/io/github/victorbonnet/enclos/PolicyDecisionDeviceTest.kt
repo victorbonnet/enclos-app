@@ -83,7 +83,8 @@ class PolicyDecisionDeviceTest {
             val context = remember(activity) { PolicyTestContext(activity, prompt) }
             CompositionLocalProvider(LocalContext provides context, LocalDensity provides Density(LocalDensity.current.density, font)) {
                 EnclosTheme(dark = false) {
-                    Box(Modifier.fillMaxWidth().height(if (restart) 480.dp else 800.dp)) {
+                    BoxWithConstraints(Modifier.fillMaxWidth().height(if (restart) 479.dp else 800.dp)) {
+                        if (restart) assertTrue("Expected compact height, got $maxHeight", maxHeight < 480.dp)
                         PolicyRequestScreen(app, request.key, back = {}, openChat = {}, insets = WindowInsets(bottom = 48.dp))
                     }
                 }
