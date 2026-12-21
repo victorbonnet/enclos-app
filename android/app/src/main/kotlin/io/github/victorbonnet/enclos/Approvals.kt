@@ -26,7 +26,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -349,16 +353,12 @@ internal object PolicyRequestTags {
     const val PAGE = "policy.page"
     const val HEADER = "policy.header"
     const val STATUS = "policy.status"
-    const val NOTICE = "policy.notice"
     const val FOOTER = "policy.footer"
     const val TOP_BACK = "policy.back.top"
     const val BOTTOM_BACK = "policy.back.bottom"
 }
 
 internal const val POLICY_REVIEW_REQUIRED = "Read all request details before approving. Scroll back to the start if you skipped any."
-
-/** What the reduced page's header says when the window cannot show the consent and the decisions whole at once. */
-internal const val POLICY_TALLER_NOTICE = "Make the window taller to answer this request."
 
 /** Under Ask why on the reduced page: asking sends nothing, and keeps a draft already written. */
 internal const val POLICY_ASK_NOTE = "Nothing is sent until you send it. A draft you wrote there is kept, and the question is not added to it."
@@ -380,15 +380,15 @@ internal fun policySaving(request: PolicyRequest, operation: PolicyRequestAction
     request.state == "applying" || (operation != null && operation != PolicyRequestAction.Close)
 
 /**
- * Below this window height (Material's compact height class) a restart request, or one whose host is not live,
+ * Below this window height (Material's compact height class) a request whose host is not live
  * keeps the page as it looked before the reduced design ([PolicyRequestLayout]): its redesign is a separate
  * follow-up. That page offers neither Approve nor Deny there, at any fit, scroll position or size.
  */
 internal val PolicyShortWindow = 480.dp
 
-/** Whether [request] keeps the earlier page in a window [height] tall ([PolicyShortWindow]). */
-internal fun policyKeepsEarlierPage(request: PolicyRequest, live: Boolean, height: Dp) =
-    height < PolicyShortWindow && (request.restart || !live)
+/** Whether the request keeps the earlier page in a window [height] tall ([PolicyShortWindow]). */
+internal fun policyKeepsEarlierPage(live: Boolean, height: Dp) =
+    height < PolicyShortWindow && !live
 
 /** What the reduced page's header says of [request], from the host's state and this phone's. */
 internal fun policyStatus(request: PolicyRequest, operation: PolicyRequestAction?, connected: Boolean, live: Boolean) = when {
@@ -434,8 +434,8 @@ fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat
     val saving = policySaving(request, operation)
     val closingOperation = operation == PolicyRequestAction.Close
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (policyKeepsEarlierPage(request, live, maxHeight)) {
-            // A restart or offline request in a short window: the earlier page (follow-up of the reduced design), never
+        if (policyKeepsEarlierPage(live, maxHeight)) {
+            // An offline request in a short window: the earlier page (follow-up of the reduced design), never
             // with Approve or Deny, whatever its fit, scroll or size; Close request, the outcome and explanations stay.
             PolicyRequestLayout(back, insets, consentKey = policyConsentKey(request, requesterLabel),
                 decisions = { _, _ -> PolicyDecisionButtons(model, request, consentReviewed = false, answerable = false) { closing = true } },
@@ -452,7 +452,7 @@ fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat
                 error = model.approvalErrors[request.key],
                 backEnabled = !saving,
                 decidable = decidable,
-                decisions = { PolicyDecisionActions(request, decidable, decide) },
+                decisions = { reviewed -> PolicyDecisionActions(request, decidable, reviewed, decide) },
                 after = {
                     PolicyRequestRoutes(request, model::agentLabel, savingAsked, askedWrote, ask, openConversation,
                         saving = saving, closing = closingOperation,
@@ -560,7 +560,7 @@ internal fun PolicyRequestLinks(
 private enum class PolicyLayoutSlot { Whole, Region }
 
 /**
- * The earlier policy request page, kept for a restart or offline request in a short window ([PolicyShortWindow]):
+ * The earlier policy request page, kept for an offline request in a short window ([PolicyShortWindow]):
  * one accessible region for the request, its decisions or outcome, and supplemental links. The viewport starts below
  * the top bar and ends above the navigation bar, so obscured pixels never count.
  *
@@ -797,17 +797,16 @@ internal fun PolicyCloseControl(request: PolicyRequest, operation: PolicyRequest
     }
 }
 
-/**
- * Approve (or Approve & restart) above Deny, full width: the reduced page composes them only while they fit with
- * the whole consent ([PolicyRequestPage]). [enabled] is [policyDecisionEnabled]. A scope unavailable for
- * approval only offers Deny.
- */
+/** Denying grants nothing. Only approval requires review of all the consent details. */
 @Composable
-internal fun PolicyDecisionActions(request: PolicyRequest, enabled: Boolean, decide: (approve: Boolean) -> Unit) {
+internal fun PolicyDecisionActions(request: PolicyRequest, enabled: Boolean, reviewed: Boolean, decide: (approve: Boolean) -> Unit) {
     if (request.available) {
-        PrimaryButton(if (request.restart) "Approve & restart" else "Approve", enabled = enabled) {
-            if (enabled) decide(true)
+        val canApprove = enabled && reviewed
+        PrimaryButton(if (request.restart) "Approve & restart" else "Approve", enabled = canApprove,
+            modifier = Modifier.semantics { if (!reviewed) stateDescription = POLICY_REVIEW_REQUIRED }) {
+            if (canApprove) decide(true)
         }
+        if (!reviewed) Text(POLICY_REVIEW_REQUIRED, style = Type.small, color = palette.textMuted)
     }
     ActionButton("Deny", Modifier.fillMaxWidth(), enabled = enabled, wrap = true) { if (enabled) decide(false) }
 }
@@ -825,11 +824,11 @@ private fun PolicyBack(label: String, tag: String, enabled: Boolean, back: () ->
 
 /**
  * The reduced page's header on the bar's surface: Back and the page's name, then [status] (announced politely when
- * it changes), [error], and, when [notice], [POLICY_TALLER_NOTICE]. [back] is null where Back stands beside the
+ * it changes), and [error]. [back] is null where Back stands beside the
  * page instead; [statusBar] pads it below the status bar.
  */
 @Composable
-private fun PolicyPageHeader(back: (() -> Unit)?, status: String, error: String?, notice: Boolean, backEnabled: Boolean = true, statusBar: Boolean = true) {
+private fun PolicyPageHeader(back: (() -> Unit)?, status: String, error: String?, backEnabled: Boolean = true, statusBar: Boolean = true) {
     val p = palette
     Column(Modifier.fillMaxWidth().background(p.surface).testTag(PolicyRequestTags.HEADER)
         .then(if (statusBar) Modifier.windowInsetsPadding(WindowInsets.statusBars) else Modifier)) {
@@ -841,8 +840,6 @@ private fun PolicyPageHeader(back: (() -> Unit)?, status: String, error: String?
             Text(status, style = Type.small, color = p.textMuted,
                 modifier = Modifier.testTag(PolicyRequestTags.STATUS).semantics { liveRegion = LiveRegionMode.Polite })
             error?.let { Text(it, style = Type.small, color = p.text, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
-            if (notice) Text(POLICY_TALLER_NOTICE, style = Type.label, color = p.text,
-                modifier = Modifier.testTag(PolicyRequestTags.NOTICE).semantics { liveRegion = LiveRegionMode.Polite })
         }
     }
 }
@@ -913,20 +910,32 @@ private fun PolicyPageColumn(
     }
 }
 
+/** Track the unbroken prefix of consent displayed in the actual clipped viewport, excluding links and actions. */
+private class ConsentViewportReview {
+    private var size = IntSize.Zero
+    private var through = 0f
+    var complete by mutableStateOf(false)
+        private set
+
+    fun observe(coordinates: LayoutCoordinates) {
+        if (complete) return
+        if (coordinates.size != size) {
+            size = coordinates.size
+            through = 0f
+        }
+        val visible = coordinates.boundsInRoot()
+        if (visible.isEmpty || visible.width < size.width) return
+        val top = coordinates.positionInRoot().y
+        if (visible.top - top <= through) {
+            through = maxOf(through, visible.bottom - top)
+            complete = through >= size.height
+        }
+    }
+}
+
 /**
- * The policy request page of the reduced design: a header (Back, "Policy request", the request's [status], an
- * [error] and, when it applies, [POLICY_TALLER_NOTICE]); the consent [details] then [after] (Ask why, Open
- * conversation, Close request); Approve above Deny; and a footer with Back.
- *
- * When [decidable] ([policyDecisionEnabled]), each layout pass first measures a never-placed copy of the whole page
- * (header, details, after, decisions and footer, its semantics cleared) at the window's width and text size. When it
- * fits the window, the page is laid out unscrolled at its natural height with [decisions] composed below the
- * details; nothing scrolls, so no kept scroll position, scroll action or resize can leave any of the consent out of
- * view beside them ([PolicyPageColumn] also refuses to place them otherwise). When it does not fit, [decisions] are
- * not composed: the header says [POLICY_TALLER_NOTICE] and the details and after scroll between the header and the
- * footer, with a scroll cue. Scrolling earns nothing. A request nothing could decide (offline, being saved, closing,
- * decided) has no decisions and no notice; its status says why. In a window too short for the header and the footer
- * beside [PolicyLeastDetails] of details, Back stands beside one scroll region holding the rest.
+ * Keep the unscrolled layout when everything fits. Otherwise put the same stacked actions at the end of the
+ * scrolling body. The measuring copy never contributes to review, nor does scrolling while disconnected.
  */
 @Composable
 internal fun PolicyRequestPage(
@@ -937,7 +946,7 @@ internal fun PolicyRequestPage(
     error: String? = null,
     backEnabled: Boolean = true,
     decidable: Boolean = false,
-    decisions: (@Composable ColumnScope.() -> Unit)? = null,
+    decisions: (@Composable ColumnScope.(reviewed: Boolean) -> Unit)? = null,
     after: (@Composable ColumnScope.() -> Unit)? = null,
     details: @Composable ColumnScope.() -> Unit,
 ) = key(consentKey) {
@@ -947,14 +956,14 @@ internal fun PolicyRequestPage(
     val sides = WindowInsets.safeDrawing.union(insets).only(WindowInsetsSides.Horizontal)
     val bars = WindowInsets.statusBars.union(insets.only(WindowInsetsSides.Bottom))
     val cue = p.textMuted
-    val content: @Composable ColumnScope.() -> Unit = {
-        Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.DETAILS).padding(start = 20.dp, end = 20.dp, top = 16.dp), content = details)
+    val content: @Composable ColumnScope.(Modifier) -> Unit = { review ->
+        Column(Modifier.fillMaxWidth().then(review).testTag(PolicyRequestTags.DETAILS).padding(start = 20.dp, end = 20.dp, top = 16.dp), content = details)
         if (after != null) Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.SUPPLEMENTAL)
             .padding(start = 20.dp, end = 20.dp, bottom = 12.dp), content = after)
     }
-    val actions: @Composable () -> Unit = {
+    val actions: @Composable (Boolean) -> Unit = { reviewed ->
         if (decisions != null) Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.DECISIONS).padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp), content = decisions)
+            verticalArrangement = Arrangement.spacedBy(4.dp)) { decisions(reviewed) }
     }
     SubcomposeLayout(Modifier.fillMaxSize().background(p.bg).windowInsetsPadding(sides)) { constraints ->
         val width = constraints.maxWidth
@@ -966,33 +975,39 @@ internal fun PolicyRequestPage(
         }.sumOf { it.measure(natural).height }
         val answerable = decidable && decisions != null
         val fits = answerable && measured(PolicySlot.Whole) {
-            PolicyPageHeader(back, status, error, notice = false, backEnabled = backEnabled)
-            Column(Modifier.fillMaxWidth(), content = content)
-            actions()
+            PolicyPageHeader(back, status, error, backEnabled = backEnabled)
+            Column(Modifier.fillMaxWidth()) { content(Modifier) }
+            actions(true)
             PolicyPageFooter(back, insets, backEnabled)
         } <= height
-        val notice = answerable && !fits
         val beside = !fits && height - measured(PolicySlot.Chrome) {
-            PolicyPageHeader(back, status, error, notice, backEnabled = backEnabled)
+            PolicyPageHeader(back, status, error, backEnabled = backEnabled)
             PolicyPageFooter(back, insets, backEnabled)
         } < PolicyLeastDetails.roundToPx()
         val page = subcompose(PolicySlot.Page) {
+            val review = remember(answerable, fits, beside, LocalDensity.current) { ConsentViewportReview() }
+            val scrollingBody: @Composable ColumnScope.() -> Unit = {
+                content(if (answerable) Modifier.onGloballyPositioned(review::observe) else Modifier)
+                if (answerable) actions(review.complete)
+            }
             if (beside) {
                 Row(Modifier.fillMaxSize().windowInsetsPadding(bars)) {
                     Box(Modifier.padding(top = 4.dp)) { PolicyBack("‹ Back", PolicyRequestTags.TOP_BACK, backEnabled, back) }
                     Column(Modifier.weight(1f).fillMaxHeight().testTag(PolicyRequestTags.PAGE).policyScrollCue(scroll, cue).verticalScroll(scroll)) {
-                        PolicyPageHeader(null, status, error, notice, statusBar = false)
-                        content()
+                        PolicyPageHeader(null, status, error, statusBar = false)
+                        scrollingBody()
                     }
                 }
             } else {
                 PolicyPageColumn(
-                    header = { PolicyPageHeader(back, status, error, notice, backEnabled = backEnabled) },
+                    header = { PolicyPageHeader(back, status, error, backEnabled = backEnabled) },
                     body = {
                         Column(Modifier.fillMaxWidth().testTag(PolicyRequestTags.PAGE)
-                            .then(if (fits) Modifier else Modifier.policyScrollCue(scroll, cue).verticalScroll(scroll)), content = content)
+                            .then(if (fits) Modifier else Modifier.policyScrollCue(scroll, cue).verticalScroll(scroll))) {
+                            if (fits) content(Modifier) else scrollingBody()
+                        }
                     },
-                    decisions = if (fits) actions else null,
+                    decisions = if (fits) ({ actions(true) }) else null,
                     footer = { PolicyPageFooter(back, insets, backEnabled) },
                 )
             }
