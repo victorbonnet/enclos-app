@@ -45,7 +45,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 /**
- * The earlier policy request page ([PolicyRequestLayout]), kept for restart and offline requests in a short window,
+ * The earlier policy request page ([PolicyRequestLayout]), kept for offline requests in a short window,
  * on Robolectric with synthetic requests: its look is unchanged, and Approve and Deny are composed only while the
  * whole consent and the decisions fit its viewport at once, unscrolled; otherwise neither is, and the page scrolls as
  * before. JVM fixture checks: no device, TalkBack, host or runtime is involved, and the geometry is Robolectric's.
@@ -178,7 +178,6 @@ class PolicyRequestLayoutTest {
 
     /** The earlier page's look (its top bar, no notice), and neither Approve nor Deny anywhere in the tree. */
     private fun assertNoDecisions() {
-        compose.onNodeWithText(POLICY_TALLER_NOTICE).assertDoesNotExist()
         listOf("Approve", "Approve & restart", "Deny").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
         compose.onNodeWithText(POLICY_REVIEW_REQUIRED).assertDoesNotExist()
     }
@@ -188,7 +187,6 @@ class PolicyRequestLayoutTest {
      * once, and nothing to scroll.
      */
     private fun assertDecisionsBesideWholeConsent() {
-        compose.onNodeWithText(POLICY_TALLER_NOTICE).assertDoesNotExist()
         page().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.ScrollBy))
             .assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.VerticalScrollAxisRange))
         val viewport = region(PolicyRequestTags.PAGE)
@@ -215,7 +213,7 @@ class PolicyRequestLayoutTest {
         while (hi - lo > 1) {
             val mid = (lo + hi) / 2
             compose.runOnIdle { height = mid.dp }
-            if (decisionsShown()) hi = mid else lo = mid
+            if (!scrollable()) hi = mid else lo = mid
         }
         compose.runOnIdle { height = hi.dp }
         return hi
@@ -411,9 +409,7 @@ class PolicyRequestLayoutTest {
         compose.runOnIdle { assertEquals(listOf("Close request"), calls) }
     }
 
-    // The production screen keeps this earlier page for a restart request in a short window ([policyKeepsEarlierPage]);
-    // other requests get the reduced page (PolicyRequestPageTest).
-    @Test fun production_short_window_restart_offers_no_decision_and_close_still_sends_immediately() {
+    @Test fun production_short_window_restart_allows_review_and_close_still_sends_immediately() {
         val model = fixtureModel()
         val bridge = FakeBridge()
         val restart = long
@@ -428,9 +424,10 @@ class PolicyRequestLayoutTest {
             model.approvals[restart.key] = restart
             show { PolicyRequestScreen(model, restart.key, back = { calls += "Back" }, openChat = {},
                 insets = WindowInsets(bottom = 48.dp)) }
-            compose.onNodeWithText("Sandbox policy").assertIsDisplayed()
-            traverse { assertNoDecisions() }
-            assertNoDecisions()
+            compose.onNodeWithText("Policy request").assertIsDisplayed()
+            action("Approve & restart").assertIsNotEnabled()
+            traverse()
+            action("Approve & restart").assertIsEnabled()
             action("Close request").performScrollTo().assertIsEnabled().performClick()
             compose.runOnIdle {
                 assertEquals(listOf("approval.close"), bridge.types())
@@ -531,15 +528,14 @@ class PolicyRequestLayoutTest {
         }
 
     // An unavailable request whose host is live in a tall window: the reduced page ([PolicyRequestPage]), where Deny
-    // alone is offered, and only while the whole consent fits above it unscrolled.
+    // alone is offered, including in the scrolling layout.
     @Config(qualifiers = "w412dp-h1600dp-xhdpi")
-    @Test fun production_live_unavailable_request_offers_only_deny_beside_the_whole_consent() =
+    @Test fun production_live_unavailable_request_offers_only_deny_even_when_scrolling() =
         production(unavailable, fresh = true) { _, bridge ->
             compose.runOnIdle { width = 412.dp }
             val fit = fitHeight(high = 1600)
             assertTrue("The reduced page, not the earlier one", compose.onAllNodesWithText("Sandbox policy").fetchSemanticsNodes().isEmpty())
             compose.onNodeWithTag(PolicyRequestTags.STATUS).assertTextEquals("Pending · connected and freshly synced")
-            compose.onNodeWithText(POLICY_TALLER_NOTICE).assertDoesNotExist()
             assertUnavailableExplained()
             page().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.ScrollBy))
             val window = region("phone")
@@ -551,14 +547,12 @@ class PolicyRequestLayoutTest {
             assertTrue("Consent not wholly in view above Deny: $fields", fields.isEmpty())
             deny().assertIsDisplayed().assertIsEnabled()
             assertTrue(deny().getUnclippedBoundsInRoot().within(window))
-            // One dp short: no decision at all, the page says to make it taller, and the explanation scrolls into view.
+            // Deny remains reachable when the page needs to scroll.
             compose.runOnIdle { height = (fit - 1).dp }
-            listOf("Approve", "Approve & restart", "Deny").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
-            compose.onNodeWithText(POLICY_TALLER_NOTICE).assertIsDisplayed()
             assertUnavailableExplained()
             assertExplanationReachable()
-            scroll(1_000_000f)
-            listOf("Approve", "Approve & restart", "Deny").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
+            deny().performScrollTo().assertIsDisplayed().assertIsEnabled()
+            listOf("Approve", "Approve & restart").forEach { compose.onNodeWithText(it).assertDoesNotExist() }
             // Back at the fit, no kept offset: Deny alone again, beside the whole consent.
             compose.runOnIdle { height = fit.dp }
             page().assert(SemanticsMatcher.keyNotDefined(SemanticsActions.ScrollBy))
