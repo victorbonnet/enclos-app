@@ -216,19 +216,36 @@ class AgentsWorkingCountSimulatedModelTest {
      * [body] run, then everything given back and checked as before, whatever failed.
      */
     private fun runOwned(heading: String, stage: String, body: (Owned, Synthetic) -> Unit) {
+        withOwnedModel(heading, stage) { owned ->
+            val s = Synthetic(owned.nonce)
+            seed(owned.model!!, s)
+            assertPreconditions(owned, s)
+            owned.launch { model -> EnclosTheme(dark = false) { CompositionLocalProvider(LocalAgentPictures provides model.agentImages.pictures) { Screens(model) { _, _ -> } } } }
+            body(owned, s)
+            assertNoConnection(owned, s, "after the $stage")
+        }
+    }
+
+    /** Other native scenarios share the same refusal checks, isolated storage and verified teardown. */
+    internal fun withIsolatedScreen(
+        setup: (AppModel) -> Unit,
+        content: @androidx.compose.runtime.Composable (AppModel) -> Unit,
+        exercise: (Activity, AppModel) -> Unit,
+    ) = withOwnedModel("ISOLATED SCREEN", "screen exercise") { owned ->
+        onMain { setup(owned.model!!) }
+        owned.launch(content)
+        exercise(owned.activity!!, owned.model!!)
+    }
+
+    private fun withOwnedModel(heading: String, stage: String, body: (Owned) -> Unit) {
         val nonce = UUID.randomUUID().toString().take(8)
-        val s = Synthetic(nonce)
         note("$heading run $nonce pid ${Process.myPid()} package ${target.packageName}")
         val owned = Owned(nonce)
         var failed: Throwable? = null
         try {
             owned.refuseOrRecord()
             owned.makeModel()
-            seed(owned.model!!, s)
-            assertPreconditions(owned, s)
-            owned.launch { model -> EnclosTheme(dark = false) { CompositionLocalProvider(LocalAgentPictures provides model.agentImages.pictures) { Screens(model) { _, _ -> } } } }
-            body(owned, s)
-            assertNoConnection(owned, s, "after the $stage")
+            body(owned)
             owned.assertIsolatedDatabase("after the $stage")
         } catch (t: Throwable) {
             failed = t

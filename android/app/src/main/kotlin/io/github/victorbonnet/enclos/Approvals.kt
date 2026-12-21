@@ -220,17 +220,21 @@ private fun AppModel.policyLive(request: PolicyRequest) = connected(request.host
 internal fun policyDecisionEnabled(request: PolicyRequest, operation: PolicyRequestAction?, live: Boolean) =
     request.pending && live && operation == null
 
+internal class PolicyPrompt(val screenLock: Boolean, val ask: (String, (Boolean, String?) -> Unit) -> Unit)
+
+internal fun MainActivity.devicePolicyPrompt() = PolicyPrompt(AppLock.available(this), unlocker::ask)
+
 /** A decision of [request]: the biometric or screen lock first, whatever the app-lock setting; cancelled, nothing is sent. */
 @Composable
 private fun policyDecide(model: AppModel, request: PolicyRequest): (approve: Boolean) -> Unit {
     val context = LocalContext.current
     return { approve: Boolean ->
         model.approvalErrors.remove(request.key)
-        (context as? MainActivity)?.unlocker?.let { unlocker ->
+        context.policyPrompt()?.let { prompt ->
             Confirm.decide(
                 if (approve) "Approve the request" else "Deny the request",
-                screenLock = AppLock.available(context),
-                ask = unlocker::ask,
+                screenLock = prompt.screenLock,
+                ask = prompt.ask,
                 send = { model.decideApproval(request, approve) },
                 held = { why -> model.approvalErrors[request.key] = listOfNotNull("Nothing was sent.", why).joinToString(" ") },
             )
