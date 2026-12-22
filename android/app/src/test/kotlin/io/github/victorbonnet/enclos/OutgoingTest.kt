@@ -152,4 +152,67 @@ class OutgoingTest {
         assertNotNull(out.sendSuggested("home", line, "invented", listOf(line)) { error("Invented reply") })
     }
 
+    @Test fun what_was_written_comes_back_after_the_app_was_closed() {
+        val out = written("half a thou")
+        val again = Outgoing().apply { bringBack("c1", "mac", out.kept("c1")!!) }
+        assertEquals("half a thou", again.unsent["c1"])
+        assertNull("nothing was sent: nothing to say", again.notSent["c1"])
+        out.write("c1", "")
+        assertNull("an emptied field keeps nothing", out.kept("c1"))
+    }
+
+    @Test fun text_sent_and_not_confirmed_comes_back_marked_and_is_not_waited_for() {
+        val out = written("hello")
+        out.send("c1", "mac", "hello") { "m1" }
+        out.write("c1", "and more")
+        val again = Outgoing().apply { bringBack("c1", "mac", out.kept("c1")!!) }
+        assertEquals("hello\n\nand more", again.unsent["c1"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, again.notSent["c1"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, notSentNotice(again.notSent["c1"]!!))
+        assertFalse("nothing is on its way", again.waiting("c1"))
+        // A second start says the same, and adds nothing.
+        val third = Outgoing().apply { bringBack("c1", "mac", again.kept("c1")!!) }
+        assertEquals("hello\n\nand more", third.unsent["c1"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, third.notSent["c1"])
+    }
+
+    @Test fun a_sync_that_shows_a_brought_back_message_takes_it_out_of_the_field_unless_changed() {
+        val out = written("hello")
+        out.send("c1", "mac", "hello") { "m1" }
+        val kept = out.kept("c1")!!
+        val untouched = Outgoing().apply { bringBack("c1", "mac", kept) }
+        untouched.shown("c1", "hello", "mac")
+        assertNull(untouched.unsent["c1"])
+        assertNull(untouched.notSent["c1"])
+        assertNull(untouched.kept("c1"))
+        val changed = Outgoing().apply { bringBack("c1", "mac", kept); write("c1", "hello again") }
+        changed.shown("c1", "hello", "mac")
+        assertEquals("hello again", changed.unsent["c1"])
+    }
+
+    @Test fun a_confirmed_or_forgotten_message_and_an_untouched_question_keep_nothing() {
+        val told = mutableListOf<String>()
+        val out = Outgoing(changed = { told += it })
+        out.write("c1", "hello")
+        out.send("c1", "mac", "hello") { "m1" }
+        assertEquals(listOf(KeptSend("hello")), out.kept("c1")!!.sends)
+        told.clear()
+        out.shown("c1", "hello", "mac")
+        assertEquals(listOf("c1"), told)
+        assertNull(out.kept("c1"))
+        // The app's own words are not the person's.
+        out.prefill("c2", "Why?")
+        assertNull(out.kept("c2"))
+        out.write("c2", "Why, really?")
+        assertEquals("Why, really?", out.kept("c2")!!.text)
+        told.clear()
+        out.forget(listOf("c2"))
+        assertEquals(listOf("c2"), told)
+        assertNull(out.kept("c2"))
+        // The app's model ending is not the person dropping their text.
+        told.clear()
+        out.write("c1", "later")
+        out.clear(closing = true)
+        assertEquals(listOf("c1"), told)
+    }
 }

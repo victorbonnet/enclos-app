@@ -2016,18 +2016,18 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
                 // Members to address, as the person types `@`.
                 val labels = handles.associateWith { model.agentLabel("$scope/$it") }
                 val members = remember(handles, draft, labels) { mentionsFor(handles, draft) { labels[it] ?: it } }
-                MentionSuggestions(members, { PhotoKey(conversation.host, "${conversation.agent}/$it") }, label = { labels[it] ?: it }) { model.unsent[id] = mentioned(draft, it) }
+                MentionSuggestions(members, { PhotoKey(conversation.host, "${conversation.agent}/$it") }, label = { labels[it] ?: it }) { model.outgoing.write(id, mentioned(draft, it)) }
                 if (status != null) GroupStrip(status, turnOf) { model.stopGroup(conversation) }
             } else {
                 // The agent's commands that match what is typed after `/`; picking one puts it in the field.
                 val known = model.commands["${conversation.host}/${conversation.agent}"].orEmpty()
                 val offered = remember(known, draft) { suggest(known, draft) }
-                CommandSuggestions(offered, draft.drop(1)) { model.unsent[id] = picked(it) }
+                CommandSuggestions(offered, draft.drop(1)) { model.outgoing.write(id, picked(it)) }
             }
             // Not connected: write, but nothing goes until the host is back. A
             // message the bridge did not get is back in the field, saying so; one
             // that could not go (too long) stays, saying why.
-            val notSent = model.outgoing.notSent[id]?.let { "Not sent: $it." }
+            val notSent = model.outgoing.notSent[id]?.let(::notSentNotice)
             val away = if (live) null else "Not connected to ${conversation.host}: send once it's back."
             // Voice mode, where the agent takes spoken turns and a message can go: one tap asks for the
             // microphone if the person has not given it, then opens it at once; the voice view follows

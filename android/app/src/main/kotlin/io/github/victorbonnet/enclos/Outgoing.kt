@@ -2,6 +2,7 @@ package io.github.victorbonnet.enclos
 
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.snapshots.SnapshotStateMap
+import java.util.UUID
 
 /**
  * What the person writes and sends, by conversation, while the app runs.
@@ -12,8 +13,11 @@ import androidx.compose.runtime.snapshots.SnapshotStateMap
  * then it is kept here; should the connection end, or the bridge refuse
  * it, first, the text goes back into the field with why it was not sent.
  * Nothing is queued to go later: the person sends it again.
+ *
+ * [changed] is told of each conversation whose text may have changed: the app keeps it on the
+ * phone ([kept]), and gives it back at its next start ([bringBack]).
  */
-class Outgoing {
+class Outgoing(private val changed: (String) -> Unit = {}) {
     /** Files settle by the original operation id, independently of text history. */
     internal val files = SendingFiles()
 
@@ -45,6 +49,7 @@ class Outgoing {
         prefilled[conversation] = text
         notSent.remove(conversation)
         notes.remove(conversation)
+        changed(conversation)
         return true
     }
 
@@ -53,6 +58,7 @@ class Outgoing {
         notes.remove(conversation)
         val put = prefilled.remove(conversation) ?: return
         if (unsent[conversation] == put) unsent.remove(conversation)
+        changed(conversation)
     }
 
     /** A message handed to the connection: [id] is its frame's, [back] whether its text was put back in the field since. */
@@ -79,6 +85,7 @@ class Outgoing {
         } else if (unsent[conversation] != reply) {
             restore(conversation, listOf(reply), error)
         } else notSent[conversation] = error
+        changed(conversation)
         return error
     }
 
@@ -87,6 +94,7 @@ class Outgoing {
         notes.remove(conversation)
         relinquish(conversation)
         if (text.isEmpty()) unsent.remove(conversation) else unsent[conversation] = text
+        changed(conversation)
     }
 
     /**
@@ -101,6 +109,7 @@ class Outgoing {
         unsent.remove(conversation)
         relinquish(conversation)
         sent[conversation] = sent[conversation].orEmpty() + Sent(host, id, text)
+        changed(conversation)
         return true
     }
 
@@ -121,6 +130,7 @@ class Outgoing {
             notSent.remove(conversation)
         }
         put(conversation, now.filterIndexed { i, _ -> i != at })
+        changed(conversation)
     }
 
     /** The connection to [host] ended: what went over it and was not shown back goes back in its field, [why] said. */
@@ -133,6 +143,7 @@ class Outgoing {
             put(conversation, sent[conversation].orEmpty().map {
                 if (it in lost) it.copy(back = true, ownsRestored = unsent[conversation] == it.text) else it
             })
+            changed(conversation)
         }
     }
 
@@ -144,6 +155,7 @@ class Outgoing {
             else if (conversation !in notSent) notSent[conversation] = why
             // Refused, it will not be shown back.
             put(conversation, sent[conversation].orEmpty().filter { it.id != one.id })
+            changed(conversation)
             return conversation
         }
         return null
@@ -158,10 +170,42 @@ class Outgoing {
             sent.remove(it)
             notes.remove(it)
             prefilled.remove(it)
+            changed(it)
         }
     }
 
-    /** Forgets everything (the cache cleared). */
+    /**
+     * What of [conversation] outlives the app: the text in its field, unless it is a question the
+     * app put there and the person left as it was, and what was sent with no confirmation yet.
+     * None when there is neither. Files are not part of it (docs/adr/0014).
+     */
+    fun kept(conversation: String): KeptOutgoing? {
+        val text = unsent[conversation]?.takeIf { it != prefilled[conversation] }.orEmpty()
+        val sends = sent[conversation].orEmpty().map { KeptSend(it.text, it.back, it.ownsRestored) }
+        if (text.isEmpty() && sends.none { !it.back }) return null
+        return KeptOutgoing(text, notSent[conversation]?.takeIf { text.isNotEmpty() }, sends)
+    }
+
+    /**
+     * Gives [conversation] back what it [kept] when the app was closed. What was sent and not
+     * confirmed goes back in the field as when a connection ends, marked [MAY_NOT_HAVE_ARRIVED]:
+     * never sent again from here, and taken out again if the next sync shows it untouched.
+     */
+    fun bringBack(conversation: String, host: String, kept: KeptOutgoing) {
+        if (!unsent[conversation].isNullOrEmpty() || conversation in sent) return
+        if (kept.text.isNotEmpty()) unsent[conversation] = kept.text
+        kept.why?.let { notSent[conversation] = it }
+        val lost = kept.sends.filter { !it.back }
+        if (lost.isNotEmpty()) restore(conversation, lost.map { it.text }, MAY_NOT_HAVE_ARRIVED)
+        put(conversation, kept.sends.map {
+            // Its frame's id went with the connection: a new one, which no error names.
+            Sent(host, UUID.randomUUID().toString(), it.text, back = true,
+                ownsRestored = (!it.back || it.untouched) && unsent[conversation] == it.text)
+        })
+        changed(conversation)
+    }
+
+    /** Forgets everything in memory (the cache cleared, or the app's model ending): [changed] is not told. */
     fun clear(closing: Boolean = false) {
         if (closing) files.close() else files.clear()
         notes.clear()
@@ -189,3 +233,10 @@ class Outgoing {
         if (now.isEmpty()) sent.remove(conversation) else sent[conversation] = now
     }
 }
+
+/** Why text sent before the app closed is back in its field. */
+internal const val MAY_NOT_HAVE_ARRIVED =
+    "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again."
+
+/** The line above the field for [why] its text is back there. */
+internal fun notSentNotice(why: String): String = if (why == MAY_NOT_HAVE_ARRIVED) why else "Not sent: $why."

@@ -23,21 +23,25 @@ data class HeldTaskRequest(val id: String, val card: HeldTask, val answer: HeldT
 }
 
 /**
- * A typed answer this app keeps, in memory only, for the Needs you sheet (docs/spec.md, Held
+ * A typed answer this app keeps for the Needs you sheet (docs/spec.md, Held
  * tasks): its [text], the [card] it was typed for, the host's connection [generation] then, its
  * [version], and the version a send was tried with ([attempted]), if any. [tried] when a send
  * was tried with this very text: set by the send, kept when the text moves apart as earlier text
- * and is used again, and gone with the person's next edit, a new version.
+ * and is used again, and gone with the person's next edit, a new version. [restored] when it was
+ * kept from before the app was closed.
  */
-data class HeldTaskDraft(val text: String, val card: HeldTask, val generation: Long, val version: Long, val attempted: Long? = null) {
+data class HeldTaskDraft(val text: String, val card: HeldTask, val generation: Long, val version: Long, val attempted: Long? = null, val restored: Boolean = false) {
     val tried: Boolean get() = attempted == version
 }
 
 /** Why kept text no longer belongs to the current request. */
 enum class HeldTaskEarlierReason { RequestChanged, ConnectionChanged }
 
-/** Kept text that is not in **Your answer**, and why: the person reviews it before reusing it. */
-data class HeldTaskEarlier(val text: String, val why: HeldTaskEarlierReason)
+/**
+ * Kept text that is not in **Your answer**, and why: the person reviews it before reusing it.
+ * [mayNotHaveArrived] when it was sent before the app was closed, and never confirmed.
+ */
+data class HeldTaskEarlier(val text: String, val why: HeldTaskEarlierReason, val mayNotHaveArrived: Boolean = false)
 
 /**
  * Held tasks' cards and their actions: Resume and, where the bridge takes it, the person's answer
@@ -78,6 +82,8 @@ class HeldTaskClient(
      * through [changed] and [committed], as before.
      */
     private val persist: ((List<HeldTask>, (List<HeldTaskOutcome>?) -> Unit) -> Unit)? = null,
+    /** The texts typed for a card changed, oldest first, none when they are gone: kept on the phone. */
+    private val keepText: (HeldTaskKey, List<KeptHeldText>) -> Unit = { _, _ -> },
 ) {
     /** A write asked of [persist], not called back yet: the keys forgotten since are not applied. */
     private class Write(val cards: List<HeldTask>) {
@@ -180,7 +186,7 @@ class HeldTaskClient(
 
     /**
      * By card: the text in **Your answer**, kept for the card and connection it was typed for.
-     * Plain memory, never saved: it ends with this client (the app's model), and is never logged.
+     * Kept on the phone too ([keepText]), where it comes back as earlier text ([bringBack]); never logged.
      */
     private val drafts = mutableStateMapOf<HeldTaskKey, HeldTaskDraft>()
     /**
@@ -200,6 +206,25 @@ class HeldTaskClient(
     private var lastVersion = 0L
     /** By request id: the version of the kept text that request sent. */
     private val sentDrafts = mutableMapOf<String, Long>()
+
+    /** Tells [keepText] what is typed for [key] now. */
+    private fun textChanged(key: HeldTaskKey) =
+        keepText(key, (earlierTexts[key].orEmpty() + listOfNotNull(drafts[key])).map { KeptHeldText(it.text, it.card, it.tried) })
+
+    /**
+     * Gives back the [texts] typed before the app was closed, for a task still held as far as the
+     * phone knows: as earlier text, to be reviewed before it is used. Sends nothing.
+     */
+    fun bringBack(texts: List<KeptHeldText>) {
+        val key = texts.firstOrNull()?.card?.key ?: return
+        if (cards[key]?.state != HeldTaskState.Held) return keepText(key, emptyList())
+        val restored = texts.filter { it.card.key == key }.map {
+            val version = ++lastVersion
+            HeldTaskDraft(it.text, it.card, 0L, version, attempted = version.takeIf { _ -> it.tried }, restored = true)
+        }
+        setEarlier(key, restored + earlierTexts[key].orEmpty())
+        textChanged(key)
+    }
 
     /**
      * The text in **Your answer** for [card]: kept only for this exact card (every field, as
@@ -224,13 +249,14 @@ class HeldTaskClient(
         drafts[card.key]?.takeIf { !attached(it, card) }?.let { keepEarlier(card.key, it) }
         if (text.isEmpty()) drafts.remove(card.key)
         else drafts[card.key] = HeldTaskDraft(text, card, generationOf(card.host), ++lastVersion)
+        textChanged(card.key)
     }
 
     /** The kept text of [card]'s task that is not in **Your answer**, and why; null when none. */
     fun earlier(card: HeldTask): HeldTaskEarlier? {
         val kept = earlierTexts[card.key]?.lastOrNull() ?: return null
         val why = if (kept.card != card) HeldTaskEarlierReason.RequestChanged else HeldTaskEarlierReason.ConnectionChanged
-        return HeldTaskEarlier(kept.text, why)
+        return HeldTaskEarlier(kept.text, why, mayNotHaveArrived = kept.restored && kept.tried)
     }
 
     /**
@@ -246,12 +272,14 @@ class HeldTaskClient(
         setEarlier(card.key, list.dropLast(1))
         val version = ++lastVersion
         drafts[card.key] = HeldTaskDraft(used.text, card, generationOf(card.host), version, attempted = version.takeIf { used.tried })
+        textChanged(card.key)
         return true
     }
 
     /** Drops the earlier text of [card] shown now. */
     fun discardEarlier(card: HeldTask) {
         earlierTexts[card.key]?.let { setEarlier(card.key, it.dropLast(1)) }
+        textChanged(card.key)
     }
 
     private fun generationOf(host: String): Long = generations[host] ?: 0L
@@ -278,13 +306,17 @@ class HeldTaskClient(
     private fun detach(key: HeldTaskKey) {
         val draft = drafts[key] ?: return
         val card = cards[key]
-        if (card == null || !attached(draft, card)) keepEarlier(key, draft)
+        if (card == null || !attached(draft, card)) {
+            keepEarlier(key, draft)
+            textChanged(key)
+        }
     }
 
     /** Drops the kept text, in the field or earlier, of [key] that [version] sent. */
     private fun clearSent(key: HeldTaskKey, version: Long) {
         if (drafts[key]?.version == version) drafts.remove(key)
         earlierTexts[key]?.let { list -> setEarlier(key, list.filter { it.version != version }) }
+        textChanged(key)
     }
 
     /** The card of [task] in [conversation], when it is that agent's Home. */
@@ -566,6 +598,7 @@ class HeldTaskClient(
             drafts[current.key]?.takeIf { attached(it, current) && heldAnswerText(it.text) == checked.text }?.let {
                 drafts[current.key] = it.copy(attempted = it.version)
                 sentDrafts[id] = it.version
+                textChanged(current.key)
             }
         }
         return id
@@ -973,8 +1006,10 @@ class HeldTaskClient(
         }
         cards.values.filter { it.host == host && it.conversation == conversation }.map { it.key }.forEach(::forgetCard)
         val of = { draft: HeldTaskDraft -> draft.card.host == host && draft.card.conversation == conversation }
+        val typed = drafts.filterValues(of).keys + earlierTexts.filterValues { it.any(of) }.keys
         drafts.filterValues(of).keys.forEach { drafts.remove(it) }
         earlierTexts.filterValues { it.any(of) }.keys.forEach { earlierTexts.remove(it) }
+        typed.forEach(::textChanged)
     }
 
     /** Forgets all of [host]: its forgetting, its cache cleared, or its pairing replaced. */
@@ -986,8 +1021,8 @@ class HeldTaskClient(
         cards.keys.filter { it.host == host }.forEach(::forgetCard)
         // Also those noted while a card's write or snapshot was under way, before it was shown.
         unreadable.keys.filter { it.host == host }.forEach { unreadable.remove(it) }
-        drafts.keys.filter { it.host == host }.forEach { drafts.remove(it) }
-        earlierTexts.keys.filter { it.host == host }.forEach { earlierTexts.remove(it) }
+        val typed = (drafts.keys + earlierTexts.keys).filter { it.host == host }
+        typed.forEach { drafts.remove(it); earlierTexts.remove(it); textChanged(it) }
         fresh.remove(host)
         answerHosts.remove(host)
         generations.remove(host)
@@ -1001,7 +1036,7 @@ class HeldTaskClient(
         unsupported.remove(key)
         cards.remove(key); notes.remove(key); uncertain.remove(key); receipts.remove(key); gone.remove(key); unreadable.remove(key)
         answered.remove(key); lastAnswer.remove(key); conflicts.remove(key)
-        drafts.remove(key); earlierTexts.remove(key)
+        drafts.remove(key); earlierTexts.remove(key); textChanged(key)
         seen.remove(key); doubtedAt.remove(key); unlisted.remove(key)
     }
 

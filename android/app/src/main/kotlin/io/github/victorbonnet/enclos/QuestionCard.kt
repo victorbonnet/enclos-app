@@ -93,6 +93,9 @@ fun QuestionCard(client: QuestionClient, question: QuestionInfo) {
             if (answer == null && (custom || question.choices.isEmpty()) && text.isNotBlank()) {
                 Text("Remove tabs or hidden characters to submit.", style = Type.small, color = p.textMuted)
             }
+            if (client.mayNotHaveArrived(question)) {
+                Text("This answer may not have arrived: the app closed before it was confirmed. It was not sent again.", style = Type.small, color = p.textMuted)
+            }
             PrimaryButton("Send answer", enabled = enabled && answer != null) {
                 answer?.let { client.submit(question, it) }
             }

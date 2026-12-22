@@ -398,6 +398,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+    /** The text the person wrote and has not seen confirmed, kept across the app's own end ([KeptText]). */
+    private val keptText = KeptText(application.getSharedPreferences("unsent-text", Context.MODE_PRIVATE)) { write -> saving.execute(write) }
     val approvals = mutableStateMapOf<String, PolicyRequest>()
     val approvalsFresh = mutableStateMapOf<String, Boolean>()
     val pendingApprovalActions = mutableStateMapOf<String, PendingPolicyRequestAction>()
@@ -514,6 +516,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         dropped = { why -> android.util.Log.d("enclos", "question not shown: $why") },
         closeSupported = { host -> hostSupports(host, "question.close") },
         sendClose = { question, id -> connections[question.host]?.send(message("question.close", "question" to question.id, "revision" to question.revision).put("id", id)) == true },
+        keep = { key, answer -> keptText.answer(key, answer) },
     )
     /** Quiet held decisions of hosts that project them (enclos ADR 0080): each agent's status, and each card's gate. */
     val quietDecisions = QuietDecisions(
@@ -543,6 +546,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         },
         committed = {},
         persist = ::persistHeldTasks,
+        keepText = { key, texts -> keptText.held(key, texts) },
     )
 
     /**
@@ -695,10 +699,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 .filter { t -> paired.any { it.name == t.host } }
             val recent = read { recent() }
             val savedBoardLinks = taskBoardPrefs.all
+            val savedText = keptText.read()
             // The connections open next: their HTTP client is built here, not on the main thread.
             BridgeConnection.prepare()
             ui {
                 taskBoardLinks.restore(savedBoardLinks)
+                // Known whatever the rest gives, so that forgetting a host or a conversation drops its text.
+                val unsentText = keptText.loaded(savedText)
                 cachedRequests.forEach { approvals[it.key] = it }
                 cachedPolicies.forEach { sandboxPolicies[it.address] = it }
                 tasks.load(cachedTasks)
@@ -711,6 +718,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     recent.heldTasks.forEach { heldTasks.merge(it, cached = true) }
                     lines.putAll(recent.lines)
                     kept.putAll(recent.kept)
+                    // Not when what the phone kept could not be read: left for a start that can place it.
+                    bringBackText(unsentText)
                 }
                 ready = true
                 if (foreground) foreground()
@@ -2046,6 +2055,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     private val drafts = mutableSetOf<String>()
     private val enteredDrafts = mutableSetOf<String>()
+    /** Drafts brought back with their text after the app was closed: listed, so the person finds them. */
+    private val restoredDrafts = mutableSetOf<String>()
 
     internal fun draftOwner(id: String): List<String>? = conversations.firstOrNull { it.id == id && id in drafts }
         ?.let { listOf(it.host, it.agent, it.id) }
@@ -2088,7 +2099,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Whether the inbox lists [conversation] with its host's current removal confirmation. */
     fun listed(conversation: Conversation) = listedWith(conversation, lines[conversation.id].orEmpty(), agents,
         forgetting.isRemoved(AgentKey(conversation.host, conversation.agent)),
-        outgoing.files.owns(conversation.id))
+        outgoing.files.owns(conversation.id) || conversation.id in restoredDrafts && conversation.id in drafts)
 
     /** Who a status line of [conversation] is from: its agent's runtime, else the agent. */
     fun statusSource(conversation: Conversation): String =
@@ -2457,9 +2468,42 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
 
     /** What the person writes and sends, by conversation, until the bridge has it ([Outgoing]). */
-    val outgoing = Outgoing()
+    val outgoing = Outgoing(changed = ::keepText)
 
-    /** By conversation: what the person wrote and has not sent yet, kept while the app runs. */
+    /** Keeps [conversation]'s field on the phone, or drops it once there is nothing to keep. */
+    private fun keepText(conversation: String) {
+        val now = outgoing.kept(conversation) ?: return keptText.dropChat(conversation)
+        val c = conversations.firstOrNull { it.id == conversation } ?: return
+        keptText.chat(KeptChat(c.host, c.id, c.agent, draft = c.id in drafts, now))
+    }
+
+    /**
+     * Puts back what the person had written when the app was closed, each where it was written; what
+     * no longer has a place (a host forgotten, a conversation deleted, a question settled) goes. A
+     * conversation the bridge never knew comes back as the draft it was, listed until it is left.
+     * Nothing is sent.
+     */
+    private fun bringBackText(saved: KeptText.Loaded) {
+        saved.chats.forEach { chat ->
+            val key = ConversationKey(chat.host, chat.conversation)
+            val known = conversations.firstOrNull { it.id == chat.conversation }
+            if (paired.none { it.name == chat.host } || key in deletion.deleted || (known == null && !chat.draft) || (known != null && known.host != chat.host)) {
+                keptText.dropChat(chat.conversation)
+                return@forEach
+            }
+            if (known == null) {
+                enteredDrafts += chat.conversation
+                drafts += chat.conversation
+                restoredDrafts += chat.conversation
+                conversations.add(Conversation(chat.host, chat.agent, chat.conversation))
+            }
+            outgoing.bringBack(chat.conversation, chat.host, chat.outgoing)
+        }
+        saved.answers.forEach(questions::bringBack)
+        saved.held.forEach(heldTasks::bringBack)
+    }
+
+    /** By conversation: what the person wrote and has not sent yet. */
     val unsent get() = outgoing.unsent
 
     /** Each message's folded words, for search, kept while the app runs. */
@@ -2774,6 +2818,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             unsettledRead.remove(key.id)
             reads.edit { remove(key.id) }
         }
+        if (conversations.none { it.id == key.id }) keptText.dropChat(key.id)
         archivePending.remove(ArchiveKey(key.host, key.id))
         archiveProblems.remove(ArchiveKey(key.host, key.id))
         archiveRequests.entries.removeAll { it.value == ArchiveKey(key.host, key.id) }
@@ -3086,7 +3131,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         taskDetails.close()
         saving.execute { taskCache.edit { clear() } }
         conversations.clear()
-        // What was written goes too: its conversations are gone, and drafts do not come back.
+        // What was written goes too: its conversations are gone.
+        keptText.clear()
         CameraOriginals.sweep(getApplication<Application>())
         outgoing.clear()
         drafts.clear()
@@ -3174,6 +3220,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         approvalsFresh.remove(host)
         saving.execute { approvalCache.edit { approvalCache.all.keys.filter { it.startsWith("$host/") }.forEach { remove(it) } } }
         kept.remove(host)
+        keptText.forgetHost(host)
         saving.execute { gaps.clear(host) }
         save { forget(host) }
     }
