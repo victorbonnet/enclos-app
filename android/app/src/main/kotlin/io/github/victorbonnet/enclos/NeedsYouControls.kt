@@ -159,6 +159,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                         )
                     } else {
                         if (!unknownOwner) Text(card.title, style = Type.name, color = palette.text)
+                        if (model.heldTasks.notSaved(card)) Text(HELD_NOT_SAVED, style = Type.small, color = palette.text)
                         if (model.heldTasks.showsNoQuestion(card)) {
                             Text(HELD_NO_QUESTION, style = Type.body, color = palette.text)
                         }

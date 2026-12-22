@@ -91,6 +91,7 @@ fun HeldTaskAnswerPanel(
                 emphasized = true,
             )
         }
+        if (client.notSaved(card)) Text(HELD_NOT_SAVED, style = Type.small, color = p.text)
         // The agent wrote the decision and what is blocked; a card no agent wrote shows the runtime's title and reason.
         if (ask != null || showTaskTitle) {
             SelectionContainer { Text(ask?.decision ?: card.title, style = Type.heading, color = p.text) }
