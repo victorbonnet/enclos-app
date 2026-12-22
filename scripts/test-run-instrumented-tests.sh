@@ -23,29 +23,62 @@ cat > adb <<'ADB'
 #!/bin/sh
 set -eu
 echo "$*" >> calls
+# preroot: after the last identity read, another emulator takes the serial
+# just as root is sent. The checked connection is gone; the serial reaches the
+# replacement, on a transport of its own.
+if [ "$scenario" = preroot ] && [ "${3:-}" = root ]; then touch swapped; fi
+if [ -f swapped ]; then
+    if [ "$*" = 'devices -l' ]; then
+        echo 'List of devices attached'
+        echo 'emulator-5554 device product:sdk model:sdk transport_id:2'
+        exit 0
+    fi
+    case "${1:-} ${2:-}" in
+        '-s emulator-5554'|'-t 2') ;;
+        *) exit 1 ;;
+    esac
+    shift 2
+    echo "$*" >> replacement
+    case "$*" in
+        get-state) echo device ;;
+        get-serialno) echo emulator-5554 ;;
+        'shell getprop '*) echo 1 ;;
+        'shell cat /proc/sys/kernel/random/boot_id') echo other ;;
+    esac
+    exit 0
+fi
 if [ "$*" = get-serialno ]; then
     [ "$scenario" != noserial ] || exit 1
     if [ "$scenario" = phone ] || [ -f rooted ]; then echo phone; else echo emulator-5554; fi
     exit 0
 fi
+# adbd's restart as root is a new connection, so a new transport ID: 1 before
+# root, 3 after it.
+if [ -f rooted ]; then id=3; else id=1; fi
 if [ "$*" = 'devices -l' ]; then
     echo 'List of devices attached'
+    # dup, noid and offline: the listing after root; the _pre ones: before it.
     case "$scenario" in
+        dup|noid|offline) if [ -f rooted ]; then listing=$scenario; else listing=; fi ;;
+        *_pre) listing=${scenario%_pre} ;;
+        *) listing= ;;
+    esac
+    case "$listing" in
         dup)
-            echo 'emulator-5554 device product:sdk model:sdk transport_id:1'
-            echo 'emulator-5554 device product:sdk model:sdk transport_id:2' ;;
+            echo "emulator-5554 device product:sdk model:sdk transport_id:$id"
+            echo "emulator-5554 device product:sdk model:sdk transport_id:$((id + 1))" ;;
         noid) echo 'emulator-5554 device product:sdk model:sdk' ;;
-        offline) echo 'emulator-5554 offline transport_id:1' ;;
-        *) echo 'emulator-5554 device product:sdk model:sdk transport_id:1' ;;
+        offline) echo "emulator-5554 offline transport_id:$id" ;;
+        *) echo "emulator-5554 device product:sdk model:sdk transport_id:$id" ;;
     esac
     touch pinned
     exit 0
 fi
 case "$1 $2" in
     # replaced: an identical emulator now answers on the serial, so a fallback
-    # from the pinned transport to the serial would go through.
-    '-s emulator-5554') [ ! -f pinned ] || [ "$scenario" = replaced ] || exit 2 ;;
-    '-t 1')
+    # from the transport to the serial would go through.
+    '-s emulator-5554') [ "$scenario" = replaced ] || exit 2 ;;
+    "-t $id")
         [ -f pinned ] || exit 2
         if [ "$scenario" = replaced ] && [ -f installed ]; then exit 1; fi ;;
     *) exit 2 ;;
@@ -93,8 +126,8 @@ export scenario
 n() { grep -c -- "$1" calls || true; }
 
 for scenario in phone physical noserial switch loss changed reused dup noid offline \
-    late_ip late_install replaced late_install2 late late_am bootprop success testfail; do
-    rm -f rooted cleared installed clears pinned flipped
+    dup_pre noid_pre offline_pre late_ip late_install replaced late_install2 late late_am bootprop success testfail preroot; do
+    rm -f rooted cleared installed clears pinned flipped swapped replacement
     : > calls
     code=0
     sh scripts/run-instrumented-tests.sh out >run.out 2>&1 || code=$?
@@ -103,7 +136,7 @@ for scenario in phone physical noserial switch loss changed reused dup noid offl
     case "$scenario" in
         success|bootprop) want="0 2 1 2 2 1" ;;
         testfail) want="1 2 1 2 2 1" ;;
-        phone|physical|noserial|switch|loss|changed|reused|dup|noid|offline) want="1 0 0 0 0 0" ;;
+        phone|physical|noserial|switch|loss|changed|reused|dup|noid|offline|*_pre|preroot) want="1 0 0 0 0 0" ;;
         late_ip) want="1 0 1 0 0 0" ;;
         late_install|replaced) want="1 1 1 0 0 0" ;;
         late_install2) want="1 2 1 0 0 0" ;;
@@ -116,14 +149,30 @@ for scenario in phone physical noserial switch loss changed reused dup noid offl
         phone|physical|noserial) [ ! -f rooted ] ;;
         success|bootprop) [ "$(wc -l < clears | tr -d ' ')" = 2 ] ;;
         testfail) grep -q '^run-instrumented-tests: failed:' run.out ;;
+        *_pre)
+            [ ! -f rooted ]
+            grep -q '^run-instrumented-tests: cannot verify the same emulator' run.out ;;
+        preroot)
+            # Nothing reached the replacement: no root, no device change.
+            [ -f swapped ]
+            [ ! -f rooted ]
+            if [ -f replacement ] && grep -qE '^(root|install|shell ip |shell pm clear |shell am instrument |logcat)' replacement; then exit 1; fi
+            grep -q '^run-instrumented-tests: cannot verify the same emulator' run.out ;;
         *)
             [ -f rooted ]
             grep -Eq '^run-instrumented-tests: (cannot verify the same emulator|this is not an emulator)' run.out ;;
     esac
     [ "$(head -1 calls)" = get-serialno ]
-    if tail -n +2 calls | grep -qvE '^(-s emulator-5554 |-t 1 |devices -l$)'; then exit 1; fi
-    # The serial before the transport is listed, the transport only after it.
+    # Every later command goes to a listed transport ID, never to the serial.
+    if tail -n +2 calls | grep -qvE '^(-t [13] |devices -l$)'; then exit 1; fi
     if sed -n '1,/^devices -l$/p' calls | grep -q '^-t '; then exit 1; fi
-    if sed -n '/^devices -l$/,$p' calls | grep -q '^-s '; then exit 1; fi
+    # Root goes once, to the checked connection; after it, only the connection
+    # adbd came back on.
+    if grep -q ' root$' calls; then
+        [ "$(grep -c ' root$' calls)" = 1 ]
+        grep -qx -- '-t 1 root' calls
+        if sed -n '1,/ root$/p' calls | grep -q '^-t 3 '; then exit 1; fi
+        if sed -n '/ root$/,$p' calls | sed 1d | grep -q '^-t 1 '; then exit 1; fi
+    fi
 done
 echo "Emulator binding checks passed"

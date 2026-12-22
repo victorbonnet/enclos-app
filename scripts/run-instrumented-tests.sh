@@ -8,7 +8,6 @@
 #   ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest   (from android/)
 set -eu
 exec 3>&2
-unset transport
 
 out=${1:?usage: run-instrumented-tests.sh <output folder>}
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -27,16 +26,26 @@ case "$serial" in
 esac
 case "$port" in ''|*[!0-9]*) refuse ;; esac
 
+# Every device command goes to adb's transport ID, which names one connection:
+# a device that takes the serial later comes on a new transport ID. The serial
+# alone could reach it.
 target() {
-    if [ -n "${transport:-}" ]; then
-        adb -t "$transport" "$@"
-    else
-        adb -s "$serial" "$@"
-    fi
+    adb -t "$transport" "$@"
+}
+
+# The transport ID of the serial's one connection, when it is a ready device.
+listed() {
+    adb devices -l | awk -v serial="$serial" '
+        $1 == serial {
+            count++; state = $2; value = ""
+            for (i = 3; i <= NF; i++) if ($i ~ /^transport_id:/) { split($i, id, ":"); value = id[2] }
+        }
+        END { if (count == 1 && state == "device" && value ~ /^[0-9]+$/) print value; else exit 1 }
+    '
 }
 
 # A port can be reused by a different emulator. The kernel boot ID must remain
-# stable; after root reconnects, pin to adb's per-connection transport ID.
+# stable across the connections the script uses.
 identity() {
     current=$(target get-serialno) || return 1
     [ "$current" = "$serial" ] || return 1
@@ -48,10 +57,11 @@ identity() {
     target shell cat /proc/sys/kernel/random/boot_id
 }
 
+transport=$(listed) || refuse
 boot=$(identity) || refuse
 [ -n "$boot" ] || refuse
-# The check and the command are separate adb calls, so this is not atomic:
-# after root, the transport pin is what keeps a replacement from receiving it.
+# The check and the command are separate adb calls, so this is not atomic: the
+# transport ID is what keeps a replacement from receiving the command.
 checked_adb() {
     observed=$(identity) || refuse
     [ "$observed" = "$boot" ] || refuse
@@ -59,21 +69,15 @@ checked_adb() {
 }
 
 mkdir -p "$out"
-checked_adb root
-# Allow adbd to reconnect only on the original serial, with a bounded wait.
+checked_adb root || refuse
+# adbd restarts as root on a new connection: take its transport ID, with a
+# bounded wait, and check it is the same emulator before using it.
 remaining=30
-while ! target get-state 2>/dev/null | grep -qx device; do
+until transport=$(listed); do
     [ "$remaining" -gt 0 ] || refuse
     remaining=$((remaining - 1))
     sleep 1
 done
-transport=$(adb devices -l | awk -v serial="$serial" '
-    $1 == serial && $2 == "device" {
-        count++
-        for (i = 3; i <= NF; i++) if ($i ~ /^transport_id:/) { split($i, id, ":"); value = id[2] }
-    }
-    END { if (count == 1 && value != "") print value; else exit 1 }
-') || refuse
 observed=$(identity) || refuse
 [ "$observed" = "$boot" ] || refuse
 # The address the connected tests' bridge listens on
