@@ -65,7 +65,10 @@ object PushSetup {
         if (!configured || FirebaseApp.getApps(context).isEmpty()) return
         FirebaseMessaging.getInstance().token
             .addOnSuccessListener { PushTokens.save(context, it) }
-            .addOnFailureListener { Log.w("enclos", "no FCM token: ${it.javaClass.simpleName}") }
+            .addOnFailureListener {
+                Log.w("enclos", "no FCM token: ${it.javaClass.simpleName}")
+                PushTokens.missing()
+            }
     }
 }
 
@@ -79,6 +82,20 @@ object PushTokens {
     /** Told of a new token while the app's model lives. */
     @Volatile
     var changed: ((String) -> Unit)? = null
+
+    /** Whether Firebase last failed to give one; not so while it is still asked. */
+    @Volatile
+    var missed = false
+        private set
+
+    /** Told that [missed] changed while the app's model lives. */
+    @Volatile
+    var missedChanged: (() -> Unit)? = null
+
+    fun missing() {
+        missed = true
+        missedChanged?.invoke()
+    }
 
     private fun prefs(context: Context) = context.getSharedPreferences("push", Context.MODE_PRIVATE)
 
@@ -95,12 +112,15 @@ object PushTokens {
     }
 
     fun save(context: Context, token: String) {
-        if (current(context) == token) return
-        prefs(context).edit {
-            putString("token", token)
-            putString("sender", BuildConfig.FIREBASE_SENDER_ID)
+        missed = false
+        if (current(context) != token) {
+            prefs(context).edit {
+                putString("token", token)
+                putString("sender", BuildConfig.FIREBASE_SENDER_ID)
+            }
+            changed?.invoke(token)
         }
-        changed?.invoke(token)
+        missedChanged?.invoke()
     }
 }
 

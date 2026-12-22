@@ -443,6 +443,7 @@ fun InboxScreen(
                 sorted.isEmpty() && limited.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> {
                     Gap(room.calculateTopPadding())
                     status?.let { InboxStatusLine(it, reconnect = reconnect) }
+                    model.notificationHealth.notice?.let { NotificationNotice(it, model.notificationHealth::dismiss) }
                     Empty(
                         if (archivedOnly) "No archived conversation." else "No active conversation yet.",
                         if (archivedOnly) "Archived conversations stay here until you unarchive them." else "Start one below, or find archived conversations with the archive filter above.",
@@ -455,7 +456,13 @@ fun InboxScreen(
                         // Under every filter and search: an empty list means little while a host is not heard.
                         status?.let {
                             item(key = "inbox-status") { InboxStatusLine(it, reconnect = reconnect) }
-                            item(key = "inbox-status-gap") { Gap(4.dp) }
+                            // The notice shares an item, so that dismissing it moves no kept place by a row.
+                            item(key = "inbox-status-gap") {
+                                Column {
+                                    model.notificationHealth.notice?.let { problem -> NotificationNotice(problem, model.notificationHealth::dismiss) }
+                                    Gap(4.dp)
+                                }
+                            }
                         }
                         if (archivedOnly) item(key = "archive-view") {
                             Text("Archived conversations", style = Type.meta, color = palette.accent, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
@@ -1748,6 +1755,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask
                     }
                 }
             }
+            Section("Phone notifications") { NotificationSetting(model.notificationHealth, model.paired.isNotEmpty()) }
             Section("Security") { LockSetting(model.lock, ask) }
             Section("Appearance") { ThemeSetting(model) }
             // What the phone keeps: synced again from the hosts when cleared.

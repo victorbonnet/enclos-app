@@ -69,8 +69,9 @@ A host's bridge pushes to the phone when an agent's message, a question, a runti
 - **Tapping it** opens the app on that conversation of that host, once the phone holds it (after the sync the connection starts, for a new one); going anywhere else first drops it. Opening a conversation takes its notification away.
 - **Forgetting a host**, or pairing it again, takes away what the phone showed of it: its notifications, its agents' channels, and the last `seq` shown in each conversation (a bridge paired again may count from the start). A file being fetched from a host whose connection ends or is opened again, as pairing again does, stops and says so; asked again, it goes on from where it was.
 - **The permission**: on Android 13 and later the app asks once to show notifications, when push is on and the first host is paired. A push it may not show is not counted as shown.
+- **When they cannot reach the person**, the app says so, in a notice under the Inbox's status line and in Settings' Phone notifications: this build has no push settings; notifications are off for the app; a host's "Needs you" channel is silenced (an agent's own channel is the person's to silence, and is not reported); or Firebase gave no token when last asked. One is shown at a time, in that order, with the page of the system's settings that fixes it (the app's notifications, or that channel) or, without a token, Try again. **Dismiss** hides the notice until the app starts again or another problem comes; Settings keeps it. The state is read each time the app comes to the foreground, after the permission is answered, after a pairing, and when Firebase answers. It is this phone's side only: a host not given its push key is not known here, and Settings says the key is needed.
 
-Not built: the Reply and Mark read actions; fetching the message in the background (it comes with the next sync); telling the person, in the app, that its notifications are off in the system's settings.
+Not built: the Reply and Mark read actions; fetching the message in the background (it comes with the next sync).
 
 ## 4. Screens
 
@@ -352,6 +353,7 @@ Loading, an empty log, failures with retry through Refresh, and connection loss 
 In sections, each named small, faint and in capitals above a hairline, its rows separated by hairlines. Nothing here acts on a sandbox.
 
 - **Hosts**: each paired host, its connection (who it is connected as, or why not, with what to check and the details), the bridge's last error, its address, then Reconnect (when it is not connected) and Forget this host on one line; and a last row, Pair a host, with the QR glyph.
+- **Phone notifications**: whether they can reach the person, or why not and the way to fix it ([Notifications](#notifications)).
 - **Security**: the [app lock](#app-lock), a switch beside what it does; the whole row toggles it.
 - **Appearance**: the [theme](#7-theme).
 - **On this phone**: what is kept (and, when it could not be read, such as after going back to an older build, that it could not), and Clear cache.

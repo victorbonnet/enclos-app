@@ -258,7 +258,9 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Asks once, on Android 13 and later, to show notifications: when push is on and a host is paired. */
-    private val askNotifications = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {}
+    private val askNotifications = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.RequestPermission()) {
+        model.notificationHealth.refresh()
+    }
 
     private fun askNotificationsOnce() {
         if (!PushSetup.configured || model.paired.isEmpty()) return
