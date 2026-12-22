@@ -79,6 +79,7 @@ fun RuntimeApprovalCard(client: QuestionClient, question: QuestionInfo) {
         if (approval.outsideAscii) Text(OUTSIDE_ASCII_NOTICE, style = Type.small, color = p.text)
         SelectionContainer { Text(Visible.revealed(approval.reason), style = Type.body, color = p.text) }
         runtimeApprovalScopeNotes(approval).forEach { Text(it, style = Type.small, color = p.textMuted) }
+        if (approval.patternsOutsideAscii) Text(PATTERNS_OUTSIDE_ASCII_NOTICE, style = Type.small, color = p.text)
         approval.scopes?.let { scopes ->
             SelectionContainer { Text(scopes.shownDescription, style = Type.small, color = p.textMuted) }
         }
@@ -123,6 +124,9 @@ fun RuntimeApprovalCard(client: QuestionClient, question: QuestionInfo) {
 }
 
 internal const val OUTSIDE_ASCII_NOTICE = "This command holds characters outside ASCII, some of which look like others. Check each one."
+
+/** The same for the patterns, which can hold such a character when the command does not. */
+internal const val PATTERNS_OUTSIDE_ASCII_NOTICE = "The patterns hold characters outside ASCII, some of which look like others. Check each one."
 
 internal const val REVOKE_ALWAYS = "Always allow saves the grant in the agent's runtime until it is removed there, in the runtime's own settings."
 
