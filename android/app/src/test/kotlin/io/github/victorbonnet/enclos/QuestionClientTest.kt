@@ -235,6 +235,7 @@ class QuestionClientTest {
         assertEquals(2, f.dropped.size)
         assertTrue(f.dropped[1], f.dropped[1].endsWith("Invalid question text."))
         assertTrue(f.dropped.none { "Secret" in it || "Choose" in it })
+        assertTrue(f.dropped.toString(), f.dropped.none { question.id in it || question.host in it })
     }
 
     @Test fun failed_send_is_not_pending_and_multi_choice_receipt_uses_definition_order() {
