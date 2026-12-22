@@ -69,6 +69,7 @@ class InboxStatusTest {
         assertEquals(InboxState.Paused, paused.state)
         assertEquals("Nothing needs you · 1 host connected · mac paused · checked 09:14", paused.text)
         assertEquals("Requests on mac may be incomplete · last checked 09:14", inboxStatus(listOf(up("mac").copy(incomplete = true)), 0)!!.text)
+        assertEquals("Requests on mac may be incomplete · mac paused · last checked 09:14", inboxStatus(listOf(up("mac").copy(incomplete = true, paused = true)), 0)!!.text)
     }
 
     @Test fun checks_are_kept_across_starts_and_leaving_the_screen_blames_no_host() {
