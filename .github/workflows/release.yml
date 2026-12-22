@@ -20,7 +20,38 @@ jobs:
   build:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     steps:
+      # Concurrency serializes runs but does not guarantee FIFO. Admit only
+      # the first attempt of the newest run with an intact run history.
+      # Use a fresh dispatch to rebuild. A deleted run or incomplete history
+      # blocks builds until the gap is accounted for in this check. Ordering
+      # assumes current API results and an unchanged workflow counter. There
+      # is no durable record here of versions published outside this workflow.
+      # It stays the first step of this job, not a job of its own: a rerun of
+      # only this job would reuse that other job's version code.
+      - name: Check release order and set the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 || ! "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] ||
+             (( GITHUB_RUN_NUMBER > 2099999000 )); then
+            echo "::error::Invalid release number or rerun. Dispatch a new release on main."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=1" |
+            jq -e --arg id "$GITHUB_RUN_ID" --argjson number "$GITHUB_RUN_NUMBER" '
+              .total_count == $number and
+              .workflow_runs[0].run_number == $number and
+              (.workflow_runs[0].id | tostring) == $id
+            ' >/dev/null || {
+              echo "::error::Cannot confirm the latest release run and complete history."
+              exit 1
+            }
+          echo "ENCLOS_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -62,7 +93,6 @@ jobs:
         env:
           ENCLOS_COMMIT: ${{ github.sha }}
         run: |
-          export ENCLOS_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))
           ./gradlew --no-daemon :app:assembleRelease
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -75,6 +105,8 @@ jobs:
   # repository: the runner's own Android SDK signs the APK built above.
   sign:
     needs: build
+    # A rerun of just this job could reuse an older unsigned artifact.
+    if: github.run_attempt == '1'
     environment: release
     runs-on: ubuntu-latest
     steps:

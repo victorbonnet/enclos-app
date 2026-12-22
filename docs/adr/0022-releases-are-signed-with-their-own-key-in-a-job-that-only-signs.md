@@ -22,3 +22,4 @@ Reason: whoever holds the key can ship an update that runs as the app, with its 
 - Losing the key means every phone uninstalls once. Its owner keeps an offline copy.
 - The environment's own rule, deployment from `main` only, is what keeps a changed workflow on a branch from the key. It is a repository setting, not something this repository's files enforce.
 - A release's version code is 1000 plus the workflow's run number. Renaming the workflow's file restarts that count, so it needs a higher base then.
+- So that no code is built twice or after a higher one, the build refuses a rerun, and any run that is not the newest of a complete run history: a run overtaken by a newer one, or every run once a run has been deleted, until the check is changed.
