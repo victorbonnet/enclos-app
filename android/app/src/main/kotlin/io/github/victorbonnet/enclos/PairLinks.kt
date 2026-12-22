@@ -59,6 +59,13 @@ internal fun linkProblem(reason: String?): String {
     }
 }
 
+/**
+ * Whether an intent that opened the app carries a pairing link: `enclos://pair` only. The manifest's
+ * filter says so too, but an app that names the activity itself is not held to the filter.
+ */
+internal fun carriesPairLink(action: String?, scheme: String?, host: String?): Boolean =
+    action == "android.intent.action.VIEW" && scheme == "enclos" && host == "pair"
+
 /** A link's SHA-256, in hex: what the app keeps of a link it handled, not the link and its code. */
 internal fun linkHash(link: String): String =
     MessageDigest.getInstance("SHA-256").digest(link.toByteArray()).joinToString("") { "%02x".format(it) }
