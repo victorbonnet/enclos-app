@@ -9,6 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import io.github.victorbonnet.enclos.ui.EnclosTheme
+import org.json.JSONArray
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -93,11 +94,27 @@ class InboxStatusTest {
         assertTrue(HostChecks(prefs) { now }.checked.isEmpty())
     }
 
-    @Test fun the_inbox_tells_an_unreachable_host_from_an_empty_list() {
+    @Test fun a_connected_legacy_host_without_a_request_list_is_unverified() {
         val model = fixtureModel()
         try {
             model.paired.add(fixtureHost("mac"))
             FakeBridge().attach(model, "mac")
+            assertEquals(InboxStatus(InboxState.Incomplete, "Requests on mac may be incomplete"), model.inboxStatus())
+            assertFalse(model.requestsCurrent("mac"))
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    @Test fun the_inbox_tells_an_unreachable_host_from_a_complete_empty_list() {
+        val model = fixtureModel()
+        try {
+            model.paired.add(fixtureHost("mac"))
+            FakeBridge().attach(model, "mac")
+            model.field<MutableMap<String, Set<String>>>("hostCapabilities")["mac"] = setOf("open_items")
+            assertEquals(InboxState.Connecting, model.inboxStatus()?.state)
+            model.receive("mac", message("open_items", "revision" to 1, "reset" to true, "complete" to true, "items" to JSONArray()))
+            assertEquals(InboxState.Clear, model.inboxStatus()?.state)
             compose.setContent {
                 EnclosTheme(dark = false) {
                     InboxScreen(model, "", unreadOnly = false, archivedOnly = false, open = {}, start = {}, openAgent = {}, openRoutines = {}, pair = {}, openApproval = {})
