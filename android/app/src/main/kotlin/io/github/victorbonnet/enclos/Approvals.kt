@@ -464,6 +464,11 @@ fun PolicyRequestScreen(model: AppModel, key: String, back: () -> Unit, openChat
                     PolicyCloseControl(request, operation, live, closable = model.hostSupports(request.host, "approval.close")) {
                         if (model.closeApproval(request)) closing = true
                     }
+                    // The reminder's row opens this page directly, so it is dismissed here; none where the host lists no reminder.
+                    model.attentionItems().firstOrNull { it.kind == "policy_request" && it.host == request.host && it.id == request.id && it.version.isNotEmpty() }?.let {
+                        Gap(12.dp)
+                        DismissReminder(model, it)
+                    }
                 }) {
                 PolicyConsentFields(request) { requesterLabel.orEmpty() }
             }
