@@ -1567,14 +1567,45 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         turnUsage.keys.filter { it in ids }.forEach { turnUsage.remove(it) }
     }
 
+    /** Asks a connection the phone may have lost without saying so whether its host still answers. */
+    private val liveness: Liveness<BridgeConnection> = Liveness(
+        connection = { host -> connections[host].takeIf { connected(host) } },
+        heard = { it.heard },
+        ask = { it.send(message("agents")) },
+        busy = ::carrying,
+        later = { wait, action -> main.postDelayed({ action() }, wait) },
+        dead = ::reconnect,
+    )
+    private val network = DefaultNetwork(application, main, ::networkChanged)
+
+    /** Whether files or a voice conversation are going over [host]'s connection. */
+    private fun carrying(host: String): Boolean = outgoing.files.busy(host) || voice.active?.host == host
+
     /**
      * The app came to the foreground: opens the connection of every host
-     * that has none, once what the phone kept is read ([ready]).
+     * that has none, once what the phone kept is read ([ready]), and checks
+     * that those still open lead to their host. The waits between attempts
+     * start again from the shortest.
      */
     fun foreground() {
         foreground = true
         notificationHealth.refresh()
-        if (ready) paired.filter { it.name !in connections }.forEach { connect(it) }
+        failures.clear()
+        network.start()
+        if (!ready) return
+        connections.keys.toList().forEach(liveness::check)
+        paired.filter { it.name !in connections }.forEach { connect(it) }
+    }
+
+    /**
+     * The phone is on another network, with the app on the screen: what
+     * failed on the last one is tried now, not after the wait it had
+     * reached, and an attempt under way there starts again on this one.
+     */
+    private fun networkChanged() {
+        if (!foreground || !ready) return
+        failures.clear()
+        paired.toList().forEach { if (connected(it.name)) liveness.check(it.name) else connect(it) }
     }
 
     /**
@@ -1588,6 +1619,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun background() {
         foreground = false
         hostChecks.left()
+        network.stop()
         taskBoard.clear()
         if (!pushOn()) return
         // Voice mode goes on with the screen off, over its host's connection: that one stays.
@@ -3198,6 +3230,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         main.removeCallbacksAndMessages(null)
         PushTokens.changed = null
         PushTokens.missedChanged = null
+        network.stop()
         agentImages.close()
         connections.values.forEach { it.close() }
         work.shutdown()
