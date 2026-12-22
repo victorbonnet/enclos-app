@@ -412,6 +412,8 @@ fun InboxScreen(
     // results start at the top: that place was another search's.
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
+    val status = model.inboxStatus()
+    val reconnect = { hosts: List<String> -> hosts.forEach(model::reconnect) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
     val limited = if (narrowed) emptyList() else model.quietDecisions.statuses
         .filterValues { it.truncated }.keys.sortedBy { it.address }
@@ -438,14 +440,23 @@ fun InboxScreen(
                     pair,
                     room = room,
                 )
-                sorted.isEmpty() && limited.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> Empty(
-                    if (archivedOnly) "No archived conversation." else "No active conversation yet.",
-                    if (archivedOnly) "Archived conversations stay here until you unarchive them." else "Start one below, or find archived conversations with the archive filter above.",
-                    room = room,
-                )
+                sorted.isEmpty() && limited.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> {
+                    Gap(room.calculateTopPadding())
+                    status?.let { InboxStatusLine(it, reconnect = reconnect) }
+                    Empty(
+                        if (archivedOnly) "No archived conversation." else "No active conversation yet.",
+                        if (archivedOnly) "Archived conversations stay here until you unarchive them." else "Start one below, or find archived conversations with the archive filter above.",
+                        room = PaddingValues(bottom = room.calculateBottomPadding()),
+                    )
+                }
                 else -> {
                     LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) {
                         if (searching) return@LazyColumn
+                        // Under every filter and search: an empty list means little while a host is not heard.
+                        status?.let {
+                            item(key = "inbox-status") { InboxStatusLine(it, reconnect = reconnect) }
+                            item(key = "inbox-status-gap") { Gap(4.dp) }
+                        }
                         if (archivedOnly) item(key = "archive-view") {
                             Text("Archived conversations", style = Type.meta, color = palette.accent, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                         }

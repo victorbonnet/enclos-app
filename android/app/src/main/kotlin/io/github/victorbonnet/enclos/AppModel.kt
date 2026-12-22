@@ -375,6 +375,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val paired = mutableStateListOf<Host>().apply { addAll(hosts.all()) }
     /** By host: where its connection stands; none before the first attempt. */
     val links = mutableStateMapOf<String, HostLink>()
+    /** When each host's requests were last checked, and since when it does not answer: the Inbox's status line. */
+    internal val hostChecks = HostChecks(application.getSharedPreferences("host-checks", Context.MODE_PRIVATE))
     val audit = mutableStateMapOf<String, HostAudit>()
     /** By host: what each agent used over the window last asked for. */
     val hostUsage = mutableStateMapOf<String, HostUsage>()
@@ -1467,6 +1469,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         skip.answer?.let(connection::send)
                         skip.unreadable?.let { skippedUnreadable(host.name, it) }
                     }
+                    if (connected(host.name)) hostChecks.heard(host.name, requestsCurrent(host.name))
                 }
             },
             onUnreadable = { skipped ->
@@ -1543,6 +1546,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         conversationWorkEnded(host.name)
         // Voice mode goes on with the screen off: its host is connected to again as in the foreground.
         if (!foreground && voice.active?.host != host.name) return
+        hostChecks.lost(host.name)
         val n = failures.getOrDefault(host.name, 0)
         failures[host.name] = n + 1
         main.postDelayed({ if ((foreground || voice.active?.host == host.name) && host.name !in connections) reopen(host.name) }, backoff(n))
@@ -1582,6 +1586,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     fun background() {
         foreground = false
+        hostChecks.left()
         taskBoard.clear()
         if (!pushOn()) return
         // Voice mode goes on with the screen off, over its host's connection: that one stays.
@@ -3180,6 +3185,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         approvalsFresh.remove(host)
         saving.execute { approvalCache.edit { approvalCache.all.keys.filter { it.startsWith("$host/") }.forEach { remove(it) } } }
         kept.remove(host)
+        hostChecks.forget(host)
         saving.execute { gaps.clear(host) }
         save { forget(host) }
     }
