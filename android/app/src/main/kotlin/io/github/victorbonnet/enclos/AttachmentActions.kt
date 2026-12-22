@@ -59,7 +59,9 @@ fun viewIntentType(mediaType: String, fileName: String): String? {
 }
 
 /**
- * What a handoff asks of another app: Share (`ACTION_SEND`, the declared type) or Open
+ * What a handoff asks of another app: Share (`ACTION_SEND`; the declared
+ * type when it is a listed one under its own extension, else no type in particular, as the agent
+ * declares it and an app that takes it would act on it) or Open
  * (`ACTION_VIEW`, a listed type only), with a read grant and never a write or persistable one;
  * null when the file can only be shared. The intent carries the one cached file's URI as its
  * data or stream and as its clip, so the grant covers that file alone (ADR 0008).
@@ -67,7 +69,7 @@ fun viewIntentType(mediaType: String, fileName: String): String? {
 data class Handoff(val action: String, val type: String, val flags: Int)
 
 fun handoffOf(attachment: Attachment, fileName: String, sharing: Boolean): Handoff? =
-    if (sharing) Handoff(Intent.ACTION_SEND, attachment.mediaType.ifBlank { "application/octet-stream" }, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    if (sharing) Handoff(Intent.ACTION_SEND, viewIntentType(attachment.mediaType, fileName) ?: "application/octet-stream", Intent.FLAG_GRANT_READ_URI_PERMISSION)
     else viewIntentType(attachment.mediaType, fileName)?.let { Handoff(Intent.ACTION_VIEW, it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
 
 /** Explicit actions from a viewer; only this cached attachment is handed over. */
