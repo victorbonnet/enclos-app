@@ -72,6 +72,23 @@ class QuestionClient(
     private val fresh = mutableStateMapOf<String, Boolean>()
     private val syncing = mutableMapOf<String, MutableSet<QuestionKey>>()
 
+    /**
+     * By question: what the person picked or typed and has not sent, or whose outcome is not
+     * known. It outlives the card that shows it: closing the Needs you sheet or leaving the
+     * conversation keeps it. Gone once the question is settled, or its conversation or host is
+     * forgotten.
+     */
+    private val drafts = mutableStateMapOf<QuestionKey, QuestionSelection>()
+
+    /** What [question]'s card shows picked and typed; nothing at first. */
+    fun draftFor(question: QuestionInfo): QuestionSelection = drafts[question.key] ?: QuestionSelection()
+
+    /** The person changed [question]'s answer to [selection]; kept only while it can still be answered. Sends nothing. */
+    fun edit(question: QuestionInfo, selection: QuestionSelection) {
+        if (questions[question.key]?.let(::offersAnswer) != true) return
+        if (selection == QuestionSelection()) drafts.remove(question.key) else drafts[question.key] = selection
+    }
+
     fun current(conversation: Conversation, id: String?): QuestionInfo? = id?.let { questions[QuestionKey(conversation.host, it)] }?.takeIf { it.belongsTo(conversation) }
 
     fun offersAnswer(question: QuestionInfo): Boolean = question.state == QuestionState.Pending
@@ -100,6 +117,7 @@ class QuestionClient(
         val selected = newestQuestion(current, incoming.normalized())
         if (selected != current) {
             questions[incoming.key] = selected
+            if (!offersAnswer(selected)) drafts.remove(selected.key)
             if (!cached) changed(selected)
         }
         return true
@@ -231,7 +249,7 @@ class QuestionClient(
             closed.remove(key); closing.remove(key)
             closeRequests.entries.removeAll { it.value.key == key }
             pending[key]?.let(::finish)
-            questions.remove(key); errors.remove(key); uncertain.remove(key); receipts.remove(key)
+            questions.remove(key); errors.remove(key); uncertain.remove(key); receipts.remove(key); drafts.remove(key)
             syncing[host]?.remove(key)
         }
     }
@@ -241,6 +259,7 @@ class QuestionClient(
         questions.keys.filter { it.host == host }.forEach { key -> questions.remove(key); errors.remove(key); uncertain.remove(key); receipts.remove(key) }
         fresh.remove(host)
         closed.keys.filter { it.host == host }.forEach { closed.remove(it) }
+        drafts.keys.filter { it.host == host }.forEach { drafts.remove(it) }
     }
 
     private companion object {

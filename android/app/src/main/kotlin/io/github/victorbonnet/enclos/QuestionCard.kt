@@ -6,10 +6,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.*
@@ -39,17 +35,16 @@ internal fun questionStatus(question: QuestionInfo): String {
 fun QuestionCard(client: QuestionClient, question: QuestionInfo) {
     if (question.approval != null) return
     val p = palette
-    var selected by rememberSaveable(question.host, question.id) { mutableStateOf(emptyList<Int>()) }
-    var other by rememberSaveable(question.host, question.id) { mutableStateOf(false) }
-    var text by rememberSaveable(question.host, question.id) { mutableStateOf("") }
-    val selection = QuestionSelection(selected.toSet(), other, text)
-    val change: (QuestionSelection) -> Unit = { selected = it.indices.toList(); other = it.other; text = it.text }
+    // Held by the client, not by this card: closing the sheet or leaving the conversation keeps it.
+    val selection = client.draftFor(question)
+    val text = selection.text
+    val change: (QuestionSelection) -> Unit = { client.edit(question, it) }
     val terminal = !client.offersAnswer(question)
     val unavailable = client.unavailable(question)
     val enabled = unavailable == null
     val confirmed = question.answer
     val indices = selection.indices
-    val custom = other
+    val custom = selection.other
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // The agent wrote all that follows; this line is the app's, so an agent's
         // question cannot pass for a sandbox access request.
@@ -73,7 +68,7 @@ fun QuestionCard(client: QuestionClient, question: QuestionInfo) {
         if (!terminal && (question.choices.isEmpty() || custom)) {
             FormField(
                 text,
-                { text = it },
+                { change(selection.copy(text = it)) },
                 label = if (question.choices.isEmpty()) "Answer" else "Other answer",
                 placeholder = "Write your answer",
                 enabled = enabled,
