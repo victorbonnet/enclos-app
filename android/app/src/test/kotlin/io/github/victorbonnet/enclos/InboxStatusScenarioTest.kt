@@ -70,12 +70,12 @@ class InboxStatusScenarioTest {
         assertEquals(InboxStatus(InboxState.Incomplete, "1 request needs you · Requests on mac may be incomplete"), inboxStatus(listOf(incomplete("mac")), 1))
 
         assertEquals(
-            InboxStatus(InboxState.Unreachable, "pi unreachable since 02:00, requests may be missing", listOf("pi")),
-            inboxStatus(listOf(unreachable("pi", 2)), 0),
+            InboxStatus(InboxState.Unreachable, "pi unreachable since 12:00, requests may be missing", listOf("pi")),
+            inboxStatus(listOf(unreachable("pi", 12)), 0),
         )
         assertEquals(
-            InboxStatus(InboxState.Unreachable, "mac, pi unreachable since 02:00, requests may be missing", listOf("mac", "pi")),
-            inboxStatus(listOf(unreachable("mac", 3), unreachable("pi", 2)), 0),
+            InboxStatus(InboxState.Unreachable, "mac, pi unreachable since 12:00, requests may be missing", listOf("mac", "pi")),
+            inboxStatus(listOf(unreachable("mac", 13), unreachable("pi", 12)), 0),
         )
     }
 
@@ -85,13 +85,13 @@ class InboxStatusScenarioTest {
             inboxStatus(listOf(complete("mac"), incomplete("pi")), 0),
         )
         assertEquals(
-            InboxStatus(InboxState.Unreachable, "pi unreachable since 02:00, requests may be missing", listOf("pi")),
-            inboxStatus(listOf(complete("mac"), unreachable("pi", 2)), 0),
+            InboxStatus(InboxState.Unreachable, "pi unreachable since 12:00, requests may be missing", listOf("pi")),
+            inboxStatus(listOf(complete("mac"), unreachable("pi", 12)), 0),
         )
         // Unreachable is said before incomplete, and only the unreachable host is offered again.
         assertEquals(
-            InboxStatus(InboxState.Unreachable, "pi unreachable since 02:00, requests may be missing", listOf("pi")),
-            inboxStatus(listOf(complete("mac"), incomplete("lab"), unreachable("pi", 2)), 0),
+            InboxStatus(InboxState.Unreachable, "pi unreachable since 12:00, requests may be missing", listOf("pi")),
+            inboxStatus(listOf(complete("mac"), incomplete("lab"), unreachable("pi", 12)), 0),
         )
         // The control: every host complete and empty is the only clear.
         assertEquals(InboxState.Clear, inboxStatus(listOf(complete("mac"), complete("pi")), 0)!!.state)
@@ -102,7 +102,7 @@ class InboxStatusScenarioTest {
     @Test fun the_line_shows_each_status_with_one_label_and_offers_reconnect_only_when_unreachable() {
         val clear = inboxStatus(listOf(complete("mac"), complete("pi")), 0)!!
         val partial = inboxStatus(listOf(complete("mac"), incomplete("pi")), 0)!!
-        val lost = inboxStatus(listOf(complete("mac"), unreachable("pi", 2)), 0)!!
+        val lost = inboxStatus(listOf(complete("mac"), unreachable("pi", 12)), 0)!!
         val status = mutableStateOf(clear)
         val tried = mutableListOf<List<String>>()
         compose.setContent { EnclosTheme(dark = false) { InboxStatusLine(status.value) { tried += it } } }
@@ -120,8 +120,8 @@ class InboxStatusScenarioTest {
         compose.onNodeWithText("Reconnect all").assertDoesNotExist()
 
         compose.runOnIdle { status.value = lost }
-        compose.onNodeWithText("pi unreachable since 02:00, requests may be missing").assertExists()
-        compose.onNodeWithContentDescription("Inbox status: pi unreachable since 02:00, requests may be missing").assert(polite)
+        compose.onNodeWithText("pi unreachable since 12:00, requests may be missing").assertExists()
+        compose.onNodeWithContentDescription("Inbox status: pi unreachable since 12:00, requests may be missing").assert(polite)
         compose.onNodeWithText("Nothing needs you", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Reconnect all").assertDoesNotExist()
         compose.runOnIdle { assertTrue("nothing tried before the person asks", tried.isEmpty()) }
@@ -130,11 +130,11 @@ class InboxStatusScenarioTest {
     }
 
     @Test fun reconnect_all_hands_every_unreachable_host_once() {
-        val status = inboxStatus(listOf(complete("lab"), unreachable("mac", 3), unreachable("pi", 2)), 0)!!
+        val status = inboxStatus(listOf(complete("lab"), unreachable("mac", 13), unreachable("pi", 12)), 0)!!
         val tried = mutableListOf<List<String>>()
         compose.setContent { EnclosTheme(dark = false) { InboxStatusLine(status) { tried += it } } }
 
-        compose.onNodeWithContentDescription("Inbox status: mac, pi unreachable since 02:00, requests may be missing").assert(polite)
+        compose.onNodeWithContentDescription("Inbox status: mac, pi unreachable since 12:00, requests may be missing").assert(polite)
         compose.onNodeWithText("Reconnect").assertDoesNotExist()
         compose.onNodeWithText("Reconnect all").assertHasClickAction().assert(button).performClick()
         compose.runOnIdle { assertEquals(listOf(listOf("mac", "pi")), tried) }
