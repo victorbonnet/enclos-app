@@ -377,6 +377,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val links = mutableStateMapOf<String, HostLink>()
     /** When each host's requests were last checked, and since when it does not answer: the Inbox's status line. */
     internal val hostChecks = HostChecks(application.getSharedPreferences("host-checks", Context.MODE_PRIVATE))
+    /** Whether the phone can show that something needs the person: the Inbox's notice and Settings' status. */
+    internal val notificationHealth = NotificationHealth.of(application) { paired.map { it.name } }
     val audit = mutableStateMapOf<String, HostAudit>()
     /** By host: what each agent used over the window last asked for. */
     val hostUsage = mutableStateMapOf<String, HostUsage>()
@@ -865,6 +867,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         // A new FCM token, while the app runs: given at once to each host
         // connected; the others get it when they next connect.
         PushTokens.changed = { token -> ui { connections.keys.toList().forEach { pushToken(it, token) } } }
+        PushTokens.missedChanged = { ui { notificationHealth.refresh() } }
     }
 
     private fun ui(block: () -> Unit) = main.post(block)
@@ -1385,6 +1388,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         failures.remove(host.name)
         pairing.value = pairing.value?.copy(paired = true)
+        notificationHealth.refresh()
         connect(host, open)
     }
 
@@ -1569,6 +1573,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     fun foreground() {
         foreground = true
+        notificationHealth.refresh()
         if (ready) paired.filter { it.name !in connections }.forEach { connect(it) }
     }
 
@@ -2986,6 +2991,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
         if (workSandbox.value?.substringBefore('/') == name) selectWorkSandbox(null)
         paired.removeAll { it.name == name }
+        notificationHealth.refresh()
         links.remove(name)
         said.remove(name)
         unfolded.removeAll { it.startsWith("$name/") }
@@ -3191,6 +3197,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         outgoing.clear(closing = true)
         main.removeCallbacksAndMessages(null)
         PushTokens.changed = null
+        PushTokens.missedChanged = null
         agentImages.close()
         connections.values.forEach { it.close() }
         work.shutdown()
