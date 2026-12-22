@@ -1350,9 +1350,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 },
                 onClosed = { why ->
                     attempt.ended()
+                    // A bridge that ends a pairing without a word refuses a request, not a paired phone.
+                    val problem = connection.problem.takeIf { it != ConnectionProblem.NotPaired }
+                    val said = if (problem == null) why else "${problem.title}. ${problem.help} ($why)"
                     ui {
                         val now = pairing.value
-                        if (now != null && !now.paired && now.stopped == null) pairing.value = now.copy(stopped = "Not paired: $why")
+                        if (now != null && !now.paired && now.stopped == null) pairing.value = now.copy(stopped = "Not paired: $said")
                     }
                 },
             )
@@ -1537,9 +1540,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * The phone ends connections on its own, such as when it locks.
      */
     private fun ended(host: Host, why: String) {
-        connections.remove(host.name)
+        val problem = connections.remove(host.name)?.problem
         connectionGone(host.name)
-        links[host.name] = HostLink.Ended(why)
+        links[host.name] = HostLink.Ended(why, problem)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
         voice.disconnected(host.name)

@@ -1736,7 +1736,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask
                             IconButton(Glyphs.chevron, "Open ${host.name}", { openHost(host.name) })
                         }
                         Gap(6.dp)
-                        Text(model.links[host.name].shown(), style = Type.small, color = p.textMuted)
+                        HostLinkStatus(model.links[host.name])
                         model.said[host.name]?.let { Text("The bridge said: $it", style = Type.small, color = p.textMuted) }
                         model.unreadable[host.name]?.let { Text(unreadableNotice(it), style = Type.small, color = p.textMuted) }
                         Text(host.url.removePrefix("https://"), style = Type.code, color = p.textFaint)

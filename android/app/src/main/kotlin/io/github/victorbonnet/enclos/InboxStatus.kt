@@ -76,6 +76,8 @@ internal data class InboxHost(
     val paused: Boolean = false,
     /** It says itself that its list may be incomplete or out of date. */
     val incomplete: Boolean = false,
+    /** Why it is not connected, when the person can do something about it. */
+    val problem: ConnectionProblem? = null,
 )
 
 internal enum class InboxState { Unreachable, Connecting, Incomplete, Waiting, Paused, Clear }
@@ -102,9 +104,11 @@ internal fun inboxStatus(hosts: List<InboxHost>, waiting: Int): InboxStatus? {
     val lost = hosts.filter { !it.connected && it.lostAt != null }
     if (lost.isNotEmpty()) {
         val since = moment(lost.minOf { it.lostAt!! })
+        // The same for all of them; that a host does not answer is said already.
+        val todo = lost.map { it.problem }.distinct().singleOrNull()?.takeIf { it != ConnectionProblem.NotAnswering }?.let { " · ${it.title}" }.orEmpty()
         return InboxStatus(
             InboxState.Unreachable,
-            "${names(lost)} unreachable since $since, requests may be missing${last(lost, "last checked")}",
+            "${names(lost)} unreachable since $since, requests may be missing${last(lost, "last checked")}$todo",
             lost.map { it.name },
         )
     }
@@ -153,6 +157,7 @@ internal fun AppModel.inboxStatus(): InboxStatus? = inboxStatus(
             incomplete = needsYou.staleHosts[name] == true || quietDecisions.statuses.any { (agent, status) ->
                 agent.host == name && (status.truncated || status.availability == "stale" || status.availability == "unknown")
             },
+            problem = links[name].problem,
         )
     },
     attentionItems.size,
