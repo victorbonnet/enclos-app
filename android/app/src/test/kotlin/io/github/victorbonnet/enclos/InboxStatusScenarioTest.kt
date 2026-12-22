@@ -160,6 +160,11 @@ class InboxStatusScenarioTest {
         assertTrue("a new index holds no host as fresh", index.needsYou.freshHosts.isEmpty())
         assertTrue(index.needsYou.received("mac", frame(1, decision("a", "conv-a"), decision("b", "conv-b"))))
         assertTrue(index.needsYou.received("pi", frame(1, decision("p", "conv-p"))))
+        assertEquals("the complete control starts with both indexed mac decisions", setOf("a", "b"), index.ids("mac"))
+        assertEquals("the other host starts with its indexed decision", setOf("p"), index.ids("pi"))
+        val initialMac = index.changes.first { it.first == "mac" }.second
+        assertEquals(setOf(DecisionAlerts.id("conv-a"), DecisionAlerts.id("conv-b")), DecisionAlerts.waiting(initialMac))
+        assertTrue(DecisionAlerts.holds(initialMac))
         index.changes.clear()
 
         assertTrue(index.needsYou.received("mac", frame(2)))
@@ -208,6 +213,12 @@ class InboxStatusScenarioTest {
         val index = Index()
         assertTrue(index.needsYou.received("mac", frame(1, decision("a", "conv-a"), decision("b", "conv-b"))))
         assertTrue(index.needsYou.received("pi", frame(1, decision("p", "conv-a"))))
+        assertEquals(setOf("a", "b"), index.ids("mac"))
+        assertEquals(setOf("p"), index.ids("pi"))
+        val initialMac = index.changes.first { it.first == "mac" }.second
+        assertEquals(setOf(DecisionAlerts.id("conv-a"), DecisionAlerts.id("conv-b")), DecisionAlerts.waiting(initialMac))
+        assertTrue(DecisionAlerts.holds(initialMac))
+        assertEquals(setOf(DecisionAlerts.id("conv-a")), DecisionAlerts.waiting(index.changes.first { it.first == "pi" }.second))
         index.changes.clear()
 
         // A is settled, B still waits.
@@ -226,6 +237,11 @@ class InboxStatusScenarioTest {
     @Test fun two_decisions_sharing_a_conversation_keep_its_one_notification_while_either_waits() {
         val index = Index()
         assertTrue(index.needsYou.received("mac", frame(1, decision("a1", "conv-a"), decision("a2", "conv-a"))))
+        assertEquals(setOf("a1", "a2"), index.ids("mac"))
+        val initialMac = index.changes.single().second
+        assertEquals(listOf("a1", "a2"), initialMac.map { it.id }.sorted())
+        assertEquals(setOf(DecisionAlerts.id("conv-a")), DecisionAlerts.waiting(initialMac))
+        assertTrue(DecisionAlerts.holds(initialMac))
         index.changes.clear()
 
         assertTrue(index.needsYou.received("mac", frame(2, decision("a2", "conv-a"))))
