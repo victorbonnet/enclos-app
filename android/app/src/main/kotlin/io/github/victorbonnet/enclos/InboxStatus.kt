@@ -123,13 +123,17 @@ internal fun inboxStatus(hosts: List<InboxHost>, waiting: Int): InboxStatus? {
         else -> "$waiting requests need you"
     }
     val incomplete = hosts.filter { it.incomplete }
+    val paused = hosts.filter { it.paused }
     if (incomplete.isNotEmpty()) {
         return InboxStatus(
             InboxState.Incomplete,
-            listOfNotNull(need, "Requests on ${names(incomplete)} may be incomplete").joinToString(" · ") + last(incomplete, "last checked"),
+            listOfNotNull(
+                need,
+                "Requests on ${names(incomplete)} may be incomplete",
+                paused.takeIf { it.isNotEmpty() }?.let { "${names(it)} paused" },
+            ).joinToString(" · ") + last(incomplete, "last checked"),
         )
     }
-    val paused = hosts.filter { it.paused }
     val text = listOfNotNull(
         need ?: "Nothing needs you",
         "${hosts.size} ${if (hosts.size == 1) "host" else "hosts"} connected",
