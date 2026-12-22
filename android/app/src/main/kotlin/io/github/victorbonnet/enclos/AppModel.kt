@@ -484,6 +484,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val needsYou: NeedsYou = NeedsYou(policies = { approvals.values }, dropped = { android.util.Log.w("enclos", it) }) { host, items ->
         val coverage = needsYou.policyCoverage(host)
         save { openItems(host, items, coverage) }
+        // Only what the host says now settles a notification: a kept list may be older than it.
+        if (needsYou.freshHosts[host] == true) DecisionNotifier.settled(getApplication(), host, items)
     }
     val attentionItems: List<OpenItem> by derivedStateOf {
         // A held task whose card is answered leaves at once, before the host's next index (enclos ADR 0073).

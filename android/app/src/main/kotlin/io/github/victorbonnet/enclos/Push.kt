@@ -18,8 +18,9 @@ data class PushData(val host: String, val seq: Long, val sealed: ByteArray) {
  * What a push's preview says, once opened by the host it came from. A [reminder] is the host's
  * generic `held_decision_reminder` (enclos ADR 0080): it names no agent or conversation, its text is
  * the app's own, and its `seq` is never compared with, nor advances, a conversation's last shown.
+ * A [decision] waits for the person ([DecisionAlerts]); without a conversation it opens Needs you.
  */
-data class PushPreview(val host: String, val agent: String, val conversation: String, val text: String, val seq: Long, val reminder: Boolean = false)
+data class PushPreview(val host: String, val agent: String, val conversation: String, val text: String, val seq: Long, val reminder: Boolean = false, val decision: Boolean = false)
 
 /** What becomes of a push: shown, or dropped, and why when that is worth a log line. */
 sealed interface PushDecision {
@@ -114,8 +115,10 @@ object Push {
         }
         // Generic by contract: nothing of the preview is shown or used to route, whatever it holds.
         if (json.opt("kind") == REMINDER_KIND) return PushPreview(host, "", "", REMINDER_TEXT, seq, reminder = true)
-        val agent = json.optString("agent").takeIf { it.isNotEmpty() && it.length <= ID_CHARS && !Visible.hasHidden(it) } ?: return null
-        val conversation = json.optString("conversation").takeIf { it.isNotEmpty() && it.length <= ID_CHARS && !Visible.hasHidden(it) } ?: return null
+        fun id(name: String) = json.optString(name).takeIf { it.isNotEmpty() && it.length <= ID_CHARS && !Visible.hasHidden(it) }
+        DecisionAlerts.preview(host, seq, json, ::id)?.let { return it }
+        val agent = id("agent") ?: return null
+        val conversation = id("conversation") ?: return null
         return PushPreview(host, agent, conversation, json.optString("text"), seq)
     }
 
@@ -123,7 +126,8 @@ object Push {
      * What becomes of FCM's [data]: shown, or dropped. [lastShown] gives the
      * `seq` last shown in a host's conversation; a push not newer than it is
      * dropped, while one for another conversation is not, however FCM orders
-     * them.
+     * them. [decisionShown] gives it for the last decision shown there: a
+     * message that comes first does not make a decision old.
      */
     fun decide(
         data: Map<String, String>,
@@ -133,16 +137,22 @@ object Push {
         open: (ByteArray, String, Long, ByteArray) -> ByteArray?,
         lastShown: (host: String, conversation: String) -> Long?,
         unwrapFailed: (Host, Exception) -> Unit = { _, _ -> },
+        decisionShown: (host: String, conversation: String) -> Long? = { _, _ -> null },
     ): PushDecision {
         val push = parse(data, decode) ?: return PushDecision.Drop("a push the app cannot read (version ${data["v"]})")
         val preview = open(push, hosts, unwrap, open, unwrapFailed)
             ?: return PushDecision.Drop("a push no paired host opens")
+        // One with no conversation has no `seq` to compare: shown again, it replaces itself.
+        if (preview.decision) {
+            val old = preview.conversation.isNotEmpty() && seen(preview, decisionShown(preview.host, preview.conversation))
+            return if (old) PushDecision.Drop(null) else PushDecision.Show(preview)
+        }
         // A reminder's `seq` is the history message it authenticates against, not a push cursor.
         if (!preview.reminder && seen(preview, lastShown(preview.host, preview.conversation))) return PushDecision.Drop(null)
         return PushDecision.Show(preview)
     }
 
-    /** The notification channel of a host's quiet decision reminders. */
+    /** The notification channel of a host's decisions and of its reminders of quiet ones. */
     fun reminderChannel(host: String) = "needs-you:$host"
 
     /** A host's reminder notification, within its host's: one at a time, replaced by the next. */
