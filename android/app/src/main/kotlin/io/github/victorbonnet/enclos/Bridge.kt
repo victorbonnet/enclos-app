@@ -80,6 +80,9 @@ class BridgeConnection(
     /** Set once [first] is sealed and queued: only then may [send] seal anything. */
     @Volatile private var session: DeviceSession? = null
     private val ended = AtomicBoolean(false)
+    /** How many sealed messages came: that one came shows the bridge is still there. */
+    @Volatile internal var heard = 0L
+        private set
 
     private fun end(why: String) {
         if (ended.compareAndSet(false, true)) onClosed(why)
@@ -141,6 +144,8 @@ class BridgeConnection(
                             session = opened
                         }
                     } else {
+                        // Counted on the socket's own thread alone.
+                        heard += 1
                         // A bad or unknown message is answered, and the
                         // connection goes on; another `v` ends it
                         // (docs/protocol.md, Messages).
