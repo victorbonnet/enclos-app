@@ -148,7 +148,11 @@ class KeptTextTest {
             val bridge = FakeBridge()
             bridge.attach(model, host)
             assertEquals("ship it", model.unsent[chat.id])
-            assertEquals(if (succeed) MAY_NOT_HAVE_ARRIVED else null, model.outgoing.notSent[chat.id])
+            assertEquals(
+                if (succeed) "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again."
+                else null,
+                model.outgoing.notSent[chat.id],
+            )
             assertTrue(bridge.ofType("message.send").isEmpty())
         }
     }
@@ -202,7 +206,10 @@ class KeptTextTest {
         again { model ->
             next.attach(model, host)
             assertEquals("ship it", model.unsent[chat.id])
-            assertEquals(MAY_NOT_HAVE_ARRIVED, model.outgoing.notSent[chat.id])
+            assertEquals(
+                "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again.",
+                model.outgoing.notSent[chat.id],
+            )
             assertTrue("nothing goes on its own", next.ofType("message.send").isEmpty())
         }
     }

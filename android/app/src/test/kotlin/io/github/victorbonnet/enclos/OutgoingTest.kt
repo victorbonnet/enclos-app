@@ -36,10 +36,11 @@ class OutgoingTest {
         val out = written("hello")
         assertTrue(out.send("c1", "mac", "hello") { "m1" })
         out.ended("mac", "the connection ended")
+        val notice = "This may not have arrived. Check the conversation before sending it again."
+        assertEquals(notice, notSentNotice(out.notSent["c1"]!!))
         val again = Outgoing().apply { bringBack("c1", "mac", out.kept("c1")!!) }
         assertEquals("hello", again.unsent["c1"])
-        assertEquals(MAY_NOT_HAVE_ARRIVED, notSentNotice(again.notSent["c1"]!!))
-        assertEquals(MAY_NOT_HAVE_ARRIVED, out.notSent["c1"])
+        assertEquals(notice, notSentNotice(again.notSent["c1"]!!))
         assertFalse(again.waiting("c1"))
         again.shown("c1", "hello", "mac")
         assertNull(again.kept("c1"))
@@ -179,17 +180,18 @@ class OutgoingTest {
 
     @Test fun text_sent_and_not_confirmed_comes_back_marked_and_is_not_waited_for() {
         val out = written("hello")
-        out.send("c1", "mac", "hello") { "m1" }
+        assertTrue(out.send("c1", "mac", "hello") { "m1" })
         out.write("c1", "and more")
-        val again = Outgoing().apply { bringBack("c1", "mac", out.kept("c1")!!) }
+        val again = Outgoing(beforeSend = { _, _, _ -> error("restoration must not retry a send") })
+        again.bringBack("c1", "mac", out.kept("c1")!!)
         assertEquals("hello\n\nand more", again.unsent["c1"])
-        assertEquals(MAY_NOT_HAVE_ARRIVED, again.notSent["c1"])
-        assertEquals(MAY_NOT_HAVE_ARRIVED, notSentNotice(again.notSent["c1"]!!))
         assertFalse("nothing is on its way", again.waiting("c1"))
+        val notice = "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again."
+        assertEquals(notice, notSentNotice(again.notSent["c1"]!!))
         // A second start says the same, and adds nothing.
         val third = Outgoing().apply { bringBack("c1", "mac", again.kept("c1")!!) }
         assertEquals("hello\n\nand more", third.unsent["c1"])
-        assertEquals(MAY_NOT_HAVE_ARRIVED, third.notSent["c1"])
+        assertEquals(notice, notSentNotice(third.notSent["c1"]!!))
     }
 
     @Test fun a_sync_that_shows_a_brought_back_message_takes_it_out_of_the_field_unless_changed() {

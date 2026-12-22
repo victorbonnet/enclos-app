@@ -201,7 +201,7 @@ class Outgoing(
 
     /**
      * Gives [conversation] back what it [kept] when the app was closed. What was sent and not
-     * confirmed goes back in the field as when a connection ends, marked [MAY_NOT_HAVE_ARRIVED]:
+     * confirmed goes back in the field marked [APP_CLOSED_BEFORE_CONFIRMATION]:
      * never sent again from here, and taken out again if the next sync shows it untouched.
      */
     fun bringBack(conversation: String, host: String, kept: KeptOutgoing) {
@@ -209,7 +209,7 @@ class Outgoing(
         if (kept.text.isNotEmpty()) unsent[conversation] = kept.text
         kept.why?.let { notSent[conversation] = it }
         val lost = kept.sends.filter { !it.back }
-        if (lost.isNotEmpty()) restore(conversation, lost.map { it.text }, MAY_NOT_HAVE_ARRIVED)
+        if (lost.isNotEmpty()) restore(conversation, lost.map { it.text }, APP_CLOSED_BEFORE_CONFIRMATION)
         put(conversation, kept.sends.map {
             // Its frame's id went with the connection: a new one, which no error names.
             Sent(host, UUID.randomUUID().toString(), it.text, back = true,
@@ -251,7 +251,6 @@ class Outgoing(
 internal const val MAY_NOT_HAVE_ARRIVED =
     "This may not have arrived. Check the conversation before sending it again."
 
-// Older drafts can still carry the original app-closure notice.
 private const val APP_CLOSED_BEFORE_CONFIRMATION =
     "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again."
 
