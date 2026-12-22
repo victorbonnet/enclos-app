@@ -20,4 +20,4 @@ Who can read it in CI: GitHub gives the secret to every `pull_request` run from 
 ## Consequences
 
 - Changing the key, or losing it, makes every installed debug build need an uninstall once.
-- Release builds will need a key of their own (Play App Signing); this one signs debug builds only.
+- Release builds have a key of their own ([ADR 0022](0022-releases-are-signed-with-their-own-key-in-a-job-that-only-signs.md), proposed); this one signs debug builds only.

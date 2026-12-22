@@ -38,7 +38,15 @@ The Android dependencies are locked: `android/app/gradle.lockfile` names the ver
 
 Debug builds are signed with the project's one debug key, so any build installs over any other ([ADR 0004](docs/adr/0004-one-debug-signing-key-kept-out-of-git.md)). The key is not in git: put the keystore at `~/.android/enclos-debug.keystore` (or point `ENCLOS_DEBUG_KEYSTORE` at it); CI reads it from the `ENCLOS_DEBUG_KEYSTORE_B64` secret. A new machine gets it copied from one that has it, over a private channel (never the repository, an issue or a chat); `*.keystore` and `*.jks` are ignored by git. Without it, a build is signed with the machine's own debug key and installs only after uninstalling the app, which forgets its pairings.
 
-The debug build is the one installed on phones for now, so no activity but `MainActivity` can be started by another app (the activities that Compose tooling and the Compose test manifest add are removed or kept for the app alone, and a test holds the merged manifest to that). Services, receivers and providers were not audited the same way. It is still a debuggable build; a release build needs a signing key of its own.
+The debug build is the one installed on phones for now, so no activity but `MainActivity` can be started by another app (the activities that Compose tooling and the Compose test manifest add are removed or kept for the app alone, and a test holds the merged manifest to that). Services, receivers and providers were not audited the same way. It is still a debuggable build.
+
+Release builds are not debuggable and have a signing key of their own ([ADR 0022](docs/adr/0022-releases-are-signed-with-their-own-key-in-a-job-that-only-signs.md), proposed). The `release` workflow builds one on each push to `main`, or by hand, and signs it in a GitHub environment named `release`; without that environment's secrets it stays unsigned. To set it up, make the key once, on a trusted machine, and keep an offline copy of the file and its password:
+
+```sh
+keytool -genkeypair -storetype PKCS12 -keystore enclos-release.keystore -alias enclos-release -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Enclos"
+```
+
+Then create the environment `release`, allow deployments from `main` only, and give it two secrets: `ENCLOS_RELEASE_KEYSTORE_B64` (the file in base64) and `ENCLOS_RELEASE_KEYSTORE_PASSWORD`. Do not make them repository secrets, which every branch's CI run can read. To sign on a laptop, point `ENCLOS_RELEASE_KEYSTORE` at the file, set `ENCLOS_RELEASE_KEYSTORE_PASSWORD`, and run `./gradlew :app:assembleRelease` from `android/`. A release does not install over a debug build.
 
 Push notifications need Firebase's settings for the project the hosts send with ([ADR 0010](docs/adr/0010-firebase-settings-come-from-outside-git-and-push-is-off-without-them.md)), in `~/.android/enclos-firebase.properties` (or a file `ENCLOS_FIREBASE_PROPERTIES` names); CI reads it from the `ENCLOS_FIREBASE_PROPERTIES_B64` secret. Take the values from the Firebase console, Project settings, the Android app `io.github.victorbonnet.enclos`:
 
