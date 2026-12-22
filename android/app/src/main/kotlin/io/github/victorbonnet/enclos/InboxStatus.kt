@@ -74,7 +74,7 @@ internal data class InboxHost(
     val checkedAt: Long? = null,
     /** Every sandbox of it is paused. */
     val paused: Boolean = false,
-    /** It says itself that its list may be incomplete or out of date. */
+    /** Its list cannot be verified or may be out of date. */
     val incomplete: Boolean = false,
     /** Why it is not connected, when the person can do something about it. */
     val problem: ConnectionProblem? = null,
@@ -147,14 +147,16 @@ internal fun inboxStatus(hosts: List<InboxHost>, waiting: Int): InboxStatus? {
 internal fun AppModel.inboxStatus(): InboxStatus? = inboxStatus(
     paired.map { host ->
         val name = host.name
+        val current = requestsCurrent(name)
+        val unverified = connected(name) && !current && !hostSupports(name, "open_items")
         InboxHost(
             name = name,
             connected = connected(name),
-            current = requestsCurrent(name),
+            current = current,
             lostAt = hostChecks.lost[name],
             checkedAt = hostChecks.checked[name],
             paused = pause.states[name]?.let { it.paused && !it.partly && !it.unreadable } == true,
-            incomplete = needsYou.staleHosts[name] == true || quietDecisions.statuses.any { (agent, status) ->
+            incomplete = unverified || needsYou.staleHosts[name] == true || quietDecisions.statuses.any { (agent, status) ->
                 agent.host == name && (status.truncated || status.availability == "stale" || status.availability == "unknown")
             },
             problem = links[name].problem,
@@ -163,9 +165,9 @@ internal fun AppModel.inboxStatus(): InboxStatus? = inboxStatus(
     attentionItems.size,
 )
 
-/** Whether [host]'s list of requests came whole over its open connection; an older bridge has no such list to wait for. */
+/** Whether [host]'s list of requests came whole over its open connection. */
 internal fun AppModel.requestsCurrent(host: String): Boolean =
-    connected(host) && (needsYou.freshHosts[host] == true || !hostSupports(host, "open_items"))
+    connected(host) && needsYou.freshHosts[host] == true
 
 /** One line at the top of the Inbox: words and a glyph, never colour alone, read by TalkBack as one label. */
 @Composable
