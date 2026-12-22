@@ -28,16 +28,31 @@ class OutgoingTest {
         out.ended("mac", "the connection ended")
         assertNull(out.unsent["c1"])
         assertNull(out.notSent["c1"])
+        assertNull(out.kept("c1"))
     }
 
     @Test
-    fun a_connection_that_ends_first_puts_the_text_back_saying_it_was_not_sent() {
+    fun disconnect_before_confirmation_keeps_the_uncertainty_when_restored() {
+        val out = written("hello")
+        assertTrue(out.send("c1", "mac", "hello") { "m1" })
+        out.ended("mac", "the connection ended")
+        val again = Outgoing().apply { bringBack("c1", "mac", out.kept("c1")!!) }
+        assertEquals("hello", again.unsent["c1"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, notSentNotice(again.notSent["c1"]!!))
+        assertEquals(MAY_NOT_HAVE_ARRIVED, out.notSent["c1"])
+        assertFalse(again.waiting("c1"))
+        again.shown("c1", "hello", "mac")
+        assertNull(again.kept("c1"))
+    }
+
+    @Test
+    fun a_connection_that_ends_first_puts_the_text_back_before_the_new_draft() {
         val out = written("hello")
         out.send("c1", "mac", "hello") { "m1" }
         out.write("c1", "and more")
         out.ended("mac", "the connection ended")
         assertEquals("hello\n\nand more", out.unsent["c1"])
-        assertEquals("the connection ended", out.notSent["c1"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, out.notSent["c1"])
         // Not twice: a second end puts nothing more back.
         out.ended("mac", "the connection ended")
         assertEquals("hello\n\nand more", out.unsent["c1"])
@@ -64,6 +79,7 @@ class OutgoingTest {
         // Refused, it is not waited for any more.
         out.ended("mac", "the connection ended")
         assertEquals("agent unavailable", out.notSent["c1"])
+        assertEquals("Not sent: agent unavailable.", notSentNotice(out.kept("c1")!!.why!!))
     }
 
     @Test

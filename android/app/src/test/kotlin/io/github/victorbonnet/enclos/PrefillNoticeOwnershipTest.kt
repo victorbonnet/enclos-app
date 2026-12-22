@@ -9,7 +9,7 @@ class PrefillNoticeOwnershipTest {
         assertFalse(out.prefill("c", "Why?"))
         out.leave("c")
         assertEquals("Yes", out.unsent["c"])
-        assertEquals("loss", out.notSent["c"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, out.notSent["c"])
         out.shown("c", "Yes", "other-host")
         assertEquals("Yes", out.unsent["c"])
         out.shown("c", "Yes", "h")
@@ -94,6 +94,6 @@ class PrefillNoticeOwnershipTest {
         })
         ended("h", "loss")
         assertEquals("Yes", unsent["c"])
-        assertEquals("loss", notSent["c"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, notSent["c"])
     }
 }

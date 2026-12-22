@@ -11,20 +11,23 @@ import java.util.UUID
  * but that only means it is queued on the phone: it is sent once the
  * bridge shows it back as stored (its `message`, from the person). Until
  * then it is kept here; should the connection end, or the bridge refuse
- * it, first, the text goes back into the field with why it was not sent.
+ * it, first, the text goes back into the field with a warning or refusal.
  * Nothing is queued to go later: the person sends it again.
  *
  * [changed] is told of each conversation whose text may have changed: the app keeps it on the
  * phone ([kept]), and gives it back at its next start ([bringBack]).
  */
-class Outgoing(private val changed: (String) -> Unit = {}) {
+class Outgoing(
+    private val beforeSend: (String, String, KeptOutgoing) -> Boolean = { _, _, _ -> true },
+    private val changed: (String) -> Unit = {},
+) {
     /** Files settle by the original operation id, independently of text history. */
     internal val files = SendingFiles()
 
     /** By conversation: what the person wrote and has not sent yet. */
     val unsent: SnapshotStateMap<String, String> = mutableStateMapOf()
 
-    /** By conversation: why what is back in the field was not sent. */
+    /** By conversation: why delivery is uncertain or the message was refused. */
     val notSent: SnapshotStateMap<String, String> = mutableStateMapOf()
 
     /** By conversation: a note on the field, such as a draft kept in place of a question. It goes once the person writes. */
@@ -103,11 +106,21 @@ class Outgoing(private val changed: (String) -> Unit = {}) {
      * it could not (not connected, the frame refused). The text leaves the
      * field only once handed over; returns whether it was.
      */
-    fun send(conversation: String, host: String, text: String, transmit: () -> String?): Boolean {
-        val id = transmit() ?: return false
+    fun send(conversation: String, host: String, text: String, keepDraft: Boolean = false, transmit: () -> String?): Boolean {
+        // A suggested reply leaves the person's separate draft and its restoration ownership intact.
+        val draft = if (keepDraft) kept(conversation)?.text.orEmpty() else ""
+        val earlier = sent[conversation].orEmpty().map { KeptSend(it.text, it.back, keepDraft && it.ownsRestored) }
+        val pending = KeptOutgoing(draft, sends = earlier + KeptSend(text))
+        val id = if (beforeSend(conversation, host, pending)) transmit() else null
+        if (id == null) {
+            changed(conversation) // undo the speculative marker, keeping the original field
+            return false
+        }
         notSent.remove(conversation)
-        unsent.remove(conversation)
-        relinquish(conversation)
+        if (!keepDraft) {
+            unsent.remove(conversation)
+            relinquish(conversation)
+        }
         sent[conversation] = sent[conversation].orEmpty() + Sent(host, id, text)
         changed(conversation)
         return true
@@ -133,13 +146,13 @@ class Outgoing(private val changed: (String) -> Unit = {}) {
         changed(conversation)
     }
 
-    /** The connection to [host] ended: what went over it and was not shown back goes back in its field, [why] said. */
+    /** The connection ended before confirmation. Its reason does not tell us whether the message arrived. */
     fun ended(host: String, why: String) {
         files.ended(host)
         for ((conversation, now) in sent.toList()) {
             val lost = now.filter { it.host == host && !it.back }
             if (lost.isEmpty()) continue
-            restore(conversation, lost.map { it.text }, why)
+            restore(conversation, lost.map { it.text }, MAY_NOT_HAVE_ARRIVED)
             put(conversation, sent[conversation].orEmpty().map {
                 if (it in lost) it.copy(back = true, ownsRestored = unsent[conversation] == it.text) else it
             })
@@ -234,9 +247,16 @@ class Outgoing(private val changed: (String) -> Unit = {}) {
     }
 }
 
-/** Why text sent before the app closed is back in its field. */
+/** A missing confirmation can follow a disconnect while the app is still open. */
 internal const val MAY_NOT_HAVE_ARRIVED =
+    "This may not have arrived. Check the conversation before sending it again."
+
+// Older drafts can still carry the original app-closure notice.
+private const val APP_CLOSED_BEFORE_CONFIRMATION =
     "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again."
 
 /** The line above the field for [why] its text is back there. */
-internal fun notSentNotice(why: String): String = if (why == MAY_NOT_HAVE_ARRIVED) why else "Not sent: $why."
+internal fun notSentNotice(why: String): String = when (why) {
+    MAY_NOT_HAVE_ARRIVED, APP_CLOSED_BEFORE_CONFIRMATION -> why
+    else -> "Not sent: $why."
+}

@@ -36,7 +36,7 @@ class AskWhyNoticeTest {
             out.ended(c.host, "synthetic loss")
             val before = out.notSent[c.id]
             assertNotNull("accepted positive before mutation", before)
-            assertEquals("synthetic loss", before)
+            assertEquals(MAY_NOT_HAVE_ARRIVED, before)
             val request = PolicyRequest(c.host, "fixture-request", "box", c.agent, c.id, "network", "example.invalid:443", false,
                 "connect", 1, "pending", "", false, "fixture-revision", true, null)
             val question = askWhyQuestion(request)

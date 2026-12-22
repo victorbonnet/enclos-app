@@ -2,6 +2,12 @@ package io.github.victorbonnet.enclos
 
 import android.app.Application
 import android.content.Context
+import android.content.SharedPreferences
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import androidx.test.core.app.ApplicationProvider
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -67,6 +73,122 @@ class KeptTextTest {
             assertTrue(entries().isEmpty())
         }
         again { assertNull(it.unsent[chat.id]) }
+    }
+
+    @Test fun queued_marker_commits_before_transport() = queuedSend(true)
+
+    @Test fun failed_marker_commit_prevents_transport() = queuedSend(false)
+
+    private fun queuedSend(succeed: Boolean) {
+        first { model ->
+            val prefs = context.getSharedPreferences("unsent-text", Context.MODE_PRIVATE)
+            val committed = AtomicReference<Boolean?>()
+            val observed = object : SharedPreferences by prefs {
+                override fun edit(): SharedPreferences.Editor {
+                    val editor = prefs.edit()
+                    return object : SharedPreferences.Editor by editor {
+                        override fun putString(key: String?, value: String?) = apply { editor.putString(key, value) }
+                        override fun commit(): Boolean {
+                            // Even a failed disk write can change the preferences visible in memory.
+                            if (!succeed) editor.apply()
+                            return (succeed && editor.commit()).also { committed.set(it) }
+                        }
+                    }
+                }
+            }
+            // Hold the real saving executor until the send has queued its write behind the draft.
+            val saving = model.field<ExecutorService>("saving")
+            val queued = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            saving.execute { release.await() }
+            var writes = 0
+            val store = KeptText(observed) { write ->
+                saving.execute(write)
+                if (++writes == 2) queued.countDown()
+            }
+            AppModel::class.java.getDeclaredField("keptText").apply { isAccessible = true }.set(model, store)
+            var committedAtSend: Boolean? = null
+            var markerAtSend: KeptOutgoing? = null
+            val bridge = FakeBridge { frame ->
+                if (frame.getString("type") == "message.send") {
+                    // Let FakeBridge record even a premature send so the observer can count it.
+                    committedAtSend = committed.get()
+                    val fresh = KeptText(prefs) { error("unexpected write") }
+                    markerAtSend = fresh.loaded(fresh.read()).chats.singleOrNull()?.outgoing
+                }
+            }
+            val sendsBeforeRelease = FutureTask {
+                try {
+                    assertTrue("marker write queued", queued.await(5, TimeUnit.SECONDS))
+                    bridge.ofType("message.send").size
+                } finally {
+                    release.countDown()
+                }
+            }
+            Thread(sendsBeforeRelease, "marker observer").start()
+            val error = try {
+                bridge.attach(model, host)
+                model.outgoing.write(chat.id, "ship it")
+                assertTrue(entries().isEmpty())
+                model.send(chat, "ship it")
+            } finally {
+                assertEquals("sends before releasing writer", 0, sendsBeforeRelease.get(6, TimeUnit.SECONDS))
+            }
+            if (succeed) {
+                assertEquals("marker committed before transport", true, committedAtSend)
+                assertEquals(KeptOutgoing("", sends = listOf(KeptSend("ship it"))), markerAtSend)
+            }
+            assertEquals("commit result", succeed, committed.get())
+            assertEquals(if (succeed) 1 else 0, bridge.ofType("message.send").size)
+            assertEquals(succeed, error == null)
+            assertEquals(succeed, model.outgoing.waiting(chat.id))
+            if (!succeed) assertEquals("ship it", model.unsent[chat.id])
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            assertEquals("ship it", model.unsent[chat.id])
+            assertEquals(if (succeed) MAY_NOT_HAVE_ARRIVED else null, model.outgoing.notSent[chat.id])
+            assertTrue(bridge.ofType("message.send").isEmpty())
+        }
+    }
+
+    @Test fun rejected_transport_leaves_an_ordinary_draft_after_reload() {
+        first { model ->
+            val bridge = FakeBridge().apply { rejectType = "message.send" }
+            bridge.attach(model, host)
+            model.outgoing.write(chat.id, "still here")
+            assertTrue(model.send(chat, "still here") != null)
+            assertFalse(model.outgoing.waiting(chat.id))
+            assertEquals("still here", model.unsent[chat.id])
+        }
+        again { model ->
+            assertEquals("still here", model.unsent[chat.id])
+            assertNull(model.outgoing.notSent[chat.id])
+        }
+    }
+
+    @Test fun disconnect_restores_uncertain_text_once_and_reload_never_sends_it() {
+        first { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            model.outgoing.write(chat.id, "check this")
+            assertNull(model.send(chat, "check this"))
+            model.outgoing.ended(host, "the connection ended")
+            assertEquals("check this", model.unsent[chat.id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, notSentNotice(model.outgoing.notSent[chat.id]!!))
+            assertEquals(1, bridge.ofType("message.send").size)
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            assertEquals("check this", model.unsent[chat.id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, model.outgoing.notSent[chat.id])
+            model.outgoing.shown(chat.id, "check this", host)
+            assertNull(model.unsent[chat.id])
+            assertNull(model.outgoing.notSent[chat.id])
+            assertTrue(bridge.ofType("message.send").isEmpty())
+        }
     }
 
     @Test fun a_message_not_confirmed_comes_back_marked_and_is_not_sent_again() {

@@ -2,6 +2,11 @@ package io.github.victorbonnet.enclos
 
 import android.content.SharedPreferences
 import androidx.core.content.edit
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -62,6 +67,36 @@ internal class KeptText(private val prefs: SharedPreferences, private val write:
 
     /** Keeps [chat]. */
     fun chat(chat: KeptChat) = put("$CHAT/${chat.host}/${chat.conversation}", json(chat))
+
+    /**
+     * Serialize the marker behind older draft writes. A queued write or an in-memory preference
+     * update is not enough to hand the text to transport. Always commit, even on an equal retry.
+     */
+    fun commitSend(chat: KeptChat): Boolean {
+        val key = "$CHAT/${chat.host}/${chat.conversation}"
+        val text = json(chat).toString()
+        val commit = FutureTask { prefs.edit().putString(key, text).commit() }
+        // Even a failed commit can update the in-memory preferences. The caller reports the
+        // unchanged field on failure so put() will restore it behind this attempt.
+        try {
+            write { commit.run() }
+        } catch (_: RejectedExecutionException) {
+            return false
+        }
+        last[key] = text
+        return try {
+            // Send is synchronous on the UI thread. A stalled writer must not block it indefinitely.
+            commit.get(1, TimeUnit.SECONDS)
+        } catch (_: TimeoutException) {
+            commit.cancel(false)
+            false
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        } catch (_: ExecutionException) {
+            false
+        }
+    }
 
     /** Drops the field's text of [conversation], whatever its host: the phone keeps one conversation per id. */
     fun dropChat(conversation: String) =

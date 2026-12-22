@@ -2468,7 +2468,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
 
     /** What the person writes and sends, by conversation, until the bridge has it ([Outgoing]). */
-    val outgoing = Outgoing(changed = ::keepText)
+    val outgoing = Outgoing(changed = ::keepText, beforeSend = { id, host, pending ->
+        val c = conversations.firstOrNull { it.id == id && it.host == host }
+        c != null && keptText.commitSend(KeptChat(host, id, c.agent, id in drafts, pending))
+    })
 
     /** Keeps [conversation]'s field on the phone, or drops it once there is nothing to keep. */
     private fun keepText(conversation: String) {
@@ -2514,7 +2517,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Buttons send exactly their label and keep any text already in the composer's draft. */
     fun sendSuggested(conversation: Conversation, line: Line, reply: String): String? {
-        return outgoing.sendSuggested(conversation.id, line, reply, lines[conversation.id].orEmpty()) { send(conversation, it, includeFiles = false) }
+        return outgoing.sendSuggested(conversation.id, line, reply, lines[conversation.id].orEmpty()) { send(conversation, it, includeFiles = false, keepDraft = true) }
     }
 
     /**
@@ -2772,7 +2775,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         job.start()
     }
 
-    fun send(conversation: Conversation, text: String, includeFiles: Boolean = true): String? {
+    fun send(conversation: Conversation, text: String, includeFiles: Boolean = true, keepDraft: Boolean = false): String? {
         val fileKey = FileKey(conversation.host, conversation.id)
         if (includeFiles && outgoing.files.phase(fileKey) is FilePhase.Preparing) return "Wait for file preparation."
         if (ConversationKey(conversation.host, conversation.id) in deletion.pending) return "This conversation is being deleted."
@@ -2785,7 +2788,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             return "Too long to send: ${text.toByteArray(Charsets.UTF_8).size / 1000} KB, and at most about 63 KB go at once."
         }
         // Not started on the bridge, or the message not handed over: it stays in the field.
-        val sent = outgoing.send(conversation.id, conversation.host, text) { transmit(conversation.host, frames) }
+        var attempted = false
+        val sent = outgoing.send(conversation.id, conversation.host, text, keepDraft = keepDraft) {
+            attempted = true
+            transmit(conversation.host, frames)
+        }
+        if (!attempted) return "Not sent: could not save the message on this phone."
         if (!sent) return "Not sent: not connected to ${conversation.host}. Your message is still here."
         awaitAnswer(out.getString("id"), conversation.id)
         return null

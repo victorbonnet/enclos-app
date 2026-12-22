@@ -47,7 +47,7 @@ class FirstFileSendTest {
         assertEquals(FilePhase.Draft, out.files.phase(key))
         assertFalse(out.waiting("c"))
         println("LITERAL_LOSS notice=${out.notSent["c"]} draft=${out.unsent["c"]}")
-        assertEquals("connection ended before reply confirmation", out.notSent["c"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, out.notSent["c"])
         out.clear()
     }
 
@@ -56,7 +56,7 @@ class FirstFileSendTest {
         assertTrue(out.send("c", "h", "ordinary") { "text" })
         out.ended("h", "lost")
         assertEquals("ordinary", out.unsent["c"])
-        assertEquals("lost", out.notSent["c"])
+        assertEquals(MAY_NOT_HAVE_ARRIVED, out.notSent["c"])
     }
 
     @Test fun literal_refusal_has_notice_control() {
