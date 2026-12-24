@@ -76,9 +76,11 @@ class Outgoing {
             put(conversation, sent[conversation].orEmpty().map {
                 if (it.id in restored) it.copy(ownsRestored = true) else it
             })
-        } else if (unsent[conversation] != reply) {
-            restore(conversation, listOf(reply), error)
-        } else notSent[conversation] = error
+        } else {
+            val reason = error.removeSurrounding("Not sent: ", ".")
+            if (unsent[conversation] != reply) restore(conversation, listOf(reply), reason)
+            else notSent[conversation] = reason
+        }
         return error
     }
 
