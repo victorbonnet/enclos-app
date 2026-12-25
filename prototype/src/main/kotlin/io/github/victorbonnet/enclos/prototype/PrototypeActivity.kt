@@ -35,7 +35,25 @@ import io.github.victorbonnet.enclos.ui.Shapes
 class PrototypeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { EnclosTheme { HostUpdatePrototype() } }
+        val initial = directState()
+        setContent { EnclosTheme { HostUpdatePrototype(initial) } }
+    }
+
+    /**
+     * Test and capture only: in a debuggable build, [EXTRA_DIRECT_STATE] opens one existing fixture
+     * directly, with no selector tap. Without it, or with a value no fixture has, startup is unchanged.
+     */
+    private fun directState(): Scenario {
+        val key = intent?.getStringExtra(EXTRA_DIRECT_STATE) ?: return Scenario()
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return Scenario()
+        val fixture = fixtures.firstOrNull { it.key == key }
+            ?: return Scenario().also { android.util.Log.w("HostUpdatePrototype", "Ignored unknown direct state") }
+        return fixture.apply(Scenario())
+    }
+
+    companion object {
+        /** A fixture key: a [Stage] name (`Success`), `<Stage>.restarted` where a restart fixture exists, or `DevWarning`. */
+        const val EXTRA_DIRECT_STATE = "io.github.victorbonnet.enclos.prototype.DIRECT_STATE"
     }
 }
 
@@ -204,28 +222,29 @@ private data class Scenario(
     }
 }
 
-private class Fixture(val group: String, val label: String, val apply: (Scenario) -> Scenario)
+/** [key] names the fixture for [PrototypeActivity.EXTRA_DIRECT_STATE]; it is never shown. */
+private class Fixture(val group: String, val label: String, val key: String, val apply: (Scenario) -> Scenario)
 
 /** Every deterministic fixture the state selector can open, grouped as shown in its menu. */
 private val fixtures: List<Fixture> = buildList {
     Stage.entries.forEach { stage ->
-        add(Fixture(stage.group, stage.label) { it.show(stage) })
+        add(Fixture(stage.group, stage.label, stage.name) { it.show(stage) })
         if (stage == Stage.Available) {
-            add(Fixture(HOST_PAGE, "Dev opt-in warning") { Scenario(confirmAnswer = it.confirmAnswer, devWarning = true) })
+            add(Fixture(HOST_PAGE, "Dev opt-in warning", "DevWarning") { Scenario(confirmAnswer = it.confirmAnswer, devWarning = true) })
         }
     }
     listOf(Stage.Success, Stage.NotRestored, Stage.Unknown, Stage.Recovery).forEach { stage ->
-        add(Fixture(AFTER_RESTART, "${stage.label} · kept after restart") { it.show(stage).restarted() })
+        add(Fixture(AFTER_RESTART, "${stage.label} · kept after restart", "${stage.name}.restarted") { it.show(stage).restarted() })
     }
 }.sortedBy { listOf(HOST_PAGE, PREVIEW, OPERATION, RESULT, AFTER_RESTART).indexOf(it.group) }
 
 private val fixtureGroups = fixtures.groupBy { it.group }
 
 @Composable
-private fun HostUpdatePrototype() {
+private fun HostUpdatePrototype(initial: Scenario = Scenario()) {
     val p = palette
     val context = LocalContext.current
-    var scenario by remember { mutableStateOf(Scenario()) }
+    var scenario by remember { mutableStateOf(initial) }
     val stage = scenario.stage
     val track = scenario.offer.track
     val snapshot = scenario.snapshot

@@ -18,6 +18,13 @@ android {
         versionName = "design-prototype"
     }
     buildFeatures { compose = true }
+    // Robolectric reads the merged manifest; same JDK export as the app's unit tests.
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            all { it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED") }
+        }
+    }
 }
 
 dependencies {
@@ -25,6 +32,11 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
+    // Test code only: the direct-state launch test on Robolectric.
+    testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.test.espresso.core)
 }
 
 // Keep production screens and their model dependencies out of the fake-data APK.
