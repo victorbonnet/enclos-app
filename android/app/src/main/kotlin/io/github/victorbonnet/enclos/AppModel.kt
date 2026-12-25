@@ -1577,8 +1577,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         ask = { it.send(message("agents")) },
         busy = ::carrying,
         later = { wait, action -> main.postDelayed({ action() }, wait) },
-        dead = ::reconnect,
+        dead = ::foundDead,
     )
+
+    /**
+     * A host whose liveness check heard nothing is opened again, but only on screen, as [ended]
+     * does: with push off its connection is kept when the person leaves, and a check started
+     * before that must not open a new one in the background.
+     */
+    private fun foundDead(host: String) {
+        if (!foreground && voice.active?.host != host) return
+        reconnect(host)
+    }
+
     private val network = DefaultNetwork(application, main, ::networkChanged)
 
     /** Whether files or a voice conversation are going over [host]'s connection. */

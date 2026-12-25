@@ -117,4 +117,28 @@ class ConnectionRecoveryTest {
             model.endFixture()
         }
     }
+
+    @Test fun a_check_started_on_screen_does_not_reconnect_after_the_app_leaves() {
+        val model = fixtureModel()
+        try {
+            val bridge = FakeBridge()
+            bridge.attach(model, "mac")
+            model.paired.add(fixtureHost("mac"))
+            model.pushOn = { false }
+            model.foreground()
+            assertEquals(1, bridge.ofType("agents").size)
+            assertSame(bridge.connection, model.field<Map<String, BridgeConnection>>("connections")["mac"])
+            model.background()
+            shadowOf(Looper.getMainLooper()).idleFor(ALIVE_WITHIN, TimeUnit.MILLISECONDS)
+            assertSame("kept, not reopened in the background", bridge.connection, model.field<Map<String, BridgeConnection>>("connections")["mac"])
+            assertEquals(0, bridge.closes.get())
+            model.foreground()
+            assertEquals("asked again on the screen", 2, bridge.ofType("agents").size)
+            shadowOf(Looper.getMainLooper()).idleFor(ALIVE_WITHIN, TimeUnit.MILLISECONDS)
+            assertNotSame(bridge.connection, model.field<Map<String, BridgeConnection>>("connections")["mac"])
+            assertEquals(1, bridge.closes.get())
+        } finally {
+            model.endFixture()
+        }
+    }
 }
