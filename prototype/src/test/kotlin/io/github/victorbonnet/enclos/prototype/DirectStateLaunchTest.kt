@@ -3,6 +3,8 @@ package io.github.victorbonnet.enclos.prototype
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -114,10 +116,28 @@ class DirectStateLaunchTest {
         assertText(unresolved)
     }
 
-    /** The selector offers no kept-after-restart Restored fixture, so neither does the launch input. */
-    @Test fun restartVariantWithoutFixtureFallsBack() = launch("Restored.restarted") {
-        assertState("Update available")
-        assertNoText(keptAfterRestart)
+    @Test fun restoredKeptAfterRestart() = launch("Restored.restarted") {
+        assertState("Failed · rollback confirmed · kept after restart")
+        compose.onNodeWithContentDescription("Prototype state selector. Current state: Failed · rollback confirmed")
+            .assertDoesNotExist()
+        compose.onNodeWithText(
+            "$keptAfterRestart. Simulated: the screen was rebuilt from an in-memory fake record; nothing is stored on this phone.",
+        ).assertExists()
+        compose.onNodeWithText(
+            "Update failed. The host confirmed restoration of the previous Enclos binary and host state database. " +
+                "Some service states remain unverified.",
+        ).assertExists()
+        compose.onNodeWithText("Host bridge · Running again.").assertExists()
+        compose.onNodeWithText("research · Proxy running again. Runtime status unverified.").assertExists()
+        compose.onNodeWithText("ops · Proxy remains stopped. Runtime status unverified.").assertExists()
+        compose.onNodeWithText(
+            "Possible data loss · Newer session or network records may have been lost when the host state database was restored. " +
+                "Services running again does not show that those records were recovered. Proposed wording · fake data.",
+        ).assertExists()
+        compose.onNodeWithText("Dismiss").assertHasClickAction().assertIsEnabled()
+        assertNoText("one service did not return to its earlier state.")
+        assertNoText("Recovery required.")
+        assertNoText(unresolved)
     }
 
     @Test fun unknownValueFallsBack() = launch("NoSuchState") {

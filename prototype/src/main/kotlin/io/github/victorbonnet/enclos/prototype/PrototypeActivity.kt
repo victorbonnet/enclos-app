@@ -40,19 +40,21 @@ class PrototypeActivity : ComponentActivity() {
     }
 
     /**
-     * Test and capture only: in a debuggable build, [EXTRA_DIRECT_STATE] opens one existing fixture
-     * directly, with no selector tap. Without it, or with a value no fixture has, startup is unchanged.
+     * Test and capture only: in a debuggable build, [EXTRA_DIRECT_STATE] opens a scenario
+     * without a selector tap. Missing or unknown keys leave startup unchanged.
      */
     private fun directState(): Scenario {
         val key = intent?.getStringExtra(EXTRA_DIRECT_STATE) ?: return Scenario()
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE == 0) return Scenario()
+        // Simulate the restart control on Restored without adding a selector menu entry.
+        if (key == "Restored.restarted") return Scenario().show(Stage.Restored).restarted()
         val fixture = fixtures.firstOrNull { it.key == key }
             ?: return Scenario().also { android.util.Log.w("HostUpdatePrototype", "Ignored unknown direct state") }
         return fixture.apply(Scenario())
     }
 
     companion object {
-        /** A fixture key: a [Stage] name (`Success`), `<Stage>.restarted` where a restart fixture exists, or `DevWarning`. */
+        /** A selector fixture key or the direct-only `Restored.restarted`. */
         const val EXTRA_DIRECT_STATE = "io.github.victorbonnet.enclos.prototype.DIRECT_STATE"
     }
 }
