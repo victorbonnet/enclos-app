@@ -1065,6 +1065,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     fun working(conversation: String) = conversationWorking(conversation, typing, awaiting, steps, conversations, activities)
 
+    /** A pending message alone cannot contradict a stopped sandbox. */
+    fun reportsWork(agent: Agent): Boolean =
+        activityOf(agent.address) != null || conversationsOf(agent).any {
+            runtimeWorking(it.id, typing, steps, conversations, activities)
+        }
+
     /** What the agent at [address] (`host/sandbox/agent`) is doing, as its runtime reports it; none while it is idle. */
     fun activityOf(address: String): AgentActivity? = activities.of(address)
 
