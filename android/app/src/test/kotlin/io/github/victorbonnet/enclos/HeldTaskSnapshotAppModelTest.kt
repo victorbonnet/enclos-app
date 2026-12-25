@@ -413,7 +413,9 @@ class HeldTaskSnapshotAppModelTest {
         db.execSQL("CREATE TRIGGER fail_fences BEFORE UPDATE ON held_task_fences BEGIN SELECT RAISE(ABORT, 'injected'); END")
         val newer = card.copy(revision = 4, stateWire = "released")
         bridge.deliver("held_task", "held_task" to newer.json())
-        assertEquals(card, model.heldTasks.cards[card.key])
+        // Shown from memory, never current: the phone keeps the card before it.
+        assertEquals(newer, model.heldTasks.cards[card.key])
+        assertTrue(model.heldTasks.notSaved(newer))
         assertEquals(3L, model.field<Store>("store").readableDatabase.rawQuery("SELECT revision FROM held_tasks", null).use { it.moveToFirst(); it.getLong(0) })
         assertFalse(model.heldTasks.canResume(card))
         db.execSQL("DROP TRIGGER fail_fences")

@@ -58,6 +58,15 @@ private const val OWNERSHIP_NOT_REPORTED = "Ownership not reported"
 @Composable
 fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (String) -> Unit) {
     val opening = model.focusedRequest ?: return
+    // A policy request this phone holds has a page of its own, with the whole consent: no sheet before it.
+    val policy = "${opening.host}/${opening.id}".takeIf { opening.kind == "policy_request" && it in model.approvals }
+    if (policy != null) {
+        LaunchedEffect(policy) {
+            model.focusedRequest = null
+            openApproval(policy)
+        }
+        return
+    }
     val item = model.attentionItems().firstOrNull { it.key == opening.key }
     val heldKey = opening.agent?.takeIf { opening.kind == "held_task" }?.let { HeldTaskKey(opening.host, it, opening.id) }
     // A held task this phone answered (or whose answer waits or is in doubt) left Needs you; its
@@ -159,6 +168,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                         )
                     } else {
                         if (!unknownOwner) Text(card.title, style = Type.name, color = palette.text)
+                        if (model.heldTasks.notSaved(card)) Text(HELD_NOT_SAVED, style = Type.small, color = palette.text)
                         if (model.heldTasks.showsNoQuestion(card)) {
                             Text(HELD_NO_QUESTION, style = Type.body, color = palette.text)
                         }
@@ -187,6 +197,7 @@ fun NeedsYouSheet(model: AppModel, openChat: (String) -> Unit, openApproval: (St
                     else QuestionCard(model.questions, question)
                 }
                 "policy_request" -> {
+                    // Listed, but its details are not on this phone yet.
                     Text(current.summary, style = Type.small, color = palette.text)
                     PrimaryButton("Review request") {
                         model.focusedRequest = null
@@ -222,6 +233,12 @@ private fun RequestFooter(model: AppModel, current: OpenItem, openChat: (String)
         model.focusedRequest = null
         openChat(conversation.id)
     }
+    DismissReminder(model, current)
+}
+
+/** Dismiss reminder for [current], what it does, and why it is unavailable or failed. */
+@Composable
+internal fun DismissReminder(model: AppModel, current: OpenItem) {
     RequestSecondaryButton(if (current.key in model.reminderDismissals.pending) "Dismissing…" else "Dismiss reminder", enabled = model.reminderDismissals.unavailable(current) == null) {
         model.reminderDismissals.dismiss(current)
     }

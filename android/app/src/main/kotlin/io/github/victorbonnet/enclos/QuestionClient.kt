@@ -30,6 +30,8 @@ class QuestionClient(
     private val dropped: (String) -> Unit = {},
     private val closeSupported: (String) -> Boolean = { false },
     private val sendClose: (QuestionInfo, String) -> Boolean = { _, _ -> false },
+    /** The unsent answer of a question changed, or, null, is gone: kept on the phone. */
+    private val keep: (QuestionKey, KeptAnswer?) -> Unit = { _, _ -> },
 ) {
     val closed = mutableStateMapOf<QuestionKey, Boolean>()
     val closing = mutableStateMapOf<QuestionKey, String>()
@@ -72,6 +74,41 @@ class QuestionClient(
     private val fresh = mutableStateMapOf<String, Boolean>()
     private val syncing = mutableMapOf<String, MutableSet<QuestionKey>>()
 
+    /**
+     * By question: what the person picked or typed and has not sent, or whose outcome is not
+     * known. It outlives the card that shows it: closing the Needs you sheet or leaving the
+     * conversation keeps it. Gone once the question is settled, or its conversation or host is
+     * forgotten.
+     */
+    private val drafts = mutableStateMapOf<QuestionKey, Draft>()
+
+    /** [tried] once a send was tried with this very answer; [restored] when that was before the app was closed. */
+    private data class Draft(val conversation: String, val selection: QuestionSelection, val tried: Boolean = false, val restored: Boolean = false)
+
+    private fun setDraft(key: QuestionKey, draft: Draft?) {
+        if (draft == null) drafts.remove(key) else drafts[key] = draft
+        keep(key, draft?.let { KeptAnswer(key, it.conversation, it.selection, it.tried) })
+    }
+
+    /** Gives back what was typed or picked before the app was closed, for a question still pending. Sends nothing. */
+    fun bringBack(kept: KeptAnswer) {
+        val question = questions[kept.key]
+        if (question == null || !offersAnswer(question) || kept.selection.indices.any { it !in question.choices.indices }) return keep(kept.key, null)
+        if (kept.key !in drafts) setDraft(kept.key, Draft(kept.conversation, kept.selection, kept.tried, restored = kept.tried))
+    }
+
+    /** Whether [question]'s answer was sent before the app was closed, and never confirmed. */
+    fun mayNotHaveArrived(question: QuestionInfo): Boolean = drafts[question.key]?.restored == true
+
+    /** What [question]'s card shows picked and typed; nothing at first. */
+    fun draftFor(question: QuestionInfo): QuestionSelection = drafts[question.key]?.selection ?: QuestionSelection()
+
+    /** The person changed [question]'s answer to [selection]; kept only while it can still be answered. Sends nothing. */
+    fun edit(question: QuestionInfo, selection: QuestionSelection) {
+        if (questions[question.key]?.let(::offersAnswer) != true) return
+        setDraft(question.key, if (selection == QuestionSelection()) null else Draft(question.conversation, selection))
+    }
+
     fun current(conversation: Conversation, id: String?): QuestionInfo? = id?.let { questions[QuestionKey(conversation.host, it)] }?.takeIf { it.belongsTo(conversation) }
 
     fun offersAnswer(question: QuestionInfo): Boolean = question.state == QuestionState.Pending
@@ -100,6 +137,7 @@ class QuestionClient(
         val selected = newestQuestion(current, incoming.normalized())
         if (selected != current) {
             questions[incoming.key] = selected
+            if (!offersAnswer(selected)) setDraft(selected.key, null)
             if (!cached) changed(selected)
         }
         return true
@@ -117,6 +155,8 @@ class QuestionClient(
             errors[current.key] = "The answer was not sent. Reconnect and check the question."
             return null
         }
+        drafts[current.key]?.takeIf { it.selection.answer(current)?.normalized() == request.answer }
+            ?.let { setDraft(current.key, it.copy(tried = true, restored = false)) }
         later(30_000) {
             if (requests[request.id] == request) {
                 uncertain[current.key] = true
@@ -154,6 +194,8 @@ class QuestionClient(
                 " The answer was not resent. Check again to see the outcome."
         } else {
             uncertain.remove(request.question.key)
+            // Certain: nothing was taken, so it is only unsent.
+            drafts[request.question.key]?.let { setDraft(request.question.key, it.copy(tried = false)) }
             errors[request.question.key] = reason.ifBlank { "The agent could not accept this answer. Check the current question." }
         }
         return true
@@ -231,7 +273,7 @@ class QuestionClient(
             closed.remove(key); closing.remove(key)
             closeRequests.entries.removeAll { it.value.key == key }
             pending[key]?.let(::finish)
-            questions.remove(key); errors.remove(key); uncertain.remove(key); receipts.remove(key)
+            questions.remove(key); errors.remove(key); uncertain.remove(key); receipts.remove(key); setDraft(key, null)
             syncing[host]?.remove(key)
         }
     }
@@ -241,6 +283,7 @@ class QuestionClient(
         questions.keys.filter { it.host == host }.forEach { key -> questions.remove(key); errors.remove(key); uncertain.remove(key); receipts.remove(key) }
         fresh.remove(host)
         closed.keys.filter { it.host == host }.forEach { closed.remove(it) }
+        drafts.keys.filter { it.host == host }.forEach { setDraft(it, null) }
     }
 
     private companion object {

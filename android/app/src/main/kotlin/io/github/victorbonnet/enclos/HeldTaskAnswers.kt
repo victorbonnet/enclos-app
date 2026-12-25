@@ -41,7 +41,7 @@ internal const val ASK_AGENT_HINT = "Sends a message and marks this task answere
  * in full, then the answers. Each choice of the agent's ask is one tap: the recommended one first,
  * filled and marked, the others outlined. A typed answer is folded behind **Answer in your own
  * words** (open at once when the ask has no choices, or text is kept). The client keeps the typed
- * text in memory for this exact card and connection ([HeldTaskClient.draftFor]); text typed before
+ * text for this exact card and connection ([HeldTaskClient.draftFor]); text typed before
  * the request or the connection changed shows apart, read-only, to be used or discarded
  * ([HeldTaskClient.earlier]). A card no agent wrote
  * shows the runtime's title and its whole reason, and offers **Ask the agent to look into this** and,
@@ -71,7 +71,7 @@ fun HeldTaskAnswerPanel(
 ) {
     val p = palette
     var open by rememberSaveable(card.host, card.agent, card.task) { mutableStateOf(false) }
-    // The typed text lives in the client, in memory only: never in saved state.
+    // The typed text lives in the client, which keeps it on the phone: never in saved state.
     val draft = client.draftFor(card)
     var writing by rememberSaveable(card.host, card.agent, card.task) { mutableStateOf(false) }
     val ask = card.ask
@@ -91,6 +91,7 @@ fun HeldTaskAnswerPanel(
                 emphasized = true,
             )
         }
+        if (client.notSaved(card)) Text(HELD_NOT_SAVED, style = Type.small, color = p.text)
         // The agent wrote the decision and what is blocked; a card no agent wrote shows the runtime's title and reason.
         if (ask != null || showTaskTitle) {
             SelectionContainer { Text(ask?.decision ?: card.title, style = Type.heading, color = p.text) }
@@ -164,16 +165,19 @@ fun HeldTaskAnswerPanel(
                     if (draft.isNotEmpty()) {
                         // "Not sent." only before any send of this text: after one, the notes say it may have arrived.
                         Text(
-                            if (client.draftAttempted(card)) "Kept temporarily in this app." else "Not sent. Kept temporarily in this app.",
+                            if (client.draftAttempted(card)) "Kept on this phone." else "Not sent. Kept on this phone.",
                             style = Type.small, color = p.textMuted,
                         )
-                        Text("It may be lost if Android closes the app.", style = Type.small, color = p.textMuted)
                     }
                     RequestSecondaryButton("Send", enabled = enabled && typed != null) {
                         typed?.let { client.answer(card, HeldTaskAnswer.Text(it)) }
                     }
                     kept?.let {
                         Text("Earlier text · read-only", style = Type.small, color = p.textMuted)
+                        if (it.mayNotHaveArrived) Text(
+                            "This answer may not have arrived: the app closed before ${card.host} confirmed it. It was not sent again.",
+                            style = Type.small, color = p.text,
+                        )
                         SelectionContainer {
                             Text(
                                 it.text, style = Type.message, color = p.text,

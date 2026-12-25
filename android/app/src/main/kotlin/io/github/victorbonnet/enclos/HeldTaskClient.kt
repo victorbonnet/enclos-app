@@ -23,21 +23,25 @@ data class HeldTaskRequest(val id: String, val card: HeldTask, val answer: HeldT
 }
 
 /**
- * A typed answer this app keeps, in memory only, for the Needs you sheet (docs/spec.md, Held
+ * A typed answer this app keeps for the Needs you sheet (docs/spec.md, Held
  * tasks): its [text], the [card] it was typed for, the host's connection [generation] then, its
  * [version], and the version a send was tried with ([attempted]), if any. [tried] when a send
  * was tried with this very text: set by the send, kept when the text moves apart as earlier text
- * and is used again, and gone with the person's next edit, a new version.
+ * and is used again, and gone with the person's next edit, a new version. [restored] when it was
+ * kept from before the app was closed.
  */
-data class HeldTaskDraft(val text: String, val card: HeldTask, val generation: Long, val version: Long, val attempted: Long? = null) {
+data class HeldTaskDraft(val text: String, val card: HeldTask, val generation: Long, val version: Long, val attempted: Long? = null, val restored: Boolean = false) {
     val tried: Boolean get() = attempted == version
 }
 
 /** Why kept text no longer belongs to the current request. */
 enum class HeldTaskEarlierReason { RequestChanged, ConnectionChanged }
 
-/** Kept text that is not in **Your answer**, and why: the person reviews it before reusing it. */
-data class HeldTaskEarlier(val text: String, val why: HeldTaskEarlierReason)
+/**
+ * Kept text that is not in **Your answer**, and why: the person reviews it before reusing it.
+ * [mayNotHaveArrived] when it was sent before the app was closed, and never confirmed.
+ */
+data class HeldTaskEarlier(val text: String, val why: HeldTaskEarlierReason, val mayNotHaveArrived: Boolean = false)
 
 /**
  * Held tasks' cards and their actions: Resume and, where the bridge takes it, the person's answer
@@ -78,6 +82,8 @@ class HeldTaskClient(
      * through [changed] and [committed], as before.
      */
     private val persist: ((List<HeldTask>, (List<HeldTaskOutcome>?) -> Unit) -> Unit)? = null,
+    /** The texts typed for a card changed, oldest first, none when they are gone: kept on the phone. */
+    private val keepText: (HeldTaskKey, List<KeptHeldText>) -> Unit = { _, _ -> },
 ) {
     /** A write asked of [persist], not called back yet: the keys forgotten since are not applied. */
     private class Write(val cards: List<HeldTask>) {
@@ -149,6 +155,18 @@ class HeldTaskClient(
      */
     private val answerHosts = mutableStateMapOf<String, Boolean>()
     val cards = mutableStateMapOf<HeldTaskKey, HeldTask>()
+    /** A [card] shown from memory because the phone could not save it, in place of the saved one [before]. */
+    private data class Unsaved(val card: HeldTask, val before: HeldTask?)
+
+    /**
+     * By card: the one shown from memory only. The host sent it, but the phone could not write it
+     * with its fence, so the fence has not judged it: it may be older than a card the phone kept
+     * once. It is shown so the person knows the task waits, and says it is not saved; it is never
+     * current ([verified]), so it can be neither answered nor resumed. The write is tried again
+     * ([retryUnsaved]) and, once it is made, its outcome decides as for any other card.
+     */
+    private val unsaved = mutableStateMapOf<HeldTaskKey, Unsaved>()
+
     /** The request this phone sent for a card, until its answer or its doubt. */
     val pending = mutableStateMapOf<HeldTaskKey, HeldTaskRequest>()
     /** What the card says of the last request: its outcome, or why it did not go. */
@@ -180,7 +198,7 @@ class HeldTaskClient(
 
     /**
      * By card: the text in **Your answer**, kept for the card and connection it was typed for.
-     * Plain memory, never saved: it ends with this client (the app's model), and is never logged.
+     * Kept on the phone too ([keepText]), where it comes back as earlier text ([bringBack]); never logged.
      */
     private val drafts = mutableStateMapOf<HeldTaskKey, HeldTaskDraft>()
     /**
@@ -200,6 +218,25 @@ class HeldTaskClient(
     private var lastVersion = 0L
     /** By request id: the version of the kept text that request sent. */
     private val sentDrafts = mutableMapOf<String, Long>()
+
+    /** Tells [keepText] what is typed for [key] now. */
+    private fun textChanged(key: HeldTaskKey) =
+        keepText(key, (earlierTexts[key].orEmpty() + listOfNotNull(drafts[key])).map { KeptHeldText(it.text, it.card, it.tried) })
+
+    /**
+     * Gives back the [texts] typed before the app was closed, for a task still held as far as the
+     * phone knows: as earlier text, to be reviewed before it is used. Sends nothing.
+     */
+    fun bringBack(texts: List<KeptHeldText>) {
+        val key = texts.firstOrNull()?.card?.key ?: return
+        if (cards[key]?.state != HeldTaskState.Held) return keepText(key, emptyList())
+        val restored = texts.filter { it.card.key == key }.map {
+            val version = ++lastVersion
+            HeldTaskDraft(it.text, it.card, 0L, version, attempted = version.takeIf { _ -> it.tried }, restored = true)
+        }
+        setEarlier(key, restored + earlierTexts[key].orEmpty())
+        textChanged(key)
+    }
 
     /**
      * The text in **Your answer** for [card]: kept only for this exact card (every field, as
@@ -224,13 +261,14 @@ class HeldTaskClient(
         drafts[card.key]?.takeIf { !attached(it, card) }?.let { keepEarlier(card.key, it) }
         if (text.isEmpty()) drafts.remove(card.key)
         else drafts[card.key] = HeldTaskDraft(text, card, generationOf(card.host), ++lastVersion)
+        textChanged(card.key)
     }
 
     /** The kept text of [card]'s task that is not in **Your answer**, and why; null when none. */
     fun earlier(card: HeldTask): HeldTaskEarlier? {
         val kept = earlierTexts[card.key]?.lastOrNull() ?: return null
         val why = if (kept.card != card) HeldTaskEarlierReason.RequestChanged else HeldTaskEarlierReason.ConnectionChanged
-        return HeldTaskEarlier(kept.text, why)
+        return HeldTaskEarlier(kept.text, why, mayNotHaveArrived = kept.restored && kept.tried)
     }
 
     /**
@@ -246,12 +284,14 @@ class HeldTaskClient(
         setEarlier(card.key, list.dropLast(1))
         val version = ++lastVersion
         drafts[card.key] = HeldTaskDraft(used.text, card, generationOf(card.host), version, attempted = version.takeIf { used.tried })
+        textChanged(card.key)
         return true
     }
 
     /** Drops the earlier text of [card] shown now. */
     fun discardEarlier(card: HeldTask) {
         earlierTexts[card.key]?.let { setEarlier(card.key, it.dropLast(1)) }
+        textChanged(card.key)
     }
 
     private fun generationOf(host: String): Long = generations[host] ?: 0L
@@ -278,13 +318,17 @@ class HeldTaskClient(
     private fun detach(key: HeldTaskKey) {
         val draft = drafts[key] ?: return
         val card = cards[key]
-        if (card == null || !attached(draft, card)) keepEarlier(key, draft)
+        if (card == null || !attached(draft, card)) {
+            keepEarlier(key, draft)
+            textChanged(key)
+        }
     }
 
     /** Drops the kept text, in the field or earlier, of [key] that [version] sent. */
     private fun clearSent(key: HeldTaskKey, version: Long) {
         if (drafts[key]?.version == version) drafts.remove(key)
         earlierTexts[key]?.let { list -> setEarlier(key, list.filter { it.version != version }) }
+        textChanged(key)
     }
 
     /** The card of [task] in [conversation], when it is that agent's Home. */
@@ -377,6 +421,8 @@ class HeldTaskClient(
 
     /** What keeps either action from being tapped now: a request waiting, a doubt, the connection or the sync. */
     private fun busy(card: HeldTask, action: String): String? = when {
+        notSaved(card) && card.key !in pending ->
+            "This phone could not save this task, so you cannot $action from here yet. It tries again every minute; check the phone's free storage."
         card.key in unreadable -> "${card.host} sent a newer version of this task that this app cannot read. Update the app to $action."
         card.key in pending -> if (pending[card.key]?.answer != null) "Sending your answer…" else "Waiting for the runtime to confirm…"
         uncertain[card.key] == true && !connected(card.host) ->
@@ -394,6 +440,9 @@ class HeldTaskClient(
         !verified(card) -> "${card.host} did not send this task since it connected, so its current state is unknown."
         else -> null
     }
+
+    /** Whether [card] is shown from memory only: this phone could not save it. */
+    fun notSaved(card: HeldTask): Boolean = unsaved[card.key]?.card == card
 
     /** Whether this very card was received on [HeldTask.host]'s current connection. */
     internal fun verified(card: HeldTask): Boolean {
@@ -418,8 +467,8 @@ class HeldTaskClient(
     /**
      * Keeps [incoming] when it is the newest revision. [cached]: read from the phone, shown at
      * once. Otherwise a card the bridge sent on the current connection: written with its fence
-     * first ([persist]), and only then shown, with the receipt that makes it current; a failed
-     * write changes nothing. Whether it was taken to be kept (of a paired host, not of a deleted
+     * first ([persist]), and only then shown, with the receipt that makes it current; one the
+     * phone could not write is shown from memory, never current ([unsaved]). Whether it was taken to be kept (of a paired host, not of a deleted
      * conversation).
      */
     fun merge(incoming: HeldTask, cached: Boolean = false): Boolean {
@@ -433,7 +482,7 @@ class HeldTaskClient(
         }
         val generation = generationOf(incoming.host)
         // Received now: its receipt counts from now, not from when its write ends.
-        store(listOf(incoming), listOf(++lastTick)) { made ->
+        store(listOf(incoming), listOf(++lastTick), generation) { made ->
             made?.forEach { (card, outcome, tick) -> applied(card, outcome, generation, tick)?.let { if (persist == null) changed(it) } }
         }
         return true
@@ -447,9 +496,10 @@ class HeldTaskClient(
      * [then] applies what was made of each card, with that tick, in the order the writes were
      * asked for, so a later input never overtakes an earlier one: null when the write failed
      * (nothing is applied, memory stays as the phone kept it), and never a card forgotten since.
-     * Without [persist], judged against [cards] at once.
+     * Without [persist], judged against [cards] at once. With [showing], the connection's
+     * generation, the cards a failed write did not keep are shown from memory ([unsaved]).
      */
-    private fun store(batch: List<HeldTask>, ticks: List<Long>, then: (List<Triple<HeldTask, HeldTaskOutcome, Long>>?) -> Unit) {
+    private fun store(batch: List<HeldTask>, ticks: List<Long>, showing: Long? = null, then: (List<Triple<HeldTask, HeldTaskOutcome, Long>>?) -> Unit) {
         val write = Write(batch)
         writes += write
         val done = { outcomes: List<HeldTaskOutcome>? ->
@@ -461,6 +511,7 @@ class HeldTaskClient(
                     // The host sent a card the phone could not keep: the kept one is not current.
                     batch.filter { it.key !in write.dropped && cards[it.key] != it && (cards[it.key]?.revision ?: -1) <= it.revision }
                         .forEach { seen.remove(it.key) }
+                    if (showing != null) batch.forEachIndexed { i, card -> if (card.key !in write.dropped) showUnsaved(card, showing, ticks[i]) }
                 }
                 // Every card forgotten since: nothing to apply, nor a failure to tell.
                 val forgotten = batch.isNotEmpty() && batch.all { it.key in write.dropped }
@@ -472,12 +523,59 @@ class HeldTaskClient(
         else done(batch.map { heldTaskOutcome(cards[it.key]?.let(::heldTaskFence), it) })
     }
 
+    /** Shows [card], which the phone could not write, when it is newer than the card shown. */
+    private fun showUnsaved(card: HeldTask, generation: Long, tick: Long) {
+        val key = card.key
+        val current = cards[key]
+        if (!accepts(card) || (current != null && current.revision >= card.revision)) return
+        val shown = unsaved[key]
+        unsaved[key] = Unsaved(card, if (shown != null) shown.before else current)
+        cards[key] = card
+        gone.remove(key)
+        detach(key)
+        if (key !in pending && key !in uncertain) notes.remove(key)
+        later(UNSAVED_RETRY_MS) { retryUnsaved(card, generation, tick) }
+    }
+
+    /** Writes [card] again while it is still the one shown unsaved: made, it applies as if just written, its receipt as old as it is. */
+    private fun retryUnsaved(card: HeldTask, generation: Long, tick: Long) {
+        if (!notSaved(card)) return
+        store(listOf(card), listOf(tick)) { made ->
+            if (made == null) later(UNSAVED_RETRY_MS) { retryUnsaved(card, generation, tick) }
+            else made.forEach { (written, outcome, at) -> applied(written, outcome, generation, at) }
+        }
+    }
+
+    /**
+     * The phone wrote [card], or judged it, while an [unsaved] card of its key is shown: whether
+     * [card] still applies. The unsaved card stays only while it is newer than what the phone keeps;
+     * refused by the fence itself, the saved card before it shows again, or none.
+     */
+    private fun settleUnsaved(card: HeldTask, outcome: HeldTaskOutcome): Boolean {
+        val key = card.key
+        val shown = unsaved[key] ?: return true
+        when {
+            outcome == HeldTaskOutcome.Kept && card.revision < shown.card.revision -> {
+                unsaved[key] = shown.copy(before = card)
+                return false
+            }
+            outcome == HeldTaskOutcome.Kept || (outcome == HeldTaskOutcome.Same && shown.card == card) -> unsaved.remove(key)
+            shown.card == card -> {
+                unsaved.remove(key)
+                if (shown.before == null) cards.remove(key) else cards[key] = shown.before
+                detach(key)
+            }
+        }
+        return true
+    }
+
     /**
      * What [outcome] makes of [card], received on connection [generation] as the [tick]th
      * receipt, once written: kept and shown when [HeldTaskOutcome.Kept], and its receipt noted.
      * The card now kept when it changed, else null.
      */
     private fun applied(card: HeldTask, outcome: HeldTaskOutcome, generation: Long, tick: Long): HeldTask? {
+        if (!settleUnsaved(card, outcome)) return null
         if (outcome == HeldTaskOutcome.Refused || !accepts(card)) {
             refused(card)
             return null
@@ -566,6 +664,7 @@ class HeldTaskClient(
             drafts[current.key]?.takeIf { attached(it, current) && heldAnswerText(it.text) == checked.text }?.let {
                 drafts[current.key] = it.copy(attempted = it.version)
                 sentDrafts[id] = it.version
+                textChanged(current.key)
             }
         }
         return id
@@ -805,12 +904,12 @@ class HeldTaskClient(
 
     /**
      * Writes a valid transaction's cards in one transaction, with their fences, then applies them
-     * in one step: all, or, when the write fails, none.
+     * in one step: all, or, when the write fails, none; those then show from memory ([unsaved]).
      */
     private fun commit(open: Staged) {
         val listed = open.cards.values.filter { card -> accepts(card).also { if (!it) refused(card) } }
         if (listed.isEmpty()) return
-        store(listed, listed.map { open.tick }) { made ->
+        store(listed, listed.map { open.tick }, open.generation) { made ->
             val kept = made.orEmpty().mapNotNull { (card, outcome, tick) -> applied(card, outcome, open.generation, tick) }
             if (kept.isNotEmpty() && persist == null) committed(kept)
         }
@@ -920,6 +1019,11 @@ class HeldTaskClient(
                 notes[key] = "$outcome $host sent a newer version of this task that this app cannot read."
                 return@forEach
             }
+            // Received, but not saved, so it settles nothing: never "did not send".
+            if (key in unsaved) {
+                notes[key] = if (lastAnswer[key] == true) "Your answer may have reached the agent." else "The task may have resumed."
+                return@forEach
+            }
             if (card != null && !listedSince(card, doubtedAt[key] ?: 0L)) {
                 unlisted[key] = true
                 notes[key] = if (lastAnswer[key] == true) "$host did not send this task when it synced, so whether your answer reached the agent is unknown."
@@ -973,8 +1077,10 @@ class HeldTaskClient(
         }
         cards.values.filter { it.host == host && it.conversation == conversation }.map { it.key }.forEach(::forgetCard)
         val of = { draft: HeldTaskDraft -> draft.card.host == host && draft.card.conversation == conversation }
+        val typed = drafts.filterValues(of).keys + earlierTexts.filterValues { it.any(of) }.keys
         drafts.filterValues(of).keys.forEach { drafts.remove(it) }
         earlierTexts.filterValues { it.any(of) }.keys.forEach { earlierTexts.remove(it) }
+        typed.forEach(::textChanged)
     }
 
     /** Forgets all of [host]: its forgetting, its cache cleared, or its pairing replaced. */
@@ -986,8 +1092,8 @@ class HeldTaskClient(
         cards.keys.filter { it.host == host }.forEach(::forgetCard)
         // Also those noted while a card's write or snapshot was under way, before it was shown.
         unreadable.keys.filter { it.host == host }.forEach { unreadable.remove(it) }
-        drafts.keys.filter { it.host == host }.forEach { drafts.remove(it) }
-        earlierTexts.keys.filter { it.host == host }.forEach { earlierTexts.remove(it) }
+        val typed = (drafts.keys + earlierTexts.keys).filter { it.host == host }
+        typed.forEach { drafts.remove(it); earlierTexts.remove(it); textChanged(it) }
         fresh.remove(host)
         answerHosts.remove(host)
         generations.remove(host)
@@ -1000,8 +1106,8 @@ class HeldTaskClient(
         pending[key]?.let(::finish)
         unsupported.remove(key)
         cards.remove(key); notes.remove(key); uncertain.remove(key); receipts.remove(key); gone.remove(key); unreadable.remove(key)
-        answered.remove(key); lastAnswer.remove(key); conflicts.remove(key)
-        drafts.remove(key); earlierTexts.remove(key)
+        answered.remove(key); lastAnswer.remove(key); conflicts.remove(key); unsaved.remove(key)
+        drafts.remove(key); earlierTexts.remove(key); textChanged(key)
         seen.remove(key); doubtedAt.remove(key); unlisted.remove(key)
     }
 
@@ -1045,5 +1151,11 @@ class HeldTaskClient(
     internal companion object {
         /** How long the app waits for an answer before it doubts the outcome: past the bridge's own 25 s. */
         const val ANSWER_WAIT_MS = 35_000L
+
+        /** How long before a card the phone could not save is written again. */
+        const val UNSAVED_RETRY_MS = 60_000L
     }
 }
+
+/** What a held task's card says when it is shown from memory only ([HeldTaskClient.notSaved]). */
+internal const val HELD_NOT_SAVED = "Not saved on this phone."

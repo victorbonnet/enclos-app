@@ -85,7 +85,7 @@ class SuggestedReplyFilesTest {
             model.outgoing.ended(c.host, "disconnect")
             assertFalse(model.outgoing.waiting(c.id))
             val notice = model.outgoing.notSent[c.id]
-            assertEquals("disconnect", notice)
+            assertEquals(MAY_NOT_HAVE_ARRIVED, notice)
             model.links[c.host] = HostLink.Ended("fixture disconnect")
             model.links[c.host] = HostLink.Connected("fixture-person")
             release.countDown()

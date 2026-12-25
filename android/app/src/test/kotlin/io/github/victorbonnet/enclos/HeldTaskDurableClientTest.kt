@@ -19,7 +19,7 @@ import org.robolectric.RuntimeEnvironment
  * [HeldTaskClient] over the production [Store] (Robolectric's SQLite), with synthetic local
  * events only: a card is shown once it is written with its fence, outcomes apply in the order
  * the writes were asked for, a sync's end waits for the cards before it, a failed write (a
- * test-only SQLite trigger) changes neither the phone's copy nor what is shown, and after a
+ * test-only SQLite trigger) changes nothing kept and shows the card from memory with no action, and after a
  * close and reopen the fence decides before any incoming card. The writes and their callbacks
  * are queued here as AppModel's saving executor and main thread queue them, and run in order.
  */
@@ -49,12 +49,15 @@ class HeldTaskDurableClientTest {
         val sent = mutableListOf<HeldTaskRequest>()
         val dropped = mutableListOf<String>()
         var connected = true
+        /** The whole store unavailable, its fences unread: a database that cannot be opened. */
+        var broken = false
+        val timers = ArrayDeque<() -> Unit>()
         val client = HeldTaskClient(
             send = { sent += it; true }, connected = { connected }, accepts = { true }, changed = { error("saved by persist") },
-            later = { _, _ -> }, resync = { true }, dropped = { dropped += it }, committed = { error("saved by persist") },
+            later = { _, action -> timers += action }, resync = { true }, dropped = { dropped += it }, committed = { error("saved by persist") },
             persist = { cards, done ->
                 writes += {
-                    val outcomes = if (cards.isEmpty()) emptyList() else runCatching { store.heldTasks(cards) }.getOrNull()
+                    val outcomes = if (cards.isEmpty()) emptyList() else if (broken) null else runCatching { store.heldTasks(cards) }.getOrNull()
                     callbacks += { done(outcomes) }
                 }
             },
@@ -384,7 +387,7 @@ class HeldTaskDurableClientTest {
         }
     }
 
-    @Test fun a_failed_write_changes_nothing_shown_or_kept_and_the_kept_card_is_not_current() {
+    @Test fun a_failed_write_changes_nothing_kept_and_shows_the_newer_card_from_memory_with_no_action() {
         val p = pipe()
         p.store.use {
             p.current(held)
@@ -392,20 +395,107 @@ class HeldTaskDurableClientTest {
             val newer = held.copy(revision = 4, stateWire = "released")
             p.live(newer)
             p.drain()
-            assertEquals(held, p.client.cards[held.key])
+            assertEquals(newer, p.client.cards[held.key])
+            assertTrue(p.client.notSaved(newer))
             assertEquals(held, p.kept())
             assertTrue(p.dropped.any { "not kept on the phone" in it })
             // A newer card came that the phone could not keep: the kept one offers nothing.
             assertFalse(p.client.canResume(held))
+            assertFalse(p.client.canResume(newer))
             p.healWrites()
             p.live(newer)
             p.drain()
             assertEquals(newer, p.client.cards[held.key])
+            assertFalse(p.client.notSaved(newer))
             assertEquals(newer, p.kept())
         }
     }
 
-    @Test fun a_failed_snapshot_write_applies_none_of_its_cards() {
+    @Test fun a_card_that_cannot_be_saved_is_shown_but_sends_nothing_until_a_retry_saves_it() {
+        val p = pipe()
+        p.store.use {
+            p.failWrites()
+            p.client.authenticated("mac", answers = true)
+            p.live(held)
+            p.client.synced("mac")
+            p.drain()
+            assertEquals(held, p.client.cards[held.key])
+            assertTrue(p.client.notSaved(held))
+            assertNull(p.kept())
+            assertTrue(p.client.unavailable(held)!!.contains("could not save"))
+            assertTrue(p.client.answerUnavailable(held)!!.contains("could not save"))
+            assertNull(p.client.resume(held))
+            assertNull(p.client.answer(held, HeldTaskAnswer.Text("Ship it")))
+            assertTrue(p.sent.isEmpty())
+            // Still failing: tried again later, once at a time.
+            p.timers.removeFirst()()
+            p.drain()
+            assertTrue(p.client.notSaved(held))
+            assertEquals(1, p.timers.size)
+            p.healWrites()
+            p.timers.removeFirst()()
+            p.drain()
+            assertFalse(p.client.notSaved(held))
+            assertEquals(held, p.kept())
+            assertTrue(p.client.canResume(held))
+            assertTrue(p.timers.isEmpty())
+        }
+    }
+
+    @Test fun an_unsaved_card_older_than_the_fence_sends_nothing_and_goes_once_the_fence_can_judge() {
+        val p = pipe()
+        p.store.use {
+            // The phone kept revision 5, which this client was not given: only the fence knows.
+            p.store.heldTask(held.copy(revision = 5, stateWire = "answered"))
+            p.client.authenticated("mac", answers = true)
+            p.broken = true
+            p.live(held)
+            p.client.synced("mac")
+            p.drain()
+            assertTrue(p.client.notSaved(held))
+            assertNull(p.client.answer(held, HeldTaskAnswer.Text("Again")))
+            p.broken = false
+            p.timers.removeFirst()()
+            p.drain()
+            assertNull("the fence refused it", p.client.cards[held.key])
+            assertFalse(p.client.notSaved(held))
+            assertTrue(p.sent.isEmpty())
+        }
+    }
+
+    @Test fun a_newer_saved_card_or_a_forgotten_host_ends_the_unsaved_one() {
+        val p = pipe()
+        fun fire() {
+            while (p.timers.isNotEmpty()) p.timers.removeFirst()()
+            p.drain()
+        }
+        p.store.use {
+            p.current(held)
+            p.failWrites()
+            val unsaved = held.copy(revision = 4, title = "Second")
+            p.live(unsaved)
+            p.drain()
+            assertTrue(p.client.notSaved(unsaved))
+            p.healWrites()
+            val newest = held.copy(revision = 5, title = "Third")
+            p.live(newest)
+            p.drain()
+            assertEquals(newest, p.client.cards[held.key])
+            assertFalse(p.client.notSaved(newest))
+            // The older card's retry finds nothing to do.
+            fire()
+            assertEquals(newest, p.client.cards[held.key])
+            assertEquals(newest, p.kept())
+            p.failWrites()
+            p.live(held.copy(revision = 6))
+            p.drain()
+            p.client.forget("mac")
+            fire()
+            assertTrue(p.client.cards.isEmpty())
+        }
+    }
+
+    @Test fun a_failed_snapshot_write_keeps_none_of_its_cards_and_makes_none_current() {
         val p = pipe()
         p.store.use {
             p.client.authenticated("mac", snapshots = true)
@@ -416,8 +506,12 @@ class HeldTaskDurableClientTest {
             p.client.received("mac", frame("held_tasks.sync.begin"))
             listOf(held, other).forEachIndexed { i, c -> p.client.received("mac", frame("held_tasks.sync.item").put("index", i).put("held_task", c.json())) }
             p.client.received("mac", frame("held_tasks.sync.end").put("count", 2).put("complete", true))
+            p.client.synced("mac")
             p.drain()
-            assertTrue(p.client.cards.isEmpty())
+            listOf(held, other).forEach {
+                assertTrue(p.client.notSaved(it))
+                assertFalse(p.client.canResume(it))
+            }
             assertNull(p.kept())
         }
     }

@@ -1,0 +1,315 @@
+package io.github.victorbonnet.enclos
+
+import android.app.Application
+import android.content.Context
+import android.content.SharedPreferences
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import androidx.test.core.app.ApplicationProvider
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Unsent text across the app's end (docs/adr/0021), through [AppModel], its private preferences and
+ * its SQLite cache on Robolectric: a second model stands for the app started again. A real process
+ * death is not exercised here.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(application = Application::class)
+class KeptTextTest {
+    private val host = "mac"
+    private val chat = Conversation(host, "lab/main", "c-1")
+    private val home = Conversation(host, "lab/main", "home.lab.main", home = true)
+    private val question = QuestionInfo(host, "q-1", "Choose", listOf("One", "Two"), false, chat.id, chat.agent, QuestionState.Pending, 0)
+    private val card = HeldTask(
+        host = host, agent = "lab/main", conversation = home.id, task = "t_1", title = "Write the report",
+        reason = "Gave up", since = 1_763_000_000, resume = "", stateWire = "held", revision = 3,
+    )
+
+    private val context: Context get() = ApplicationProvider.getApplicationContext<Application>()
+    private fun entries() = context.getSharedPreferences("unsent-text", Context.MODE_PRIVATE).all.keys
+
+    private fun start(): AppModel {
+        // Paired before the model reads its hosts.
+        context.getSharedPreferences("hosts", Context.MODE_PRIVATE).edit().putString("hosts", encodeHosts(listOf(fixtureHost(host)))).commit()
+        return fixtureModel()
+    }
+
+    /** Runs [use] on a model whose cache holds the two conversations. */
+    private fun first(use: (AppModel) -> Unit) {
+        val model = start()
+        try {
+            listOf(chat, home).forEach { c -> model.conversations.add(c); model.field<Store>("store").conversation(c) }
+            use(model)
+            model.flushSaving()
+        } finally { model.endFixture() }
+    }
+
+    private fun again(use: (AppModel) -> Unit) {
+        val model = start()
+        try { use(model); model.flushSaving() } finally { model.endFixture() }
+    }
+
+    @Test fun a_draft_comes_back_in_its_conversation_and_goes_once_sent_and_confirmed() {
+        first { it.outgoing.write(chat.id, "half a thou") }
+        again { model ->
+            assertEquals("half a thou", model.unsent[chat.id])
+            assertNull(model.outgoing.notSent[chat.id])
+            model.outgoing.send(chat.id, host, "half a thou") { "m1" }
+            model.flushSaving()
+            assertEquals("still kept until it is confirmed", 1, entries().size)
+            model.outgoing.shown(chat.id, "half a thou", host)
+            model.flushSaving()
+            assertTrue(entries().isEmpty())
+        }
+        again { assertNull(it.unsent[chat.id]) }
+    }
+
+    @Test fun queued_marker_commits_before_transport() = queuedSend(true)
+
+    @Test fun failed_marker_commit_prevents_transport() = queuedSend(false)
+
+    private fun queuedSend(succeed: Boolean) {
+        first { model ->
+            val prefs = context.getSharedPreferences("unsent-text", Context.MODE_PRIVATE)
+            val committed = AtomicReference<Boolean?>()
+            val observed = object : SharedPreferences by prefs {
+                override fun edit(): SharedPreferences.Editor {
+                    val editor = prefs.edit()
+                    return object : SharedPreferences.Editor by editor {
+                        override fun putString(key: String?, value: String?) = apply { editor.putString(key, value) }
+                        override fun commit(): Boolean {
+                            // Even a failed disk write can change the preferences visible in memory.
+                            if (!succeed) editor.apply()
+                            return (succeed && editor.commit()).also { committed.set(it) }
+                        }
+                    }
+                }
+            }
+            // Hold the real saving executor until the send has queued its write behind the draft.
+            val saving = model.field<ExecutorService>("saving")
+            val queued = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            saving.execute { release.await() }
+            var writes = 0
+            val store = KeptText(observed) { write ->
+                saving.execute(write)
+                if (++writes == 2) queued.countDown()
+            }
+            AppModel::class.java.getDeclaredField("keptText").apply { isAccessible = true }.set(model, store)
+            var committedAtSend: Boolean? = null
+            var markerAtSend: KeptOutgoing? = null
+            val bridge = FakeBridge { frame ->
+                if (frame.getString("type") == "message.send") {
+                    // Let FakeBridge record even a premature send so the observer can count it.
+                    committedAtSend = committed.get()
+                    val fresh = KeptText(prefs) { error("unexpected write") }
+                    markerAtSend = fresh.loaded(fresh.read()).chats.singleOrNull()?.outgoing
+                }
+            }
+            val sendsBeforeRelease = FutureTask {
+                try {
+                    assertTrue("marker write queued", queued.await(5, TimeUnit.SECONDS))
+                    bridge.ofType("message.send").size
+                } finally {
+                    release.countDown()
+                }
+            }
+            Thread(sendsBeforeRelease, "marker observer").start()
+            val error = try {
+                bridge.attach(model, host)
+                model.outgoing.write(chat.id, "ship it")
+                assertTrue(entries().isEmpty())
+                model.send(chat, "ship it")
+            } finally {
+                assertEquals("sends before releasing writer", 0, sendsBeforeRelease.get(6, TimeUnit.SECONDS))
+            }
+            if (succeed) {
+                assertEquals("marker committed before transport", true, committedAtSend)
+                assertEquals(KeptOutgoing("", sends = listOf(KeptSend("ship it"))), markerAtSend)
+            }
+            assertEquals("commit result", succeed, committed.get())
+            assertEquals(if (succeed) 1 else 0, bridge.ofType("message.send").size)
+            assertEquals(succeed, error == null)
+            assertEquals(succeed, model.outgoing.waiting(chat.id))
+            if (!succeed) assertEquals("ship it", model.unsent[chat.id])
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            assertEquals("ship it", model.unsent[chat.id])
+            assertEquals(
+                if (succeed) "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again."
+                else null,
+                model.outgoing.notSent[chat.id],
+            )
+            assertTrue(bridge.ofType("message.send").isEmpty())
+        }
+    }
+
+    @Test fun rejected_transport_leaves_an_ordinary_draft_after_reload() {
+        first { model ->
+            val bridge = FakeBridge().apply { rejectType = "message.send" }
+            bridge.attach(model, host)
+            model.outgoing.write(chat.id, "still here")
+            assertTrue(model.send(chat, "still here") != null)
+            assertFalse(model.outgoing.waiting(chat.id))
+            assertEquals("still here", model.unsent[chat.id])
+        }
+        again { model ->
+            assertEquals("still here", model.unsent[chat.id])
+            assertNull(model.outgoing.notSent[chat.id])
+        }
+    }
+
+    @Test fun disconnect_restores_uncertain_text_once_and_reload_never_sends_it() {
+        first { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            model.outgoing.write(chat.id, "check this")
+            assertNull(model.send(chat, "check this"))
+            model.outgoing.ended(host, "the connection ended")
+            assertEquals("check this", model.unsent[chat.id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, notSentNotice(model.outgoing.notSent[chat.id]!!))
+            assertEquals(1, bridge.ofType("message.send").size)
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            assertEquals("check this", model.unsent[chat.id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, model.outgoing.notSent[chat.id])
+            model.outgoing.shown(chat.id, "check this", host)
+            assertNull(model.unsent[chat.id])
+            assertNull(model.outgoing.notSent[chat.id])
+            assertTrue(bridge.ofType("message.send").isEmpty())
+        }
+    }
+
+    @Test fun a_message_not_confirmed_comes_back_marked_and_is_not_sent_again() {
+        val bridge = FakeBridge()
+        first { model ->
+            bridge.attach(model, host)
+            assertNull(model.send(chat, "ship it"))
+            assertEquals(1, bridge.ofType("message.send").size)
+        }
+        val next = FakeBridge()
+        again { model ->
+            next.attach(model, host)
+            assertEquals("ship it", model.unsent[chat.id])
+            assertEquals(
+                "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again.",
+                model.outgoing.notSent[chat.id],
+            )
+            assertTrue("nothing goes on its own", next.ofType("message.send").isEmpty())
+        }
+    }
+
+    @Test fun a_conversation_never_started_comes_back_as_a_draft_and_goes_when_left() {
+        var id = ""
+        first { model ->
+            id = model.newConversation(Agent(host, "lab/main", "hermes", emptyList()))
+            model.outgoing.write(id, "a first idea")
+        }
+        again { model ->
+            val restored = model.conversations.single { it.id == id }
+            assertEquals("a first idea", model.unsent[id])
+            assertTrue("listed, so it can be found", model.listed(restored))
+            model.left(id)
+            assertFalse(model.conversations.any { it.id == id })
+            model.flushSaving()
+            assertTrue(entries().isEmpty())
+        }
+    }
+
+    @Test fun answers_come_back_for_a_pending_question_and_a_held_task_and_send_nothing() {
+        val picked = QuestionSelection().chooseOther().copy(text = "Neither")
+        first { model ->
+            model.questions.merge(question)
+            model.questions.edit(question, picked)
+            model.heldTasks.merge(card)
+            model.flushSaving()
+            model.heldTasks.edit(card, "Wait for Monday")
+        }
+        again { model ->
+            assertEquals(picked, model.questions.draftFor(question))
+            assertFalse(model.questions.mayNotHaveArrived(question))
+            assertEquals("", model.heldTasks.draftFor(card))
+            assertEquals(HeldTaskEarlier("Wait for Monday", HeldTaskEarlierReason.ConnectionChanged), model.heldTasks.earlier(card))
+            model.questions.merge(question.copy(state = QuestionState.Expired, revision = 1))
+            model.heldTasks.discardEarlier(card)
+            model.flushSaving()
+            assertTrue(entries().isEmpty())
+        }
+    }
+
+    @Test fun answers_sent_and_not_confirmed_come_back_marked() {
+        val bridge = FakeBridge()
+        val picked = QuestionSelection().choose(1, multiple = false)
+        first { model ->
+            bridge.attach(model, host)
+            model.questions.authenticated(host)
+            model.questions.merge(question)
+            model.questions.synced(host)
+            model.questions.edit(question, picked)
+            assertTrue(model.questions.submit(question, picked.answer(question)!!) != null)
+            model.heldTasks.authenticated(host, answers = true)
+            model.heldTasks.merge(card)
+            model.heldTasks.synced(host)
+            model.flushSaving()
+            model.heldTasks.edit(card, "Ship it")
+            assertTrue(model.heldTasks.answer(card, HeldTaskAnswer.Text("Ship it")) != null)
+        }
+        again { model ->
+            assertEquals(picked, model.questions.draftFor(question))
+            assertTrue(model.questions.mayNotHaveArrived(question))
+            assertTrue(model.heldTasks.earlier(card)!!.mayNotHaveArrived)
+            model.questions.edit(question, QuestionSelection().choose(0, multiple = false))
+            assertFalse("a new choice was never sent", model.questions.mayNotHaveArrived(question))
+        }
+    }
+
+    @Test fun text_goes_with_its_conversation_its_host_and_the_cache() {
+        val drops = listOf<(AppModel) -> Unit>(
+            { m -> AppModel::class.java.getDeclaredMethod("removeConversation", ConversationKey::class.java).apply { isAccessible = true }.invoke(m, ConversationKey(host, chat.id)) },
+            { m -> AppModel::class.java.getDeclaredMethod("forget", String::class.java).apply { isAccessible = true }.invoke(m, host) },
+            { m -> m.clearCache() },
+        )
+        drops.forEach { drop ->
+            first { model ->
+                model.questions.merge(question)
+                model.questions.edit(question, QuestionSelection().choose(0, multiple = false))
+                model.outgoing.write(chat.id, "private")
+                model.flushSaving()
+                assertEquals(2, entries().size)
+                drop(model)
+                model.flushSaving()
+                assertTrue(entries().isEmpty())
+            }
+            // The next round starts with no record of the deletion.
+            context.deleteDatabase("conversations.db")
+        }
+    }
+
+    @Test fun text_with_no_place_any_more_and_an_unreadable_entry_are_dropped() {
+        context.getSharedPreferences("unsent-text", Context.MODE_PRIVATE).edit()
+            .putString("chat/mac/gone", JSONObject().put("host", host).put("conversation", "gone").put("agent", "lab/main").put("draft", false)
+                .put("text", "x").put("sends", org.json.JSONArray()).toString())
+            .putString("question/mac/q-9", "{").commit()
+        again { model ->
+            assertNull(model.unsent["gone"])
+            assertFalse(model.conversations.any { it.id == "gone" })
+            model.flushSaving()
+            assertTrue(entries().isEmpty())
+        }
+    }
+}

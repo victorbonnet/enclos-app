@@ -66,6 +66,7 @@ fun HeldTaskCard(client: HeldTaskClient, card: HeldTask, onViewTask: (() -> Unit
                 Text("Held task · ${card.task}", style = Type.small, color = p.textMuted, modifier = Modifier.weight(1f, fill = false))
                 StatusTag("Answered", emphasized = true)
             }
+            if (client.notSaved(card)) Text(HELD_NOT_SAVED, style = Type.small, color = p.text)
             SelectionContainer { Text(card.ask?.decision ?: card.title, style = Type.name, color = p.text) }
             Text(client.status(card), style = Type.body, color = p.text)
             // The answer is the agent's turn now (enclos ADR 0073): it waits on the agent, not on you.
@@ -78,6 +79,7 @@ fun HeldTaskCard(client: HeldTaskClient, card: HeldTask, onViewTask: (() -> Unit
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         // The runtime wrote all that follows; this line is the app's.
         Text(if (card.resumable) HELD_TASK_FRAME else "Held task", style = Type.small, color = p.textMuted)
+        if (client.notSaved(card)) Text(HELD_NOT_SAVED, style = Type.small, color = p.text)
         SelectionContainer { Text(card.title, style = Type.name, color = p.text) }
         SelectionContainer { Text(card.reason, style = Type.body, color = p.text,
             maxLines = if (reasonUnfolded || (card.reason.length <= 180 && card.reason.count { it == '\n' } < 3)) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis) }
