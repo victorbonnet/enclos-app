@@ -1802,6 +1802,12 @@ internal fun TaskLineItem(
     }
 }
 
+/** A composer refusal as shown: its own closing punctuation, or a period added when it has none. */
+internal fun refusalSentence(why: String): String {
+    val end = why.trimEnd()
+    return if (end.endsWith('.') || end.endsWith('!') || end.endsWith('?') || end.endsWith('…')) end else "$end."
+}
+
 /** One conversation with one agent: messages both ways, and what the agent sent on its own. */
 @Composable
 fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit = {}, back: () -> Unit) {
@@ -2028,7 +2034,7 @@ fun ConversationScreen(model: AppModel, id: String, openVoice: (String) -> Unit 
             // Not connected: write, but nothing goes until the host is back. A
             // message the bridge did not get is back in the field, saying so; one
             // that could not go (too long) stays, saying why.
-            val notSent = model.outgoing.notSent[id]?.let { "Not sent: $it." }
+            val notSent = model.outgoing.notSent[id]?.let { "Not sent: ${refusalSentence(it)}" }
             val away = if (live) null else "Not connected to ${conversation.host}: send once it's back."
             // Voice mode, where the agent takes spoken turns and a message can go: one tap asks for the
             // microphone if the person has not given it, then opens it at once; the voice view follows
