@@ -149,8 +149,9 @@ class DirectStateLaunchTest {
         assertState("Update available")
     }
 
-    @Test fun ignoredWhenNotDebuggable() = launch("Success.restarted", debuggable = false) {
+    @Test fun restoredRestartIgnoredWhenNotDebuggable() = launch("Restored.restarted", debuggable = false) {
         assertState("Update available")
         assertNoText(keptAfterRestart)
+        assertNoText("Update failed. The host confirmed restoration of the previous Enclos binary and host state database.")
     }
 }
