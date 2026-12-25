@@ -105,6 +105,11 @@ import java.util.concurrent.TimeUnit
  * runs on the same fixture and saves two of its states as the display's
  * pixels, for app issue #246; it keeps its PNGs for retrieval.
  *
+ * Another, [stopped_sandbox_agent_row_native_ui_over_simulated_model], runs
+ * on the same fixture with one host, sandbox and agent of its own, for app
+ * PR #283: a stopped sandbox's agent row against the work its runtime
+ * reports, in the Agents view and on the sandbox page. It saves no pixels.
+ *
  * Not covered: the authenticated transport, sync and ordering, event
  * delivery, the no-host and large-text screens, edge-to-edge insets (the test
  * Activity is not MainActivity's window), rotation, process death, TalkBack
@@ -301,13 +306,17 @@ class AgentsWorkingCountSimulatedModelTest {
     }
 
     /** No connection was opened or asked for: the model holds none, is not in the foreground, and the production HTTP client made no call. */
-    private fun assertNoConnection(owned: Owned, s: Synthetic, stage: String) {
+    private fun assertNoConnection(owned: Owned, s: Synthetic, stage: String) =
+        assertNothingOpened(owned, stage, mapOf(s.host to HostLink.Connected("simulated-person")))
+
+    /** [assertNoConnection] with the synthetic [links] the stage expects: set in the model by the test, never by a connection. */
+    private fun assertNothingOpened(owned: Owned, stage: String, links: Map<String, HostLink>) {
         val model = owned.model!!
         onMain {
             setup(model.privateField<Map<*, *>>("connections").isEmpty()) { "$stage: the model holds a connection: ${model.privateField<Map<*, *>>("connections").keys}" }
             setup(!model.privateField<Boolean>("foreground")) { "$stage: the model is in the foreground" }
             setup(model.privateField<Map<*, *>>("failures").isEmpty()) { "$stage: the model counted connection failures" }
-            setup(model.links.toMap() == mapOf(s.host to HostLink.Connected("simulated-person"))) { "$stage: links ${model.links.toMap()}" }
+            setup(model.links.toMap() == links) { "$stage: links ${model.links.toMap()}" }
         }
         owned.assertClientIdle(stage)
     }
@@ -496,6 +505,182 @@ class AgentsWorkingCountSimulatedModelTest {
             runCatching { evidence.capture(ui, "failure") }.onFailure { t.addSuppressed(it) }
             throw t
         }
+    }
+
+    // ---- PR #283: a stopped sandbox's agent row against the work its runtime reports
+
+    /** Synthetic names only, unique to the run: no key, no secret, no real host, sandbox, agent or task. */
+    private class StoppedRow(val nonce: String) {
+        val host = "sim-stopped-$nonce"
+        val sandbox = "simlab-$nonce"
+        val agent = "$sandbox/simagent-$nonce"
+        val address = "$host/$agent"
+        val label = "Simulated Worker $nonce"
+        val task = "t-$nonce-stopped"
+        val taskTitle = "Simulated task $nonce"
+        val connected: Map<String, HostLink> = mapOf(host to HostLink.Connected("simulated-person"))
+        val ended: Map<String, HostLink> = mapOf(host to HostLink.Ended("simulated end, no transport"))
+    }
+
+    /**
+     * NATIVE UI OVER A SIMULATED MODEL, for app PR #283 (docs/spec.md, An
+     * agent's row: a stopped sandbox's agent row shows `stopped` unless the
+     * connected runtime reports work for that agent; a cached task alone
+     * cannot override it): one synthetic host, sandbox and agent, on the
+     * production [Screens] composition and its [AgentListRow], first in the
+     * Agents view, then on the sandbox page reached through the production
+     * route (the sandbox heading's own click). On each surface: stopped with a
+     * kept task and no activity; runtime activity while the sandbox still
+     * reads stopped; activity cleared (stopped again, the task still kept);
+     * activity again; paused while it lasts; the link set to Ended while it
+     * lasts (`not known`); [HostLink.Connected] set again (the activity shows);
+     * activity cleared (stopped).
+     *
+     * The same isolated model, Activity, refusals and give-back as
+     * [working_count_native_ui_over_simulated_connected_model]. Every state
+     * is set in the model by the test: the pause row, the link and the
+     * activity (through the production [Activities.received]). Setting
+     * [HostLink.Ended] then [HostLink.Connected] is a presentation check, not
+     * a disconnection or a reconnect: the model's own end-of-connection path
+     * (which drops pause state and activity) does not run. No bridge,
+     * socket, pairing, sync, sandbox lifecycle, pause request or transport is
+     * involved; after every step the model holds no connection, is not in the
+     * foreground and counted no failure, and the bridge client is idle.
+     *
+     * Not covered: a pending message alone (the model's `awaiting` has no
+     * public seam, and none is added); typing and unfinished tool steps as
+     * override inputs; MainActivity's own route, lock and insets; real
+     * disconnection, reconnection, pause or sandbox stop; a physical phone.
+     */
+    @Test
+    @SdkSuppress(minSdkVersion = 30)
+    fun stopped_sandbox_agent_row_native_ui_over_simulated_model() =
+        withOwnedModel(
+            "STOPPED-SANDBOX AGENT ROW OVER SIMULATED MODEL, PR #283 (not transport, reconnect, pause or sandbox lifecycle evidence)",
+            "stopped-row scenario",
+        ) { owned ->
+            val s = StoppedRow(owned.nonce)
+            seedStopped(owned.model!!, s)
+            assertStoppedPreconditions(owned, s)
+            owned.launch { model -> EnclosTheme(dark = false) { CompositionLocalProvider(LocalAgentPictures provides model.agentImages.pictures) { Screens(model) { _, _ -> } } } }
+            stoppedScenario(owned, s)
+            assertNothingOpened(owned, "after the stopped-row scenario", s.connected)
+        }
+
+    /** A synthetic `pause.state` for [s]'s host: its sandbox's lifecycle `stopped`, [paused] or not. */
+    private fun pauseState(s: StoppedRow, paused: Boolean) = HostPauseState(
+        paused = paused, partly = false, waiting = null, since = null, by = null, revision = 1,
+        sandboxes = mapOf(s.sandbox to SandboxPauseRow(s.sandbox, paused, "stopped")),
+    )
+
+    private fun taskDoing(s: StoppedRow) = JSONObject().put("kind", "task").put("task", s.task)
+
+    /** On the main thread: a paired host marked connected, its one agent, its sandbox stopped, and a running task the phone keeps for the agent. */
+    private fun seedStopped(model: AppModel, s: StoppedRow) = onMain {
+        val now = System.currentTimeMillis() / 1000
+        // In memory only: Hosts is not written, and no connection exists for it.
+        model.paired.add(Host(s.host, "https://${s.host}.invalid", ByteArray(32), "d-${s.host}", ByteArray(0), "simulated-${s.nonce}", ByteArray(0)))
+        model.links[s.host] = HostLink.Connected("simulated-person")
+        model.agents.add(Agent(s.host, s.agent, "hermes", listOf("typing", "activity", "tasks"), displayName = s.label))
+        model.pause.states[s.host] = pauseState(s, paused = false)
+        model.tasks.received(AgentTask(s.host, s.task, s.taskTitle, s.agent, null, null, TaskState.Running, now - 120, null))
+    }
+
+    private fun assertStoppedPreconditions(owned: Owned, s: StoppedRow) {
+        val model = owned.model!!
+        onMain {
+            setup(model.getApplication<Application>() === owned.data) { "the model's application is not the test's isolated data" }
+            setup(model.paired.map { it.name } == listOf(s.host)) { "paired: ${model.paired.map { it.name }}" }
+            setup(model.agents.map { it.address } == listOf(s.address)) { "agents: ${model.agents.map { it.address }}" }
+            setup(model.connected(s.host)) { "${s.host} not shown connected" }
+            setup(model.currentTasks(model.agents.single()).isEmpty()) { "a current task shown with no activity" }
+        }
+        assertStoppedModel(model, s, "seeded", sandbox = "stopped", activity = false)
+        assertNothingOpened(owned, "after seeding", s.connected)
+        note("preconditions: 1 host (simulated Connected), 1 agent, its sandbox stopped, 1 running task kept, no activity")
+    }
+
+    /** What the test set in the model: the sandbox reads [sandbox] by the production rule (the link aside), the task is kept, and the activity is held or not. */
+    private fun assertStoppedModel(model: AppModel, s: StoppedRow, step: String, sandbox: String, activity: Boolean) = onMain {
+        val listed = model.sandboxesOf(s.host).firstOrNull { it.name == s.sandbox }?.state
+        val reads = sandboxAgentRowStatus(model.pause.states[s.host], listed, s.sandbox)
+        setup(reads == sandbox) { "$step: the sandbox reads $reads, not $sandbox" }
+        setup(model.tasks[TaskKey(s.host, s.sandbox, s.task)]?.state == TaskState.Running) { "$step: the kept task: ${model.tasks[TaskKey(s.host, s.sandbox, s.task)]}" }
+        setup((model.activityOf(s.address) != null) == activity) { "$step: activity ${model.activityOf(s.address)}, expected held=$activity" }
+    }
+
+    /** [s]'s one row on the surface shown reads [status], and none of the other statuses; the current-task disclosure shown or not. */
+    private fun assertAgentRow(ui: Ui, s: StoppedRow, surface: String, step: String, status: String, disclosure: Boolean) {
+        val shown = ui.waitNode("$surface ($step): ${s.label}'s row reading '$status'") { row(it, s.label) && status in it.texts }
+        assertEquals("SIMULATED-MODEL FAIL ($surface, $step): rows for ${s.label}", 1, ui.nodes().count { row(it, s.label) })
+        ROW_STATUSES.filter { it != status }.forEach { other ->
+            assertFalse("SIMULATED-MODEL FAIL ($surface, $step): '$other' shown with '$status': ${shown.texts}", other in shown.texts)
+        }
+        val toggle = "Show current tasks for ${s.label}"
+        if (disclosure) ui.waitNode("$surface ($step): $toggle") { it.visible && it.desc == toggle }
+        else assertTrue("SIMULATED-MODEL FAIL ($surface, $step): '$toggle' shown", ui.nodes().none { it.visible && it.desc == toggle })
+        note("$surface, $step: ${s.label} reads '$status', current-task disclosure ${if (disclosure) "shown" else "absent"}")
+    }
+
+    private fun stoppedScenario(owned: Owned, s: StoppedRow) {
+        val ui = owned.ui
+
+        // The Agents view.
+        ui.tap("Agents tab", detail = { "${ui.dump()}; ${agentsTabGeometry(ui.nodes())}" }) {
+            AgentsTabGeometry.accepts(it, target.resources.displayMetrics.widthPixels, target.resources.displayMetrics.heightPixels)
+        }
+        ui.waitNode("Agents search") { it.visible && it.desc == "Search sandboxes and agents" }
+        stoppedTransitions(owned, s, "Agents", disclosure = true)
+
+        // The sandbox page, through the production route: the sandbox heading's own click in the Agents view.
+        ui.clickUnique("${s.sandbox} heading") { it.clickable && it.clickLabel == "Open ${s.sandbox}" }
+        ui.waitNode("the sandbox page's agents heading") { it.visible && "Agents · 1" in it.texts }
+        ui.waitGone("the Agents view left") { it.desc == "Search sandboxes and agents" }
+        // The sandbox page offers no current-task disclosure (app issue #284).
+        stoppedTransitions(owned, s, "sandbox page", disclosure = false)
+
+        assertSame("SIMULATED-MODEL FAIL: the Activity changed", owned.activity, onMain { owned.resumed() })
+        note("stopped-row scenario done: same activity ${System.identityHashCode(owned.activity)}, model ${System.identityHashCode(owned.model)}, pid ${Process.myPid()}")
+    }
+
+    /** The steps on one surface, from and back to: stopped, connected, the task kept, no activity. [disclosure]: the surface offers the current-task disclosure. */
+    private fun stoppedTransitions(owned: Owned, s: StoppedRow, surface: String, disclosure: Boolean) {
+        val ui = owned.ui
+        val model = owned.model!!
+        val working = "working on a task"
+        fun at(step: String, sandbox: String, activity: Boolean, links: Map<String, HostLink>, status: String, tasks: Boolean) {
+            assertStoppedModel(model, s, "$surface, $step", sandbox, activity)
+            assertAgentRow(ui, s, surface, step, status, tasks)
+            assertNothingOpened(owned, "$surface, $step", links)
+        }
+        fun now() = System.currentTimeMillis() / 1000
+
+        // 1. Stopped, a running task kept, no runtime work: stopped.
+        at("1 stopped, task kept, no activity", "stopped", false, s.connected, "stopped", false)
+        // 2. Runtime activity while the sandbox still reads stopped: the activity overrides stopped.
+        onMain { model.activities.received(s.host, activity(s.agent, taskDoing(s), now() - 30)) }
+        at("2 activity while stopped", "stopped", true, s.connected, working, disclosure)
+        // 3. Activity cleared: stopped again, though the task is still kept.
+        onMain { model.activities.received(s.host, activity(s.agent, null, 0)) }
+        at("3 activity cleared, task kept", "stopped", false, s.connected, "stopped", false)
+        // 4. Activity again.
+        onMain { model.activities.received(s.host, activity(s.agent, taskDoing(s), now())) }
+        at("4 activity again", "stopped", true, s.connected, working, disclosure)
+        // 5. Paused while the activity lasts: paused.
+        onMain { model.pause.states[s.host] = pauseState(s, paused = true) }
+        at("5 paused while activity lasts", "paused", true, s.connected, "paused", false)
+        // 6. Not paused, stopped, the link set to Ended while the activity lasts: not known. Set by the test: no disconnection.
+        onMain {
+            model.pause.states[s.host] = pauseState(s, paused = false)
+            model.links[s.host] = s.ended.getValue(s.host)
+        }
+        at("6 link set Ended while activity lasts", "stopped", true, s.ended, "not known", false)
+        // 7. Connected set again while the activity lasts: the activity shows. Set by the test: no reconnect.
+        onMain { model.links[s.host] = s.connected.getValue(s.host) }
+        at("7 Connected set again while activity lasts", "stopped", true, s.connected, working, disclosure)
+        // 8. Activity cleared: stopped, the task alone kept.
+        onMain { model.activities.received(s.host, activity(s.agent, null, 0)) }
+        at("8 activity cleared, task kept", "stopped", false, s.connected, "stopped", false)
     }
 
     /**
@@ -1056,6 +1241,8 @@ class AgentsWorkingCountSimulatedModelTest {
         const val HELD = "Shown while Working only is on"
         /** After the idle check, before a capture: Compose's animations (a few hundred ms) are over. */
         const val CAPTURE_SETTLE_MS = 1_000L
+        /** The statuses an agent row can read in the stopped-row scenario: exactly one is shown at each step. */
+        val ROW_STATUSES = listOf("working on a task", "working", "stopped", "paused", "not known", "no message yet")
         /** The app's folders the model's stores live in (preferences, database, caches), checked as before after the run. */
         val APP_FOLDERS = listOf("shared_prefs", "databases", "cache")
     }
