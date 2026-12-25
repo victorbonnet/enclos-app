@@ -5,6 +5,8 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -21,8 +23,9 @@ import org.robolectric.annotation.Config
 /**
  * #291: a suggested reply the phone cannot hand to the connection shows the person one
  * refusal, with one `Not sent:` prefix and one closing mark, and leaves their own draft in
- * the field. The production [ConversationScreen] over the production [AppModel.sendSuggested],
- * with an unrelated draft already typed. JVM on Robolectric: not a phone.
+ * the field. The production [ConversationScreen] and the suggested-reply buttons over the
+ * production [AppModel.sendSuggested], tapped for real, with an unrelated draft already typed.
+ * JVM on Robolectric: not a phone.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(application = Application::class, qualifiers = "w400dp-h800dp")
@@ -72,20 +75,22 @@ class SuggestedReplyRefusedSaveTest {
         compose.onAllNodesWithText("Not sent:", substring = true).fetchSemanticsNodes()
             .map { it.config[SemanticsProperties.Text].single().text }
 
-    private fun tapReply(): String? {
+    /** Shows the conversation and taps the offered reply, as the person does. */
+    private fun tapReply() {
         show()
         assertEquals(draft, field())
-        return compose.runOnIdle { model.sendSuggested(conversation, line, reply) }
+        compose.onNodeWithText(reply).performClick()
+        compose.waitForIdle()
     }
 
     @Test
     fun a_reply_that_cannot_be_saved_shows_one_refusal_and_keeps_the_draft() {
-        assertNotNull(tapReply())
-        compose.waitForIdle()
+        tapReply()
 
-        // One prefix, one reason and one closing period. On the base revision the restoration
-        // handed a prefixed reason to the notice formatter, which showed it twice:
-        // "Not sent: Not sent: not connected to fixture-host. Your message is still here.".
+        // One prefix, one reason and one closing period, once on the screen. On the base revision
+        // the restoration handed a prefixed reason to the notice formatter, and the buttons said
+        // it again: "Not sent: Not sent: not connected to fixture-host. Your message is still
+        // here." above the field, and the same line once more under the buttons.
         assertEquals(
             listOf("Not sent: not connected to $host. Your message is still here."),
             notices(),
@@ -99,7 +104,7 @@ class SuggestedReplyRefusedSaveTest {
     @Test
     fun the_text_kept_in_the_field_still_goes_once_the_host_answers() {
         tapReply()
-        compose.waitForIdle()
+        assertNotNull(model.outgoing.notSent[id])
 
         val bridge = FakeBridge()
         bridge.attach(model, host)
@@ -116,7 +121,7 @@ class SuggestedReplyRefusedSaveTest {
         val bridge = FakeBridge()
         bridge.attach(model, host)
 
-        assertNull(tapReply())
+        tapReply()
 
         assertEquals(listOf(reply), bridge.ofType("message.send").map { it.getString("text") })
         assertEquals(draft, field())

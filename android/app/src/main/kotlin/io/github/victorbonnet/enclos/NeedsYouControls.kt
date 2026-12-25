@@ -376,7 +376,12 @@ fun SuggestedReplyButtons(model: AppModel, conversation: Conversation, line: Lin
     if (replies.isEmpty()) return
     var error by remember(line.seq) { mutableStateOf<String?>(null) }
     val enabled = model.connected(conversation.host) && !model.outgoing.waiting(conversation.id)
-    ReplyChoices(replies, enabled) { error = model.sendSuggested(conversation, line, it) }
+    ReplyChoices(replies, enabled) { reply ->
+        val why = model.sendSuggested(conversation, line, reply)
+        // One refusal, in one place: when the restoration put it above the field, it is not said
+        // again here. A refusal that leaves the field alone (this reply is gone) is said here.
+        error = why?.takeIf { it != model.outgoing.notSent[conversation.id] }
+    }
     error?.let { Text(it, style = Type.small, color = palette.textMuted) }
 }
 
