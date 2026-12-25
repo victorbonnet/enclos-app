@@ -138,6 +138,8 @@ private data class Scenario(
     val retained: Boolean = false,
     /** Where a loading check returns; null when the selector opened it, so it stays loading. */
     val checkReturn: Stage? = null,
+    /** The person acknowledged the Unknown manual retry warning; local presentation only, the operation is unchanged. */
+    val retryWarningAcknowledged: Boolean = false,
 ) {
     // Track changes are modelled only from the original Release build; elsewhere the radios are read-only.
     val canSelectTrack get() =
@@ -175,6 +177,7 @@ private data class Scenario(
             devWarning = false,
             retained = false,
             checkReturn = null,
+            retryWarningAcknowledged = false,
         )
     }
 
@@ -187,7 +190,10 @@ private data class Scenario(
     )
 
     /** Simulated restart: only this in-memory fake record survives; nothing is written to the phone. */
-    fun restarted() = copy(retained = true, devWarning = false, checkReturn = null)
+    fun restarted() = copy(retained = true, devWarning = false, checkReturn = null, retryWarningAcknowledged = false)
+
+    /** Clears only the local warning; stage, snapshot and the fake operation stay as they were. */
+    fun acknowledgeRetryWarning() = copy(retryWarningAcknowledged = true)
 
     fun advance(from: Stage, reviewed: Preview): Scenario = when {
         stage != from -> this
@@ -404,7 +410,16 @@ private fun HostUpdatePrototype() {
             if (stage == Stage.Checking) {
                 LaunchedEffect(stage) { kotlinx.coroutines.delay(900); moveTo(Stage.Unknown) }
             }
-            if (stage == Stage.Unknown) ActionButton("Check operation again") { moveTo(Stage.Checking) }
+            if (stage == Stage.Unknown) {
+                ActionButton("Check operation again") { moveTo(Stage.Checking) }
+                if (!scenario.retryWarningAcknowledged) {
+                    Text("Proposed manual retry warning · fake data", style = Type.label, color = p.accent)
+                    Text("The earlier operation $FAKE_OPERATION may still finish on the host. Acknowledging this warning only clears it from this screen: it does not erase the earlier operation or show that it stopped. A new attempt would need a fresh preview, an explicit confirmation and a new operation identity.", style = Type.small, color = p.text)
+                    ActionButton("Acknowledge warning") { scenario = scenario.acknowledgeRetryWarning() }
+                } else {
+                    Text("Warning acknowledged on this screen only · operation $FAKE_OPERATION is still unknown. Mock flow · fake data.", style = Type.small, color = p.textMuted)
+                }
+            }
             if (stage == Stage.Success) {
                 Text("research · Proxy and runtime restarted and are running.", style = Type.body, color = p.text)
                 Text("ops · Proxy and runtime remained stopped.", style = Type.body, color = p.text)
