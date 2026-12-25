@@ -65,7 +65,10 @@ object PushSetup {
         if (!configured || FirebaseApp.getApps(context).isEmpty()) return
         FirebaseMessaging.getInstance().token
             .addOnSuccessListener { PushTokens.save(context, it) }
-            .addOnFailureListener { Log.w("enclos", "no FCM token: ${it.javaClass.simpleName}") }
+            .addOnFailureListener {
+                Log.w("enclos", "no FCM token: ${it.javaClass.simpleName}")
+                PushTokens.missing()
+            }
     }
 }
 
@@ -79,6 +82,20 @@ object PushTokens {
     /** Told of a new token while the app's model lives. */
     @Volatile
     var changed: ((String) -> Unit)? = null
+
+    /** Whether Firebase last failed to give one; not so while it is still asked. */
+    @Volatile
+    var missed = false
+        private set
+
+    /** Told that [missed] changed while the app's model lives. */
+    @Volatile
+    var missedChanged: (() -> Unit)? = null
+
+    fun missing() {
+        missed = true
+        missedChanged?.invoke()
+    }
 
     private fun prefs(context: Context) = context.getSharedPreferences("push", Context.MODE_PRIVATE)
 
@@ -95,12 +112,15 @@ object PushTokens {
     }
 
     fun save(context: Context, token: String) {
-        if (current(context) == token) return
-        prefs(context).edit {
-            putString("token", token)
-            putString("sender", BuildConfig.FIREBASE_SENDER_ID)
+        missed = false
+        if (current(context) != token) {
+            prefs(context).edit {
+                putString("token", token)
+                putString("sender", BuildConfig.FIREBASE_SENDER_ID)
+            }
+            changed?.invoke(token)
         }
-        changed?.invoke(token)
+        missedChanged?.invoke()
     }
 }
 
@@ -131,6 +151,9 @@ object Notifier {
             lastShown = { host, conversation ->
                 Push.shownKey(host, conversation).takeIf(prefs::contains)?.let { prefs.getLong(it, 0) }
             },
+            decisionShown = { host, conversation ->
+                DecisionAlerts.shownKey(host, conversation).takeIf(prefs::contains)?.let { prefs.getLong(it, 0) }
+            },
             unwrapFailed = { _, e -> Log.w("enclos", "a host's push key could not be unwrapped: ${e.javaClass.simpleName}") },
         )
         when (decision) {
@@ -139,7 +162,12 @@ object Notifier {
             // (notifications refused) is no reason to drop the next.
             // A reminder never advances a conversation's last shown `seq` (enclos ADR 0080).
             is PushDecision.Show -> if (decision.preview.reminder) showReminder(context, decision.preview.host)
-            else if (show(context, decision.preview)) {
+            else if (decision.preview.decision) {
+                val shown = decision.preview
+                if (DecisionNotifier.show(context, shown) && shown.conversation.isNotEmpty()) {
+                    prefs.edit { putLong(DecisionAlerts.shownKey(shown.host, shown.conversation), shown.seq) }
+                }
+            } else if (show(context, decision.preview)) {
                 prefs.edit { putLong(Push.shownKey(decision.preview.host, decision.preview.conversation), decision.preview.seq) }
             }
         }
@@ -159,12 +187,7 @@ object Notifier {
             Log.w("enclos", "reminder not shown: notifications are off for the app")
             return false
         }
-        val channel = Push.reminderChannel(host)
-        manager.createNotificationChannel(
-            NotificationChannel(channel, "Needs you on $host", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "Reminders of decisions waiting on you, on $host"
-            },
-        )
+        val channel = DecisionNotifier.needsYouChannel(manager, host)
         val open = Intent(context, MainActivity::class.java)
             .setAction(OPEN_NEEDS_YOU)
             .setData(Uri.Builder().scheme("enclos-notification").authority(host).appendPath("needs-you").build())
@@ -240,8 +263,9 @@ object Notifier {
         return true
     }
 
-    /** Takes away the notification of a conversation the person opened. */
+    /** Takes away the notifications of a conversation the person opened: its messages' and its decisions'. */
     fun cancel(context: Context, host: String, conversation: String) {
+        DecisionNotifier.opened(context, host, conversation)
         context.getSystemService(NotificationManager::class.java)?.cancel(host, Push.notificationId(conversation))
     }
 
@@ -257,9 +281,9 @@ object Notifier {
      */
     fun forget(context: Context, host: String) {
         val prefs = prefs(context)
-        prefs.edit { prefs.all.keys.filter { it.startsWith(Push.shownPrefix(host)) }.forEach { remove(it) } }
+        prefs.edit { prefs.all.keys.filter { it.startsWith(Push.shownPrefix(host)) || it.startsWith(DecisionAlerts.shownPrefix(host)) }.forEach { remove(it) } }
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
-        manager.activeNotifications.filter { it.tag == host }.forEach { manager.cancel(host, it.id) }
+        manager.activeNotifications.filter { it.tag == host || it.tag == DecisionAlerts.tag(host) }.forEach { manager.cancel(it.tag, it.id) }
         manager.notificationChannels.filter { it.id.startsWith(Push.channelPrefix(host)) || it.id == Push.reminderChannel(host) }.forEach {
             manager.deleteNotificationChannel(it.id)
         }
