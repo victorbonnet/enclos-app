@@ -189,14 +189,30 @@ class TaskEventsTest {
     }
 
     @Test
+    fun runtime_bursts_leave_the_inbox_age_and_unread_count_alone() {
+        val reply = Line(1, "agent", "Ready", "reply", 10)
+        val task = lineIn(fixture("to_device_message_task_event")).copy(seq = 2, time = 30)
+        val status = Line(3, "agent", "Online", "status", 40)
+        val burst = listOf(reply, task, status)
+        assertEquals(10L, inboxLine(burst)?.time)
+        assertEquals(0, unreadAmong(burst, 1))
+        assertNull(inboxLine(listOf(task, status)))
+        // Text alone cannot tell a routine result from a request for help.
+        val notify = Line(4, "agent", "Online", "notify", 50)
+        assertEquals(notify, inboxLine(burst + notify))
+        assertEquals(1, unreadAmong(burst + notify, 1))
+    }
+
+    @Test
     fun the_inbox_previews_and_last_active_leave_a_task_line_out() {
         val said = Line(41, "agent", "On it.", "reply", 1_763_164_700)
         val status = Line(42, "agent", "Gateway online", "status", 1_763_164_750)
         val task = lineIn(fixture("to_device_message_task_event"))
         assertEquals(said, previewOf(listOf(said, status, task)))
         assertEquals(1_763_164_700L, lastSpoke(listOf(said, status, task)))
-        // With nothing else, the preview is the task line, and the agent has not spoken.
-        assertEquals(task, previewOf(listOf(task)))
+        // Even without a reply, runtime activity stays out of the preview.
+        assertNull(previewOf(listOf(status, task)))
+        assertNull(previewOf(listOf(status)))
         assertNull(lastSpoke(listOf(task)))
         assertNull(previewOf(emptyList()))
         // Its text fallback is the agent's message, as before task lines.

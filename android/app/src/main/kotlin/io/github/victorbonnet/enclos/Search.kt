@@ -115,7 +115,7 @@ data class AgentEntry(
     val photo: PhotoKey? = null,
 )
 
-private val Conversation.address get() = "$host/$agent"
+internal val Conversation.address get() = "$host/$agent"
 
 /** How many of an agent's conversations show under it, Home aside, before "more". */
 const val RECENT = 5

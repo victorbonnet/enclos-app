@@ -326,8 +326,12 @@ val Line.status: Boolean get() = kind == "status"
 internal fun unreadAmong(lines: List<Line>, read: Long, quietHold: (Line) -> Boolean = { false }): Int =
     lines.count { it.from == "agent" && !it.quiet && it.seq > read && !quietHold(it) }
 
-/** The message the inbox previews among [lines]: the last one that is not [quiet], else the last one. */
-internal fun previewOf(lines: List<Line>): Line? = chatLines(lines).let { shown -> shown.lastOrNull { !it.quiet } ?: shown.lastOrNull() }
+/** Structured runtime activity stays searchable but never supplies an inbox preview or its age.
+ * Raw voice turns count here because [chatLines] represents a call at its last turn. */
+internal fun inboxLine(lines: List<Line>): Line? =
+    lines.lastOrNull { !it.status && !it.taskLine && (!it.unshown || it.inVoice) }
+
+internal fun previewOf(lines: List<Line>): Line? = inboxLine(chatLines(lines))
 
 /** When the agent last spoke among [lines], in seconds since the Unix epoch: its last message that is not [quiet], if it has a time. */
 internal fun lastSpoke(lines: List<Line>): Long? = lines.lastOrNull { it.from == "agent" && !it.quiet }?.time?.takeIf { it > 0 }
@@ -1190,7 +1194,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         return unreadAmong(history, lastRead[conversation] ?: 0, compactIntroductions(home, history))
     }
 
-    /** The last locally previewable line, with the usual fallback for status and task events. */
+    /** Use the same team-wait exclusions as the preview, without building call summaries to sort. */
+    internal fun inboxTime(conversation: Conversation): Long? {
+        val history = lines[conversation.id].orEmpty()
+        val latest = inboxLine(history) ?: return null
+        if (latest.heldTask == null) return latest.time
+        return conversationPreview(conversation)?.time
+    }
+
+    /** The last locally previewable line. */
     internal fun conversationPreview(conversation: Conversation): Line? {
         val history = lines[conversation.id].orEmpty()
         val compact = compactIntroductions(conversation, history)
