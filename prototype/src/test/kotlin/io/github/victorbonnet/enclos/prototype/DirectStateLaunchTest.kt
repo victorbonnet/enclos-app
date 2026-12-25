@@ -149,6 +149,11 @@ class DirectStateLaunchTest {
         assertState("Update available")
     }
 
+    @Test fun ignoredWhenNotDebuggable() = launch("Success.restarted", debuggable = false) {
+        assertState("Update available")
+        assertNoText(keptAfterRestart)
+    }
+
     @Test fun restoredRestartIgnoredWhenNotDebuggable() = launch("Restored.restarted", debuggable = false) {
         assertState("Update available")
         assertNoText(keptAfterRestart)
