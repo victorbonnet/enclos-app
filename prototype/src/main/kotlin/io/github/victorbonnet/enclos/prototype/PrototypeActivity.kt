@@ -249,6 +249,9 @@ private fun HostUpdatePrototype() {
             Text("laptop · personal host", style = Type.code, color = p.textMuted)
             Text("Enclos itself", style = Type.titleLarge, color = p.text, modifier = Modifier.semantics { heading() })
             Text("This changes the Enclos host. Sandbox runtime updates are separate.", style = Type.body, color = p.textMuted)
+            if (stage.group == HOST_PAGE) {
+                Text("Proposed · host update is not supported on macOS hosts yet. Getting a host to 0.7.0 is a one-time manual upgrade on the host; this prototype does not perform it. Fake data.", style = Type.small, color = p.textMuted)
+            }
             Card(colors = CardDefaults.cardColors(containerColor = p.surface), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("Update track", style = Type.label, color = p.textMuted)
@@ -411,6 +414,7 @@ private fun HostUpdatePrototype() {
                 Text("Host bridge · Running again.", style = Type.body, color = p.text)
                 Text("research · Proxy running again. Runtime status unverified.", style = Type.body, color = p.text)
                 Text("ops · Proxy remains stopped. Runtime status unverified.", style = Type.body, color = p.text)
+                Text("Possible data loss · Newer session or network records may have been lost when the host state database was restored. Services running again does not show that those records were recovered. Proposed wording · fake data.", style = Type.small, color = p.text)
                 ActionButton("Dismiss") { moveTo(Stage.Available) }
             }
             if (stage == Stage.NotRestored) {
