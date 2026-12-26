@@ -57,9 +57,10 @@ private fun ConnectionHelpPrototype(initialState: ViewState, initialDetails: Boo
     }
 
     GlassScaffold(insets = WindowInsets.navigationBars, top = {
-            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Hosts", style = Type.label, color = p.textMuted, modifier = Modifier.defaultMinSize(minHeight = 48.dp).wrapContentHeight())
-                Spacer(Modifier.width(16.dp))
+            Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {}, modifier = Modifier.size(48.dp)) {
+                    Icon(Glyphs.back, contentDescription = "Back", tint = p.text)
+                }
                 Text("Host laptop", style = Type.heading.copy(fontSize = 18.sp), color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
     }) { room ->
@@ -74,7 +75,7 @@ private fun ConnectionHelpPrototype(initialState: ViewState, initialDetails: Boo
                         when (state) {
                             ViewState.Failure -> "Host not answering"
                             ViewState.Unknown -> "Connection ended · sample"
-                            ViewState.Recovered -> "Connected · sample only"
+                            ViewState.Recovered -> "Connected as sample-person · sample"
                         },
                         style = Type.small,
                         color = p.text,
@@ -92,7 +93,7 @@ private fun ConnectionHelpPrototype(initialState: ViewState, initialDetails: Boo
                         if (details) Text("Sample technical detail: connection attempt did not complete.", style = Type.code, color = p.textMuted)
                     }
                     if (state == ViewState.Unknown) {
-                        Text("Sample diagnostic: the connection ended before a reason was available.", style = Type.small, color = p.textMuted)
+                        Text("Sample host response: ‘The connection was closed unexpectedly.’", style = Type.small, color = p.textMuted)
                         TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                             Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
                         }
