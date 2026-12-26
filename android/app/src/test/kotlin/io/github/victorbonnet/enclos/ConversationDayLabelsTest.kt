@@ -160,6 +160,23 @@ class ConversationDayLabelsTest {
     }
 
     /** No history: no separator anywhere on the screen. */
+    @Test fun expanding_a_mixed_run_draws_the_task_title_instead_of_the_runtime_payload() {
+        shown(false, after = { model ->
+            compose.runOnIdle {
+                model.lines[id] = model.lines.getValue(id).map { line ->
+                    if (line.seq != 3L) line else line.copy(kind = TASK_EVENT,
+                        taskEvent = TaskEvent("t", "Build complete", null, TaskEventKind.Done, TaskState.Done))
+                }
+            }
+            compose.onNodeWithText("Build complete", substring = true).assertDoesNotExist()
+            compose.onNodeWithText(fold).performClick()
+            compose.onNodeWithText("Build complete", substring = true).assertExists()
+            compose.onNodeWithText("synthetic notice B", substring = true).assertDoesNotExist()
+            compose.onNodeWithText(fold).performClick()
+            compose.onNodeWithText("Build complete", substring = true).assertDoesNotExist()
+        }) {}
+    }
+
     @Test fun an_empty_conversation_shows_no_day_separator() {
         shown(expand = false, entries = emptyList()) { order -> assertEquals(emptyList<String>(), order) }
         val everything = mutableListOf<String>()
