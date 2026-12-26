@@ -23,10 +23,10 @@ import java.util.concurrent.TimeUnit
  *
  * What is simulated, and nothing more:
  * - The network change is the test calling `onAvailable` on the callback Robolectric's
- *   ConnectivityManager shadow recorded at registration, with a synthetic [ShadowNetwork]. No
- *   device, system service or real network change is involved.
- * - "mac" is a connected, authenticated host whose connection is a [FakeBridge]: frames are
- *   recorded in clear, no socket exists.
+ *   ConnectivityManager shadow recorded at registration, with a synthetic [ShadowNetwork]. The
+ *   Android connectivity service and network event are Robolectric simulations, not device evidence.
+ * - "mac" is represented in the model as connected/authenticated through a [FakeBridge]: frames
+ *   are recorded in clear, no socket or real handshake exists.
  * - "pi" is a paired host with no connection. Its address is an off-tailnet literal, so
  *   [BridgeConnection.open] ends the attempt synchronously ([OFF_TAILNET]) without opening a
  *   socket or resolving a name: each retry is seen as one more ended attempt, deterministically.
