@@ -30,7 +30,7 @@ dependencies {
 val sharedUiDirectory = layout.buildDirectory.dir("generated/sources/sharedUi").get().asFile
 val syncSharedUi = tasks.register<Sync>("syncSharedUi") {
     from(rootProject.file("app/src/main/kotlin/io/github/victorbonnet/enclos/ui"))
-    include("Theme.kt", "Motion.kt", "GlassScaffold.kt")
+    include("Theme.kt", "Motion.kt", "GlassScaffold.kt", "Icons.kt")
     into(sharedUiDirectory)
 }
 android.sourceSets["main"].kotlin.srcDir(sharedUiDirectory.path)
