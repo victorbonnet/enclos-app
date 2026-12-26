@@ -22,7 +22,13 @@ import io.github.victorbonnet.enclos.ui.Shapes
 import io.github.victorbonnet.enclos.ui.palette
 
 class MainActivity : ComponentActivity() {
-    override fun onCreate(savedInstanceState: Bundle?) { super.onCreate(savedInstanceState); setContent { EnclosTheme { ProposalApp() } } }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Match the light prototype surface so Android's clock and system icons remain dark.
+        window.statusBarColor = android.graphics.Color.rgb(250, 250, 250)
+        window.decorView.systemUiVisibility = android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+        setContent { EnclosTheme { ProposalApp() } }
+    }
 }
 
 @Composable private fun ProposalApp() {
@@ -61,41 +67,50 @@ class MainActivity : ComponentActivity() {
 
 @Composable private fun SettingsPage() {
     Title("Routine results", "Settings  ›  Notifications  ·  This phone")
-    CardBox {
-        Text("Successful scheduled reports", style = Type.name, color = palette.text)
-        Note("Default · Activity only")
-        Note("Show a time-stamped report in its conversation without adding unread, changing inbox order or preview, or sending a push alert.")
-    }
-    Text("Two proposals · no choice selected", style = Type.label, color = palette.text, modifier = Modifier.padding(bottom = 8.dp))
+    Note("#263 proposal default: Activity only · successful reports stay in the conversation without inbox or push attention.")
+    Text("Two proposals · no choice selected", style = Type.label, color = palette.text, modifier = Modifier.padding(vertical = 8.dp))
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Column(Modifier.weight(1f)) {
             CardBox { Text("#263 · Routine results", style = Type.label, color = palette.accent); Note("Global setting; agent override inherits unless changed.")
-                ChoiceLine("Activity only", "Quiet timestamped row; Show / Hide. Search finds it.")
-                ChoiceLine("Inbox only", "Unread and inbox order; no push.")
-                ChoiceLine("Inbox and alerts", "Normal alerts, subject to permission and privacy.") }
+                ChoiceLine("Activity only", "Default · quiet Show / Hide row; searchable.")
+                ChoiceLine("Inbox only", "Unread, order and preview; no push.")
+                ChoiceLine("Inbox and alerts", "Like Inbox only + permitted, private push.") }
         }
         Column(Modifier.weight(1f)) {
             CardBox { Text("#257 · Notification level", style = Type.label, color = palette.accent); Note("Per-agent controls implied; no inherited global default shown.")
-                ChoiceLine("Only when needed", "#257 default: group background activity; keep it out of unread, preview, push and order.")
-                ChoiceLine("Important updates", "Include milestones; exact milestone treatment remains a proposal.")
-                ChoiceLine("Everything", "Show the full timeline inline; pending decisions stay separate.") }
+                ChoiceLine("Only when needed", "#257 proposed default · grouped activity outside unread, preview, push and order.")
+                ChoiceLine("Important updates", "Includes milestones; exact milestone treatment remains a proposal.")
+                ChoiceLine("Everything", "Shows the full timeline inline.") }
         }
     }
-    CardBox { Text("Same routine · nightly report", style = Type.name, color = palette.text); Note("Finished · 9:41 PM · “Backup complete: 18 files.”"); Note("Compare whether it is searchable, unread, ordered and previewed in each proposal.") }
 }
 
 @Composable private fun AgentPage() {
     Title("Mira", "Workstation · Agent settings")
-    CardBox { Text("Routine results", style = Type.name, color = palette.text); Note("Using this phone’s default · Activity only"); Note("No agent-specific choice. Reports follow the global setting.") }
-    CardBox { Text("Override", style = Type.name, color = palette.text); Note("Choose a mode for Mira only. Other agents keep their own inherited state.")
-        ChoiceLine("Activity only", "Timestamped row; does not affect unread or order.")
-        ChoiceLine("Inbox only", "Unread and order; no push alert.")
-        ChoiceLine("Inbox and alerts", "Alerts follow system permission, channel and privacy.")
-        OutlinedButton(onClick = {}, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Use default · reset override") }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        CardBox { Text("#263", style = Type.label, color = palette.accent); Note("Global setting + per-agent inherited override. Removing Mira clears this override.") }
-        CardBox { Text("#257", style = Type.label, color = palette.accent); Note("Implied per-agent controls. No global inheritance or reset effect specified.") }
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f)) {
+            CardBox {
+                Text("#263 · Global + agent", style = Type.label, color = palette.accent)
+                Text("Routine results", style = Type.name, color = palette.text)
+                Note("Mira · Use phone default")
+                ChoiceLine("Activity only", "Default for new agents.")
+                Text("Override · Mira only", style = Type.name, color = palette.text)
+                ChoiceLine("Inbox only", "Conceptual example; not selected.")
+                OutlinedButton(onClick = {}, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Use default · reset override") }
+                Note("#263 specifies that removing Mira clears this override.")
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            CardBox {
+                Text("#257 · Per-agent proposal", style = Type.label, color = palette.accent)
+                Text("Mira · Routine results", style = Type.name, color = palette.text)
+                Note("Per-agent controls are implied by #257.")
+                ChoiceLine("Only when needed", "#257 proposed default.")
+                ChoiceLine("Important updates", "Milestones included; treatment is not specified.")
+                ChoiceLine("Everything", "Full timeline inline.")
+                Note("No global inheritance or reset/removal effect specified. This panel is a conceptual comparison, not a #257 UI specification.")
+            }
+        }
     }
 }
 
@@ -107,21 +122,45 @@ class MainActivity : ComponentActivity() {
     CardBox { Text("#257 · grouped activity", style = Type.label, color = palette.accent); Text("▸ 3 activities · 9:41 PM", style = Type.name, color = palette.text); Note("One expandable in-place row; opening reveals the full timestamped timeline without moving the pending question.") }
 }
 
+@Composable private fun InboxRow(name: String, preview: String, unread: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+        Column(Modifier.weight(1f)) {
+            Text(name, style = Type.name, color = palette.text)
+            Text(preview, style = Type.small, color = palette.textMuted)
+        }
+        Text(unread, style = Type.label, color = palette.accent, modifier = Modifier.padding(start = 4.dp))
+    }
+}
+
 @Composable private fun ModesPage() {
-    Title("Inbox", "Same conversations · compare proposals, no choice selected")
+    Title("Inbox", "One fixture · three #263 mode outcomes · no choice selected")
+    Note("Same starting inbox: Mira’s pending question, Ivo’s planning reply, and Mira’s successful backup report.")
     CardBox {
-        Text("#263 · Routine results", style = Type.label, color = palette.accent)
-        Note("Mira · Backup complete · Ivo · Needs your answer · Sol · Build finished")
-        ChoiceLine("Activity only", "Report stays in conversation; no unread, inbox reordering, preview or push. Search can find it.")
-        ChoiceLine("Inbox only", "Unread increases and inbox ordering reflects the report; preview is ordinary; no push.")
-        ChoiceLine("Inbox and alerts", "Same unread, order and preview as Inbox only; alerts subject to permission, channel and privacy.")
+        Text("#263 · Activity only", style = Type.label, color = palette.accent)
+        InboxRow("Mira", "Needs your answer · Allow archive access?", "")
+        InboxRow("Ivo", "Planning update · tomorrow’s schedule", "")
+        Note("Backup report stays in Mira’s conversation as a timestamped row. No unread count, inbox reorder, preview or push; search can find it.")
     }
     CardBox {
-        Text("#257 · Notification level", style = Type.label, color = palette.accent)
-        ChoiceLine("Only when needed · default", "Grouped expandable activity; routine stays out of unread, preview, push and order.")
-        ChoiceLine("Important updates", "Includes milestones. Exact milestone presentation is not specified here.")
-        ChoiceLine("Everything", "Shows the full timeline inline; pending decisions remain separate.")
-        Note("These labels do not map one-to-one to #263 modes. No #257 inbox or alert behavior is proposed by this comparison.")
+        Text("#263 · Inbox only", style = Type.label, color = palette.accent)
+        InboxRow("Mira · 1 unread", "Backup complete: 18 files · 9:41 PM", "1")
+        InboxRow("Mira", "Needs your answer · Allow archive access?", "")
+        InboxRow("Ivo", "Planning update · tomorrow’s schedule", "")
+        Note("The report is unread and moves Mira to the top with its preview. No push.")
+    }
+    CardBox {
+        Text("#263 · Inbox and alerts", style = Type.label, color = palette.accent)
+        InboxRow("Mira · 1 unread", "Backup complete: 18 files · 9:41 PM", "1")
+        InboxRow("Mira", "Needs your answer · Allow archive access?", "")
+        InboxRow("Ivo", "Planning update · tomorrow’s schedule", "")
+        Note("Same inbox result as Inbox only; a push is additionally subject to system permission, channel and privacy.")
+    }
+    CardBox {
+        Text("#257 · Alternative labels", style = Type.label, color = palette.accent)
+        ChoiceLine("Only when needed · proposed default", "Grouped background activity; not in unread, preview, push or order.")
+        ChoiceLine("Important updates", "Milestones included; exact milestone treatment is not specified.")
+        ChoiceLine("Everything", "Full timeline inline; pending decisions stay separate.")
+        Note("No further #257 inbox, unread or alert outcomes are inferred here. These labels do not map one-to-one to #263.")
     }
     CardBox { Text("Same report · Backup complete, 18 files", style = Type.name, color = palette.text); Note("#263 proposes one timestamped Show / Hide row; #257 proposes one expandable group containing the timeline.") }
 }
