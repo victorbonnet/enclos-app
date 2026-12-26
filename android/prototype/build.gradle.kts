@@ -20,9 +20,10 @@ android {
 }
 
 dependencies {
-    implementation(project(":app"))
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.activity.compose)
 }
+
+android.sourceSets["main"].java.srcDirs("../app/src/main/kotlin/io/github/victorbonnet/enclos/ui")
