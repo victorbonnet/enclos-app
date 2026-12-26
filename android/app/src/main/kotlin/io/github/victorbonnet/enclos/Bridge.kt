@@ -80,6 +80,14 @@ class BridgeConnection(
     /** Set once [first] is sealed and queued: only then may [send] seal anything. */
     @Volatile private var session: DeviceSession? = null
     private val ended = AtomicBoolean(false)
+    /** How many sealed messages came: that one came shows the bridge is still there. */
+    @Volatile internal var heard = 0L
+        private set
+    /** What the person can do about how it ended, when known: set before [onClosed] says why. */
+    @Volatile internal var problem: ConnectionProblem? = null
+        private set
+    /** Signed in, and not a word since: how a bridge ends the connection of a device it does not know. */
+    private val refused: Boolean get() = session != null && heard == 0L
 
     private fun end(why: String) {
         if (ended.compareAndSet(false, true)) onClosed(why)
@@ -141,6 +149,8 @@ class BridgeConnection(
                             session = opened
                         }
                     } else {
+                        // Counted on the socket's own thread alone.
+                        heard += 1
                         // A bad or unknown message is answered, and the
                         // connection goes on; another `v` ends it
                         // (docs/protocol.md, Messages).
@@ -156,10 +166,12 @@ class BridgeConnection(
             // now rather than when the ping next fails.
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(1000, null)
+                if (!ended.get() && refused) problem = ConnectionProblem.NotPaired
                 end(reason.ifEmpty { "closed by the bridge" })
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (!ended.get()) problem = connectionProblem(t, refused)
                 end(t.message ?: "the connection failed")
             }
 
