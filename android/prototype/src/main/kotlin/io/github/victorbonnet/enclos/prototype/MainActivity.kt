@@ -137,22 +137,22 @@ class MainActivity : ComponentActivity() {
     Note("Same starting inbox: Mira’s pending question, Ivo’s planning reply, and Mira’s successful backup report.")
     CardBox {
         Text("#263 · Activity only", style = Type.label, color = palette.accent)
-        InboxRow("Mira", "Needs your answer · Allow archive access?", "")
         InboxRow("Ivo", "Planning update · tomorrow’s schedule", "")
+        InboxRow("Mira", "Needs your answer · Allow archive access?", "")
         Note("Backup report stays in Mira’s conversation as a timestamped row. No unread count, inbox reorder, preview or push; search can find it.")
     }
     CardBox {
         Text("#263 · Inbox only", style = Type.label, color = palette.accent)
-        InboxRow("Mira · 1 unread", "Backup complete: 18 files · 9:41 PM", "1")
-        InboxRow("Mira", "Needs your answer · Allow archive access?", "")
+        InboxRow("Mira", "Backup complete: 18 files · 9:41 PM", "1 unread")
         InboxRow("Ivo", "Planning update · tomorrow’s schedule", "")
+        Note("Mira still needs your answer: Allow archive access?")
         Note("The report is unread and moves Mira to the top with its preview. No push.")
     }
     CardBox {
         Text("#263 · Inbox and alerts", style = Type.label, color = palette.accent)
-        InboxRow("Mira · 1 unread", "Backup complete: 18 files · 9:41 PM", "1")
-        InboxRow("Mira", "Needs your answer · Allow archive access?", "")
+        InboxRow("Mira", "Backup complete: 18 files · 9:41 PM", "1 unread")
         InboxRow("Ivo", "Planning update · tomorrow’s schedule", "")
+        Note("Mira still needs your answer: Allow archive access?")
         Note("Same inbox result as Inbox only; a push is additionally subject to system permission, channel and privacy.")
     }
     CardBox {
