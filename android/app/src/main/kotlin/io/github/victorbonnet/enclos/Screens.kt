@@ -1776,6 +1776,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask
                     Text("Enclos ${app.orEmpty()}".trim(), style = Type.name, color = p.text)
                     Gap(2.dp)
                     Text("core ${core()}", style = Type.code, color = p.textFaint)
+                    Text(builtFrom(BuildConfig.COMMIT), style = Type.code, color = p.textFaint)
                 }
             }
             Gap(24.dp)

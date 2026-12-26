@@ -26,6 +26,12 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionName = "0.1.1"
 
+        // The commit the build was made from, which Settings shows under About:
+        // CI names it; a local build, whose files may differ from any commit, does not.
+        val commit = System.getenv("ENCLOS_COMMIT").orEmpty()
+        require(commit.isEmpty() || Regex("[0-9a-f]{40}").matches(commit)) { "ENCLOS_COMMIT is not a full commit hash" }
+        buildConfigField("String", "COMMIT", "\"$commit\"")
+
         // Firebase's settings for push, kept out of git (docs/adr/0010):
         // the properties file at ENCLOS_FIREBASE_PROPERTIES, else
         // ~/.android/enclos-firebase.properties. Without it every value is
@@ -64,6 +70,36 @@ android {
                 throw GradleException("ENCLOS_DEBUG_KEYSTORE is set, but $shared is not a file")
             }
         }
+        // The release key (docs/adr/0022), only when named: no default place
+        // and no other key in its stead. Without it a release APK is left
+        // unsigned, which no phone installs; CI signs that one in a job of its own.
+        System.getenv("ENCLOS_RELEASE_KEYSTORE")?.takeIf { it.isNotEmpty() }?.let { named ->
+            val keystore = file(named)
+            if (!keystore.isFile) throw GradleException("ENCLOS_RELEASE_KEYSTORE is set, but $keystore is not a file")
+            val password = System.getenv("ENCLOS_RELEASE_KEYSTORE_PASSWORD").orEmpty()
+            if (password.isEmpty()) throw GradleException("ENCLOS_RELEASE_KEYSTORE is set without ENCLOS_RELEASE_KEYSTORE_PASSWORD")
+            create("release") {
+                storeFile = keystore
+                storeType = "PKCS12"
+                storePassword = password
+                keyAlias = "enclos-release"
+                // PKCS12 has one password for the store and its key.
+                keyPassword = password
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            isDebuggable = false
+            // Not shrunk: UniFFI's bindings reach the core through JNA, by
+            // reflection on names R8 would remove or rename, and no keep rules
+            // for them have been tried on a phone (docs/adr/0022).
+            isMinifyEnabled = false
+            isShrinkResources = false
+            // Null, so unsigned, when no key is named: never the debug key.
+            signingConfig = signingConfigs.findByName("release")
+        }
     }
 
     buildFeatures {
@@ -100,6 +136,22 @@ android {
                     showStackTraces = true
                 }
             }
+        }
+    }
+}
+
+// A release's version code rises with each build, so Android takes the newer
+// one as an update and refuses an older one: CI derives it from its run number.
+// Debug builds keep the fixed one, so any of them installs over any other
+// (docs/adr/0004).
+androidComponents {
+    onVariants(selector().withBuildType("release")) { variant ->
+        val named = System.getenv("ENCLOS_VERSION_CODE").orEmpty()
+        if (named.isNotEmpty()) {
+            val code = named.toIntOrNull()
+            // 2,100,000,000 is the highest Google Play takes.
+            require(code != null && code in 2..2_100_000_000) { "ENCLOS_VERSION_CODE is not a version code: $named" }
+            variant.outputs.forEach { it.versionCode.set(code) }
         }
     }
 }

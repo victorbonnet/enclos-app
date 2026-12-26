@@ -25,6 +25,12 @@ uniffi-versions:
 snow-zeroize:
     python3 scripts/check-snow-zeroize.py
 
+# The release order check and the emulator binding, on canned answers: no
+# GitHub API, adb, emulator or device
+script-tests:
+    bash scripts/test-release-version.sh
+    sh scripts/test-run-instrumented-tests.sh
+
 # The Rust core for the app's ABIs, and its Kotlin bindings
 core-android:
     sh scripts/build-core-android.sh
@@ -42,4 +48,4 @@ screenshots: core-android
     cd android && ./gradlew --no-daemon -Penclos.screenshots :app:testDebugUnitTest --tests '*.screenshots.*'
     find "$PWD/android/app/build/screenshots" -name '*.png' | sort
 
-ci: snow-zeroize fmt clippy test deny uniffi-versions
+ci: snow-zeroize script-tests fmt clippy test deny uniffi-versions

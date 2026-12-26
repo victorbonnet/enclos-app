@@ -1,0 +1,156 @@
+# A release APK (docs/adr/0022), from main only: after a push, or by hand.
+# Renaming this file restarts its run number, and with it the version code.
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  # Builds the APK and leaves it unsigned: no signing secret is in reach of
+  # Gradle, its plugins or any dependency.
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # Concurrency serializes runs but does not guarantee FIFO. Admit only
+      # the first attempt of the newest run with an intact run history.
+      # Use a fresh dispatch to rebuild. A deleted run or incomplete history
+      # blocks builds until the gap is accounted for in this check. Ordering
+      # assumes current API results and an unchanged workflow counter. There
+      # is no durable record here of versions published outside this workflow.
+      # It stays the first step of this job, not a job of its own: a rerun of
+      # only this job would reuse that other job's version code.
+      - name: Check release order and set the version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 || ! "$GITHUB_RUN_NUMBER" =~ ^[1-9][0-9]{0,9}$ ]] ||
+             (( GITHUB_RUN_NUMBER > 2099999000 )); then
+            echo "::error::Invalid release number or rerun. Dispatch a new release on main."
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=1" |
+            jq -e --arg id "$GITHUB_RUN_ID" --argjson number "$GITHUB_RUN_NUMBER" '
+              .total_count == $number and
+              .workflow_runs[0].run_number == $number and
+              (.workflow_runs[0].id | tostring) == $id
+            ' >/dev/null || {
+              echo "::error::Cannot confirm the latest release run and complete history."
+              exit 1
+            }
+          echo "ENCLOS_VERSION_CODE=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_ENV"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install cargo-ndk
+        run: cargo install --locked cargo-ndk --version 4.1.2
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      # Also checks that gradle-wrapper.jar is one Gradle published
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+      # The runner's Android SDK, with the NDK pinned in libs.versions.toml
+      # (not the image's, which moves without a commit here: the image sets
+      # ANDROID_NDK_HOME to its own default NDK, so it is set again)
+      - name: Install the pinned NDK
+        run: |
+          ndk=$(sed -n 's/^ndk = "\(.*\)"$/\1/p' android/gradle/libs.versions.toml)
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$ndk"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk" >> "$GITHUB_ENV"
+      - name: Build the Rust core and its Kotlin bindings
+        run: sh scripts/build-core-android.sh
+      # Firebase's settings for push (docs/adr/0010): not secret, but kept out
+      # of git so the repository names no project. Without them the APK has
+      # push off, and says so.
+      - name: Put Firebase's settings in place
+        env:
+          SETTINGS: ${{ secrets.ENCLOS_FIREBASE_PROPERTIES_B64 }}
+        run: |
+          if [ -z "$SETTINGS" ]; then
+            echo "::warning::No ENCLOS_FIREBASE_PROPERTIES_B64 secret: this APK has push off"
+            exit 0
+          fi
+          printf '%s' "$SETTINGS" | base64 -d > "$RUNNER_TEMP/enclos-firebase.properties"
+          echo "ENCLOS_FIREBASE_PROPERTIES=$RUNNER_TEMP/enclos-firebase.properties" >> "$GITHUB_ENV"
+      - name: Build the unsigned release
+        working-directory: android
+        env:
+          ENCLOS_COMMIT: ${{ github.sha }}
+        run: |
+          ./gradlew --no-daemon :app:assembleRelease
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: enclos-release-unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  # The only job that sees the release key. It runs no code of this
+  # repository: the runner's own Android SDK signs the APK built above.
+  sign:
+    needs: build
+    # A rerun of just this job could reuse an older unsigned artifact.
+    if: github.run_attempt == '1'
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Look for the release key
+        id: key
+        env:
+          KEYSTORE: ${{ secrets.ENCLOS_RELEASE_KEYSTORE_B64 }}
+          PASSWORD: ${{ secrets.ENCLOS_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
+            echo "::notice::The release environment has no ENCLOS_RELEASE_KEYSTORE_B64 and ENCLOS_RELEASE_KEYSTORE_PASSWORD: nothing was signed"
+            exit 0
+          fi
+          echo "present=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: enclos-release-unsigned
+          path: unsigned
+      - name: Sign the APK
+        if: steps.key.outputs.present == 'true'
+        env:
+          KEYSTORE: ${{ secrets.ENCLOS_RELEASE_KEYSTORE_B64 }}
+          PASSWORD: ${{ secrets.ENCLOS_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          tools="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -n 1)"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/release.XXXXXX")
+          trap 'rm -f "$keystore"' EXIT
+          printf '%s' "$KEYSTORE" | base64 -d > "$keystore"
+          # Native libraries must stay page-aligned; signing keeps the alignment.
+          "$tools/zipalign" -c -P 16 4 unsigned/app-release-unsigned.apk
+          "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias enclos-release \
+            --ks-pass env:PASSWORD --out enclos-release.apk unsigned/app-release-unsigned.apk
+          certs=$("$tools/apksigner" verify --print-certs enclos-release.apk)
+          echo "$certs"
+          if printf '%s' "$certs" | grep -q "CN=Android Debug"; then
+            echo "::error::This is a debug key: a release is never signed with one"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.key.outputs.present == 'true'
+        with:
+          name: enclos-release-apk
+          path: enclos-release.apk
+          if-no-files-found: error
+          retention-days: 90
