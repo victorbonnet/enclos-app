@@ -53,6 +53,11 @@ class UsageDisclosurePrototypeActivity : ComponentActivity() {
 @Composable
 private fun UsageDisclosurePrototypeScreen() {
     var expanded by rememberSaveable { mutableStateOf(false) }
+    var selectedWindow by rememberSaveable { mutableStateOf("24 hours") }
+    var costSelected by rememberSaveable { mutableStateOf(true) }
+    // Fixture is internally consistent: 761,220 cache-read + 84,580 input + 6,100 output.
+    val summary = "851.9k tokens · 24h"
+    val usageLine = "26 calls · 845.8k in (90% cached) · 6.1k out"
     Scaffold(topBar = { TopAppBar(title = { Text("Agent") }) }) { insets ->
         Column(Modifier.fillMaxSize().padding(insets).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)) {
             Column(Modifier.fillMaxWidth().padding(top = 20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -74,25 +79,32 @@ private fun UsageDisclosurePrototypeScreen() {
                 PrototypeRow(Modifier.clickable(role = Role.Button, onClickLabel = if (expanded) "Hide usage details" else "Show usage details", onClick = { expanded = !expanded }).semantics { stateDescription = if (expanded) "Expanded" else "Collapsed" }) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("846.2K tokens · 24h", style = MaterialTheme.typography.titleMedium)
-                            Text("Input 845.8K · output 6.1K tokens", style = MaterialTheme.typography.bodySmall)
+                            Text("Usage", style = MaterialTheme.typography.titleMedium)
+                            if (!expanded) Text(summary, style = MaterialTheme.typography.bodySmall)
                         }
                         Text("›", modifier = Modifier.rotate(if (expanded) 90f else 0f))
                     }
                 }
                 if (expanded) {
                     PrototypeRow {
-                        Text("846.2K tokens", style = MaterialTheme.typography.bodyLarge)
-                        Text("Input 845.8K · output 6.1K tokens")
-                        Text("Estimated cost: $0.42")
+                        Text("${summary.substringBefore(" tokens") } tokens", style = MaterialTheme.typography.bodyLarge)
+                        Text(usageLine)
+                        Text("Estimated cost: ~$0.42")
                         Text("All its calls: your conversations in the app, its routines and its other chats.")
                     }
                     PrototypeSection("Cost and tokens") {
                         PrototypeRow {
-                            Text("Refresh", modifier = Modifier.clickable(role = Role.Button, onClick = {}).padding(vertical = 8.dp))
-                            Text("24 hours       7 days       30 days")
-                            Text("Cost                 Tokens")
-                            Text("$0.42 over the last 24 hours", style = MaterialTheme.typography.bodyLarge)
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Refresh", modifier = Modifier.clickable(role = Role.Button, onClick = {}).padding(vertical = 8.dp))
+                                listOf("24 hours", "7 days", "30 days").forEach { label ->
+                                    Text(label, modifier = Modifier.clickable(role = Role.Button, onClick = { selectedWindow = label }).padding(horizontal = 4.dp, vertical = 8.dp), fontWeight = if (selectedWindow == label) FontWeight.Bold else FontWeight.Normal)
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                                Text("Cost", modifier = Modifier.clickable(role = Role.Button, onClick = { costSelected = true }).padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = if (costSelected) FontWeight.Bold else FontWeight.Normal)
+                                Text("Tokens", modifier = Modifier.clickable(role = Role.Button, onClick = { costSelected = false }).padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = if (!costSelected) FontWeight.Bold else FontWeight.Normal)
+                            }
+                            Text(if (costSelected) "~$0.42 · 851.9k tokens over the last $selectedWindow" else "851.9k tokens over the last $selectedWindow", style = MaterialTheme.typography.bodyLarge)
                             Text("▂ ▄ ▆ █ ▅ ▇", style = MaterialTheme.typography.titleLarge)
                             Text("All its calls the host counts. Cost is the host's estimate from its price list: a guide, not a bill.")
                         }
@@ -106,7 +118,7 @@ private fun UsageDisclosurePrototypeScreen() {
 @Composable
 private fun PrototypeSection(title: String, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
-        Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp))
+        Text(title, style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 28.dp, bottom = 8.dp))
         content()
     }
 }
