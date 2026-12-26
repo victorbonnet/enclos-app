@@ -1,6 +1,9 @@
 package io.github.victorbonnet.enclos
 
 import android.app.Application
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
@@ -29,7 +32,7 @@ class CollapsedUsageDisclosureFixtureTest {
         val agent = Agent("host", "lab/worker", "hermes", listOf("tasks"))
         val task = AgentTask(
             agent.host, "t-fixture", "Review the nightly build", agent.name, null, "home",
-            TaskState.Running, 1, null,
+            TaskState.Running, System.currentTimeMillis() / 1000 - 12 * 60, null,
         )
         try {
             model.agents.add(agent)
@@ -64,11 +67,16 @@ class CollapsedUsageDisclosureFixtureTest {
                 }
             }
 
-            compose.onNodeWithText(task.title).performScrollTo().assertExists()
-            compose.onNodeWithText("Usage").performScrollTo().assertExists()
-            compose.onNodeWithText("851.9k tokens · 24h").assertExists()
+            compose.onNodeWithText(task.title).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Usage").performScrollTo().assertIsDisplayed()
+                .assert(hasStateDescription("Collapsed"))
+            compose.onNodeWithText("851.9k tokens · 24h").assertIsDisplayed()
             compose.onNodeWithText("Usage · last 24 hours", ignoreCase = true).assertDoesNotExist()
-            assertEquals(0, bridge.ofType("usage.get").count { it.optString("agent") == agent.agent })
+            // The seeded report is old, so the page asks for the host's last day again. That request
+            // shows the bridge records what is sent; it names no sandbox or agent.
+            val requests = bridge.ofType("usage.get")
+            assertEquals(1, requests.size)
+            assertEquals(0, requests.count { it.has("sandbox") || it.has("agent") })
         } finally {
             model.endFixture()
         }
