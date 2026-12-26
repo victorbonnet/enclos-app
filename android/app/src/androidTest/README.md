@@ -14,3 +14,35 @@ The connected tests bind their listeners to this address. It falls inside the
 production tailnet range and stays on the emulator. Dispose of the emulator
 after the run, or remove the alias with
 `adb shell ip addr del 100.127.255.254/32 dev lo`.
+
+# Host update offer captures
+
+`HostUpdatePreviewDeviceTest` captures the four approved states of the host update
+offer and reads their rows through Android's own accessibility nodes. It hosts the
+screens in the debug build's empty `ComponentActivity` with synthetic text: no
+bridge, pairing, navigation or loopback address is needed. Nothing in the app opens
+these screens, so this is how to see them on a device.
+
+Install the debug and test APKs on a disposable emulator, unlocked, in portrait, at
+1080x2400, 420 dpi and font scale 1.0 (what the approved images used), then:
+
+```sh
+adb shell am instrument -w -e class io.github.victorbonnet.enclos.HostUpdatePreviewDeviceTest \
+  io.github.victorbonnet.enclos.test/androidx.test.runner.AndroidJUnitRunner
+adb pull /sdcard/Android/data/io.github.victorbonnet.enclos/files/host-update-preview/
+```
+
+| File | State |
+| --- | --- |
+| `1-update-available.png`, `.txt` | The update-available page, Release selected |
+| `2-review-update-top.png`, `.txt` | The review page as it opens |
+| `3-review-update-bottom.png`, `.txt` | The review page scrolled to its end |
+| `4-confirmation.png`, `.txt` | The confirmation dialog over that page |
+| `tree-selected-Release.txt`, `tree-selected-Dev.txt` | The review page's nodes with each track selected |
+
+Each `.txt` is the active window's accessibility tree when the image was taken: for
+the confirmation, the dialog's window only. The run fails unless each track row,
+selected or not, is one radio node with its name and description, its state and a
+labelled click action. It removes an earlier run's files first, so a missing file is a
+state this run did not reach. Light theme only. The run checks neither what TalkBack
+speaks nor anything about a real host or updater.

@@ -1,6 +1,7 @@
 package io.github.victorbonnet.enclos
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -12,7 +13,6 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -22,11 +22,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.CollectionInfo
+import androidx.compose.ui.semantics.CollectionItemInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.collectionInfo
+import androidx.compose.ui.semantics.collectionItemInfo
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import io.github.victorbonnet.enclos.ui.ActionButton
 import io.github.victorbonnet.enclos.ui.AppBar
@@ -234,7 +243,10 @@ private fun OfferTrackCard(selected: UpdateTrack, selectTrack: (UpdateTrack) -> 
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text("Update track", style = Type.label, color = p.textMuted)
-        Column(Modifier.fillMaxWidth().selectableGroup()) {
+        Column(
+            Modifier.fillMaxWidth().selectableGroup()
+                .semantics { collectionInfo = CollectionInfo(rowCount = UpdateTrack.entries.size, columnCount = 1) },
+        ) {
             OfferTrackRow(UpdateTrack.Release, "Default · stable, published builds", selected == UpdateTrack.Release, selectTrack)
             OfferTrackRow(UpdateTrack.Dev, "Development builds · not tested by hand · asks before switching", selected == UpdateTrack.Dev, selectTrack)
         }
@@ -243,15 +255,25 @@ private fun OfferTrackCard(selected: UpdateTrack, selectTrack: (UpdateTrack) -> 
 }
 
 /**
- * One track as one radio node: `selectable` merges the name and description into
- * the row, so they are announced together with its selected state.
+ * One track as one radio node: the row's texts leave the accessibility tree and the
+ * row itself carries "name. description", its state and a labelled click.
+ *
+ * The state is given as `toggleableState`, not `selected`: Compose takes the click
+ * action off the Android node of a radio button whose `selected` is true. Compose
+ * numbers a `selectableGroup`'s rows by `selected` too, so the position is given here.
  */
 @Composable
 private fun OfferTrackRow(track: UpdateTrack, description: String, selected: Boolean, selectTrack: (UpdateTrack) -> Unit) {
     val p = palette
     Row(
         Modifier.fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = { selectTrack(track) })
+            .clickable(onClickLabel = "Select ${track.label}", role = Role.RadioButton) { selectTrack(track) }
+            .clearAndSetSemantics {
+                contentDescription = "${track.label}. $description"
+                toggleableState = ToggleableState(selected)
+                stateDescription = if (selected) "Selected" else "Not selected"
+                collectionItemInfo = CollectionItemInfo(rowIndex = track.ordinal, rowSpan = 1, columnIndex = 0, columnSpan = 1)
+            }
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -1,21 +1,31 @@
 package io.github.victorbonnet.enclos
 
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
-import androidx.compose.ui.test.assertIsNotSelected
-import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasContentDescriptionExactly
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -54,14 +64,20 @@ class HostUpdatePreviewScreensTest {
     private val releaseDescription = "Default · stable, published builds"
     private val devDescription = "Development builds · not tested by hand · asks before switching"
 
+    // Each row's whole accessible name, written out: the approved prototype's.
+    private val releaseName = "Release. Default · stable, published builds"
+    private val devName = "Dev. Development builds · not tested by hand · asks before switching"
+
     private val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
     private val isRadio = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.RadioButton)
 
-    private fun showAvailable(calls: MutableList<String>) {
+    private val isPolite = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+
+    private fun showAvailable(calls: MutableList<String>, content: HostUpdatePresentation = sample) {
         compose.setContent {
             EnclosTheme {
                 HostUpdateAvailableScreen(
-                    sample,
+                    content,
                     back = { calls += "back" },
                     selectTrack = { calls += "track:${it.label}" },
                     review = { calls += "review" },
@@ -70,11 +86,11 @@ class HostUpdatePreviewScreensTest {
         }
     }
 
-    private fun showPreview(calls: MutableList<String>) {
+    private fun showPreview(calls: MutableList<String>, content: HostUpdatePresentation = sample) {
         compose.setContent {
             EnclosTheme {
                 HostUpdatePreviewScreen(
-                    sample,
+                    content,
                     back = { calls += "back" },
                     selectTrack = { calls += "track:${it.label}" },
                     update = { calls += "update" },
@@ -91,13 +107,50 @@ class HostUpdatePreviewScreensTest {
         }
     }
 
-    /** Each track is one radio node carrying its name, its whole description and its selected state. */
-    private fun assertTrackRows() {
+    private fun name(track: UpdateTrack) = when (track) {
+        UpdateTrack.Release -> releaseName
+        UpdateTrack.Dev -> devName
+    }
+
+    private fun row(track: UpdateTrack) = compose.onNode(isRadio and hasContentDescriptionExactly(name(track)))
+
+    /**
+     * Each track is one enabled radio node named exactly "name. description", with
+     * its state and a labelled click whether or not it is selected, and no other
+     * node repeats its texts. Checked in Compose's semantics and in the Android
+     * accessibility node Compose builds from them (on the JVM, not on a device).
+     */
+    private fun assertTrackRows(selected: UpdateTrack = UpdateTrack.Release) {
         compose.onAllNodes(isRadio).assertCountEquals(2)
-        compose.onNode(isRadio and hasText("Release") and hasText(releaseDescription))
-            .assertIsSelected().assertIsEnabled()
-        compose.onNode(isRadio and hasText("Dev") and hasText(devDescription))
-            .assertIsNotSelected().assertIsEnabled()
+        UpdateTrack.entries.forEach { track ->
+            val row = row(track).assertIsEnabled().assertHasClickAction()
+            if (track == selected) row.assertIsOn() else row.assertIsOff()
+            val node = row.fetchSemanticsNode()
+            assertEquals("Select ${track.label}", node.config[SemanticsActions.OnClick].label)
+            assertAndroidNode(track, track == selected, node)
+        }
+        listOf("Release", releaseDescription, "Dev", devDescription).forEach {
+            compose.onNodeWithText(it).assertDoesNotExist()
+        }
+    }
+
+    @Suppress("DEPRECATION") // isChecked: deprecated from API 36 for a tri-state; the boolean is still set.
+    private fun assertAndroidNode(track: UpdateTrack, checked: Boolean, node: SemanticsNode) = compose.runOnIdle {
+        val provider = (node.root as ViewRootForTest).view.accessibilityNodeProvider
+        val info = provider.createAccessibilityNodeInfo(node.id)!!
+        val what = "${track.label}'s Android node"
+        assertEquals(what, "android.widget.RadioButton", info.className?.toString())
+        assertEquals(what, name(track), info.contentDescription?.toString())
+        assertEquals("$what's children", 0, info.childCount)
+        assertTrue("$what is checkable", info.isCheckable)
+        assertEquals("$what is checked", checked, info.isChecked)
+        assertEquals(what, if (checked) "Selected" else "Not selected", info.stateDescription?.toString())
+        assertTrue("$what is enabled", info.isEnabled)
+        assertTrue("$what is focusable", info.isFocusable)
+        assertTrue("$what is clickable", info.isClickable)
+        val click = info.actionList.single { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+        assertEquals(what, "Select ${track.label}", click.label?.toString())
+        assertEquals("$what's position", track.ordinal, info.collectionItemInfo?.rowIndex)
     }
 
     @Test fun the_available_page_shows_the_approved_copy_and_review_update_calls_only_review() {
@@ -150,16 +203,66 @@ class HostUpdatePreviewScreensTest {
         compose.runOnIdle { assertEquals(listOf("update"), calls) }
     }
 
-    @Test fun the_preview_page_track_rows_are_radios_and_a_tap_only_reports_the_track() {
+    /**
+     * Taps each row, by touch then by its accessibility action: each reports its own
+     * track only, and the page still draws the selection it was given.
+     */
+    private fun assertTapsOnlyReport(selected: UpdateTrack, calls: MutableList<String>) {
+        assertTrackRows(selected)
+        UpdateTrack.entries.forEach { track ->
+            row(track).performScrollTo().performClick()
+            compose.runOnIdle { assertEquals(listOf("track:${track.label}"), calls) }
+            assertTrackRows(selected)
+            calls.clear()
+
+            row(track).performSemanticsAction(SemanticsActions.OnClick)
+            compose.runOnIdle { assertEquals(listOf("track:${track.label}"), calls) }
+            assertTrackRows(selected)
+            calls.clear()
+        }
+    }
+
+    @Test fun the_available_page_track_rows_are_named_radios_and_a_tap_only_reports_the_track() {
+        val calls = mutableListOf<String>()
+        showAvailable(calls)
+        assertTapsOnlyReport(UpdateTrack.Release, calls)
+    }
+
+    @Test fun the_preview_page_track_rows_are_named_radios_and_a_tap_only_reports_the_track() {
         val calls = mutableListOf<String>()
         showPreview(calls)
         compose.onNodeWithText("Update track").assertExists()
-        assertTrackRows()
+        assertTapsOnlyReport(UpdateTrack.Release, calls)
+    }
 
-        compose.onNode(isRadio and hasText("Dev")).performClick()
-        compose.runOnIdle { assertEquals(listOf("track:Dev"), calls) }
-        // The page draws the selection it is given: a tap alone changes nothing on it.
-        assertTrackRows()
+    @Test fun the_available_page_given_dev_draws_and_names_dev() {
+        val calls = mutableListOf<String>()
+        showAvailable(calls, sample.copy(track = UpdateTrack.Dev))
+        compose.onNodeWithText("A newer Dev build is ready. Nothing changes on this host until you confirm the update.")
+            .assert(isPolite)
+        assertTapsOnlyReport(UpdateTrack.Dev, calls)
+    }
+
+    @Test fun the_preview_page_given_dev_draws_dev_as_selected() {
+        val calls = mutableListOf<String>()
+        showPreview(calls, sample.copy(track = UpdateTrack.Dev))
+        compose.onNodeWithText("Preview is read-only. Check every affected sandbox and service before confirming.")
+            .assert(isPolite)
+        assertTapsOnlyReport(UpdateTrack.Dev, calls)
+    }
+
+    @Test fun back_on_the_available_page_calls_only_back() {
+        val calls = mutableListOf<String>()
+        showAvailable(calls)
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { assertEquals(listOf("back"), calls) }
+    }
+
+    @Test fun back_on_the_preview_page_calls_only_back() {
+        val calls = mutableListOf<String>()
+        showPreview(calls)
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.runOnIdle { assertEquals(listOf("back"), calls) }
     }
 
     @Test fun the_confirmation_shows_only_the_approved_summary_and_install_calls_only_install() {
