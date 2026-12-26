@@ -25,7 +25,8 @@ import io.github.victorbonnet.enclos.ui.palette
 
 /**
  * When each host's requests were last known to be current, kept across starts, and since when a
- * host does not answer, while the app is on the screen. Times are in seconds since the Unix epoch.
+ * host does not answer, kept for the life of this model (not across process death). Times are in
+ * seconds since the Unix epoch.
  */
 internal class HostChecks(
     private val prefs: SharedPreferences,
@@ -54,8 +55,8 @@ internal class HostChecks(
         if (host !in lost) lost[host] = clock()
     }
 
-    /** The app left the screen: its connections end on purpose, which says nothing of the hosts. */
-    fun left() = lost.clear()
+    /** Leaving the screen does not change whether a host was already unreachable. */
+    fun left() = Unit
 
     fun forget(host: String) {
         lost.remove(host)

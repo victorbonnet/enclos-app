@@ -72,7 +72,25 @@ class InboxStatusTest {
         assertEquals("Requests on mac may be incomplete · mac paused · last checked 09:14", inboxStatus(listOf(up("mac").copy(incomplete = true, paused = true)), 0)!!.text)
     }
 
-    @Test fun checks_are_kept_across_starts_and_leaving_the_screen_blames_no_host() {
+    @Test fun lost_time_survives_leaving_and_failed_reconnect_until_that_host_recovers() {
+        val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("checks-test", Context.MODE_PRIVATE)
+        var now = 900L
+        val checks = HostChecks(prefs) { now }
+        checks.lost("mac")
+        now = 960
+        checks.left()
+        checks.lost("mac") // Foreground reconnect also fails; keep the original outage time.
+        checks.lost("pi")
+        assertEquals(900L, checks.lost["mac"])
+        assertEquals(960L, checks.lost["pi"])
+
+        now = 1020
+        checks.heard("mac", current = true)
+        assertNull("successful recovery clears only this host", checks.lost["mac"])
+        assertEquals("another host remains unreachable", 960L, checks.lost["pi"])
+    }
+
+    @Test fun checks_are_kept_across_starts_and_leaving_preserves_unreachable_hosts() {
         val prefs = ApplicationProvider.getApplicationContext<Context>().getSharedPreferences("checks-test", Context.MODE_PRIVATE)
         var now = 600L
         val checks = HostChecks(prefs) { now }
@@ -85,7 +103,7 @@ class InboxStatusTest {
         checks.lost("mac")
         assertEquals("since the first failure", 900L, checks.lost["mac"])
         checks.left()
-        assertTrue(checks.lost.isEmpty())
+        assertEquals("leaving the screen does not erase the host's outage", 900L, checks.lost["mac"])
         assertEquals(600L, HostChecks(prefs) { now }.checked["mac"])
         checks.lost("mac")
         checks.heard("mac", current = true)
