@@ -62,16 +62,39 @@ private fun ConnectionHelpPrototype() {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Box(Modifier.size(10.dp).background(if (state == ViewState.Recovered) p.accent else p.textMuted, shape = androidx.compose.foundation.shape.CircleShape))
-                Text(
-                    when (state) {
-                        ViewState.Failure -> "Host not answering"
-                        ViewState.Unknown -> "Connection ended · sample"
-                        ViewState.Recovered -> "connected as sample · not live"
-                    },
-                    style = Type.small,
-                    color = p.text,
-                    modifier = Modifier.semantics { heading() },
-                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        when (state) {
+                            ViewState.Failure -> "Host not answering"
+                            ViewState.Unknown -> "Connection ended · sample"
+                            ViewState.Recovered -> "Connected · sample only"
+                        },
+                        style = Type.small,
+                        color = p.text,
+                        modifier = Modifier.semantics { heading() },
+                    )
+                    if (state == ViewState.Failure) {
+                        Text(
+                            "Check the address, Tailscale on this phone, and whether the host is available. If it is, check enclos app serve is running.",
+                            style = Type.small,
+                            color = p.textMuted,
+                        )
+                        TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                            Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
+                        }
+                        if (details) Text("Sample technical detail: connection attempt did not complete.", style = Type.code, color = p.textMuted)
+                    }
+                    if (state == ViewState.Unknown) {
+                        Text("The host could not be reached. Check the address, Tailscale on this phone and whether the host is available.", style = Type.small, color = p.textMuted)
+                        TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                            Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
+                        }
+                        if (details) Text("Sample technical detail: the connection ended before a reason was available.", style = Type.code, color = p.textMuted)
+                    }
+                    if (state == ViewState.Recovered) {
+                        Text("Sample host data below; this is not a live connection and no authentication occurred.", style = Type.small, color = p.textMuted)
+                    }
+                }
             }
             Text("https://host.example.test:443", style = Type.code, color = p.textFaint)
             if (state != ViewState.Recovered) {
