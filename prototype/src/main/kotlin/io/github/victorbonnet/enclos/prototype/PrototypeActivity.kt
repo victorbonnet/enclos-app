@@ -6,8 +6,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
 import androidx.compose.foundation.background
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -31,7 +31,9 @@ class PrototypeActivity : ComponentActivity() {
 }
 
 private enum class ViewState(val label: String) {
-    Failure("Host not answering"), Recovered("Recovered — sample only"), Unknown("Unclassified failure"),
+    Failure("Host not answering"),
+    Unknown("Unclassified failure · sample"),
+    Recovered("Recovered · sample only"),
 }
 
 @Composable
@@ -47,58 +49,67 @@ private fun ConnectionHelpPrototype() {
         context.findActivity()?.enableEdgeToEdge(statusBarStyle = bars, navigationBarStyle = bars)
     }
 
-    GlassScaffold(
-        insets = WindowInsets.navigationBars,
-        top = {
+    GlassScaffold(insets = WindowInsets.navigationBars, top = {
             Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Hosts", style = Type.label, color = p.textMuted)
+                Text("Hosts", style = Type.label, color = p.textMuted, modifier = Modifier.defaultMinSize(minHeight = 48.dp).wrapContentHeight())
                 Spacer(Modifier.width(16.dp))
                 Text("Host laptop", style = Type.heading.copy(fontSize = 18.sp), color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-        },
-    ) { room ->
+    }) { room ->
         Column(
-            Modifier.fillMaxSize().background(p.bg).verticalScroll(rememberScrollState()).padding(room).padding(horizontal = 16.dp, vertical = 16.dp),
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(room).padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(Modifier.size(10.dp).background(if (state == ViewState.Recovered) p.accent else p.textMuted, shape = androidx.compose.foundation.shape.CircleShape))
-                    Text(state.label, style = Type.name, color = p.text, modifier = Modifier.semantics { heading() })
+                Box(Modifier.size(10.dp).background(if (state == ViewState.Recovered) p.accent else p.textMuted, shape = androidx.compose.foundation.shape.CircleShape))
+                Text(
+                    when (state) {
+                        ViewState.Failure -> "Host not answering"
+                        ViewState.Unknown -> "Connection ended · sample"
+                        ViewState.Recovered -> "connected as sample · not live"
+                    },
+                    style = Type.small,
+                    color = p.text,
+                    modifier = Modifier.semantics { heading() },
+                )
             }
-            Text("100.100.0.1", style = Type.code, color = p.textFaint)
-
+            Text("https://host.example.test:443", style = Type.code, color = p.textFaint)
+            if (state != ViewState.Recovered) {
+                TextButton(onClick = { /* Visual only; never connects or retries. */ }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                    Text("Reconnect · sample only", style = Type.label, color = p.accent)
+                }
+            }
             when (state) {
                 ViewState.Failure -> {
-                    Text(
-                        "It may be off, asleep or offline, or enclos app serve is not running there. Check too that Tailscale is connected on this phone.",
-                        style = Type.small,
-                        color = p.textMuted,
-                    )
+                    Text("It may be off, asleep or offline, or enclos app serve is not running there. Check too that Tailscale is connected on this phone.", style = Type.small, color = p.textMuted)
                     TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                         Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
                     }
                     if (details) Text("Sample technical detail: connection attempt did not complete.", style = Type.code, color = p.textMuted)
-                    Text("Sandboxes", style = Type.name, color = p.text)
-                    SampleSandboxRow("production")
-                    SampleSandboxRow("staging")
                 }
                 ViewState.Unknown -> {
                     Text("The host could not be reached. Check the address, Tailscale on this phone and whether the host is available.", style = Type.small, color = p.textMuted)
-                    Text("Sample technical detail: the connection ended before a reason was available.", style = Type.code, color = p.textMuted)
-                    Text("Sandboxes", style = Type.name, color = p.text)
-                    SampleSandboxRow("production")
+                    TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                        Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
+                    }
+                    if (details) Text("Sample technical detail: the connection ended before a reason was available.", style = Type.code, color = p.textMuted)
                 }
-                ViewState.Recovered -> {
-                    Text("Sample content shown only to illustrate the recovered layout. This is not a live connection.", style = Type.small, color = p.textMuted)
-                    Text("Sandboxes", style = Type.name, color = p.text)
-                    SampleSandboxRow("production")
-                    Text("Usage", style = Type.name, color = p.text)
-                    Text("Connect to this host to see its usage.", style = Type.small, color = p.textMuted)
-                    Text("Audit", style = Type.name, color = p.text)
-                    Text("Connect to this host to see its audit.", style = Type.small, color = p.textMuted)
-                }
+                ViewState.Recovered -> Text("Sample connected layout only. This is not a live connection and no host authentication occurred.", style = Type.small, color = p.textMuted)
             }
-
+            Text("Sandboxes", style = Type.name, color = p.text)
+            SampleSandboxRow("production")
+            if (state == ViewState.Failure || state == ViewState.Recovered) SampleSandboxRow("staging")
+            if (state == ViewState.Recovered) {
+                Text("Usage", style = Type.name, color = p.text)
+                Text("Sample usage content; no host data is loaded.", style = Type.small, color = p.textMuted)
+                Text("Audit", style = Type.name, color = p.text)
+                Text("Sample audit content; no host data is loaded.", style = Type.small, color = p.textMuted)
+            } else {
+                Text("Usage", style = Type.name, color = p.text)
+                Text("Connect to this host to see its usage.", style = Type.small, color = p.textMuted)
+                Text("Audit", style = Type.name, color = p.text)
+                Text("Connect to this host to see its audit.", style = Type.small, color = p.textMuted)
+            }
             Text("PROTOTYPE · FAKE DATA · NO CONNECTION", style = Type.meta, color = p.accent)
             ExposedDropdownMenuBox(expanded = showMenu, onExpandedChange = { showMenu = it }, modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
