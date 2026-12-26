@@ -85,7 +85,7 @@ private fun ConnectionHelpPrototype() {
                         if (details) Text("Sample technical detail: connection attempt did not complete.", style = Type.code, color = p.textMuted)
                     }
                     if (state == ViewState.Unknown) {
-                        Text("The host could not be reached. Check the address, Tailscale on this phone and whether the host is available.", style = Type.small, color = p.textMuted)
+                        Text("Sample diagnostic: the connection ended before a reason was available.", style = Type.small, color = p.textMuted)
                         TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
                             Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
                         }
@@ -102,26 +102,10 @@ private fun ConnectionHelpPrototype() {
                     Text("Reconnect · sample only", style = Type.label, color = p.accent)
                 }
             }
-            when (state) {
-                ViewState.Failure -> {
-                    Text("It may be off, asleep or offline, or enclos app serve is not running there. Check too that Tailscale is connected on this phone.", style = Type.small, color = p.textMuted)
-                    TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                        Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
-                    }
-                    if (details) Text("Sample technical detail: connection attempt did not complete.", style = Type.code, color = p.textMuted)
-                }
-                ViewState.Unknown -> {
-                    Text("The host could not be reached. Check the address, Tailscale on this phone and whether the host is available.", style = Type.small, color = p.textMuted)
-                    TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                        Text(if (details) "Hide details" else "Show details", style = Type.label, color = p.accent)
-                    }
-                    if (details) Text("Sample technical detail: the connection ended before a reason was available.", style = Type.code, color = p.textMuted)
-                }
-                ViewState.Recovered -> Text("Sample connected layout only. This is not a live connection and no host authentication occurred.", style = Type.small, color = p.textMuted)
-            }
+            Text("PROTOTYPE · FAKE DATA · NO CONNECTION", style = Type.meta, color = p.accent)
             Text("Sandboxes", style = Type.name, color = p.text)
             SampleSandboxRow("production")
-            if (state == ViewState.Failure || state == ViewState.Recovered) SampleSandboxRow("staging")
+            SampleSandboxRow("staging")
             if (state == ViewState.Recovered) {
                 Text("Usage", style = Type.name, color = p.text)
                 Text("Sample usage content; no host data is loaded.", style = Type.small, color = p.textMuted)
