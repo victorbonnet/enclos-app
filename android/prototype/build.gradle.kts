@@ -19,6 +19,8 @@ android {
     buildFeatures { compose = true }
 }
 
+android.sourceSets["main"].java.srcDir("../app/src/main/kotlin/io/github/victorbonnet/enclos/ui")
+
 dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
