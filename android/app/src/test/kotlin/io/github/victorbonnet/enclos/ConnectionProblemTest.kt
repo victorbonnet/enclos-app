@@ -38,6 +38,26 @@ class ConnectionProblemTest {
         assertNull(of(IllegalStateException("x")))
     }
 
+    @Test fun a_literal_address_off_the_tailnet_is_told_to_turn_on_tailscale() {
+        var reason: String? = null
+        val connection = BridgeConnection(
+            "https://192.0.2.10:8443", ByteArray(32), { error("no socket") }, { error("unused") },
+            {}, {}, { reason = it },
+        )
+        connection.open()
+        assertEquals(OFF_TAILNET, reason)
+        assertEquals(ConnectionProblem.Tailscale, connection.problem)
+
+        val ended = HostLink.Ended(reason!!, connection.problem)
+        compose.setContent {
+            EnclosTheme(dark = false) { HostLinkStatus(ended) }
+        }
+        compose.onNodeWithText("Turn on Tailscale").assertIsDisplayed()
+        compose.onNodeWithText(ConnectionProblem.Tailscale.help).assertIsDisplayed()
+        compose.onNodeWithText("Show details").performClick()
+        compose.onNodeWithText(OFF_TAILNET).assertIsDisplayed()
+    }
+
     @Test fun the_reason_is_kept_through_a_retry_and_its_detail_stays_available() {
         val ended = HostLink.Ended("Failed to connect to /100.64.0.1:443", ConnectionProblem.NotAnswering)
         for (link in listOf(ended, ended.reopening(), ended.reopening().reopening())) {

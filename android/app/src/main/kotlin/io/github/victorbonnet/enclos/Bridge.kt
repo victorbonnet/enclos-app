@@ -121,6 +121,7 @@ class BridgeConnection(
         // An address in digits is connected to as written, with no lookup
         // for [TailnetDns] to check.
         if (isLiteral(request.url.host) && !literalOnTailnet(request.url.host)) {
+            problem = ConnectionProblem.Tailscale
             end(OFF_TAILNET)
             return
         }
