@@ -92,7 +92,7 @@ fun GlassScaffold(
         )
         val body = subcompose(Slot.Body) {
             Box(
-                Modifier.fillMaxSize().then(if (seen != null) Modifier.drawWithContent {
+                Modifier.fillMaxSize().background(palette.bg).then(if (seen != null) Modifier.drawWithContent {
                     seen.record { this@drawWithContent.drawContent() }
                     drawLayer(seen)
                 } else Modifier),
