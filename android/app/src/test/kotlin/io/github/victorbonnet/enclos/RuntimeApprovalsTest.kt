@@ -60,6 +60,11 @@ class RuntimeApprovalsTest {
         assertTrue(tricky.outsideAscii)
         assertFalse(approval.outsideAscii)
         assertEquals(approval.command, approval.shownCommand)
+        // A pattern can hold one, a Cyrillic letter here, when the command holds none.
+        val lookalike = approval.copy(patterns = listOf("git status", "\u0455udo"))
+        assertFalse(lookalike.outsideAscii)
+        assertTrue(lookalike.patternsOutsideAscii)
+        assertFalse(approval.copy(patterns = listOf("git status")).patternsOutsideAscii)
         // Written out, a command of hidden characters must still fit the definition bound.
         assertTrue(runCatching { approval.copy(command = "\u200B".repeat(2800)).validate() }.isFailure)
     }

@@ -26,7 +26,7 @@ class QuestionClient(
     private val later: (Long, () -> Unit) -> Unit,
     /** Asks the host for a fresh `sync` over its open connection; false when it could not be sent. */
     private val resync: (String) -> Boolean = { false },
-    /** Why a question was not shown (never its text), for the log. */
+    /** Why a question was not shown (never its text, its id or its host), for the log. */
     private val dropped: (String) -> Unit = {},
     private val closeSupported: (String) -> Boolean = { false },
     private val sendClose: (QuestionInfo, String) -> Boolean = { _, _ -> false },
@@ -88,11 +88,11 @@ class QuestionClient(
 
     fun merge(incoming: QuestionInfo, cached: Boolean = false): Boolean {
         if (!accepts(incoming)) {
-            dropped("question ${incoming.id} from ${incoming.host}: no kept conversation of a paired host")
+            dropped("no kept conversation of a paired host")
             return false
         }
         runCatching { incoming.validate() }.exceptionOrNull()?.let {
-            dropped("question ${incoming.id} from ${incoming.host}: ${it.message}")
+            dropped(it.message ?: it.javaClass.simpleName)
             return false
         }
         if (!cached) syncing[incoming.host]?.add(incoming.key)
@@ -175,7 +175,7 @@ class QuestionClient(
 
     private fun parsed(host: String, message: JSONObject): QuestionInfo? =
         runCatching { QuestionInfo.from(host, message.getJSONObject("question")) }
-            .onFailure { dropped("${message.optString("type")} from $host could not be read: ${it.javaClass.simpleName}") }
+            .onFailure { dropped("${message.optString("type")} could not be read: ${it.javaClass.simpleName}") }
             .getOrNull()
 
     fun authenticated(host: String) { fresh[host] = false; syncing[host] = mutableSetOf() }

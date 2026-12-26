@@ -47,7 +47,8 @@ class PairingTest {
         alias = "new",
     )
 
-    private val accepted = JSONObject().put("type", "pair.accepted").put("device", "dev-1").put("push_key", "pk")
+    private val pushKey = "k".repeat(PUSH_KEY_BYTES)
+    private val accepted = JSONObject().put("type", "pair.accepted").put("device", "dev-1").put("push_key", pushKey)
 
     @Test
     fun a_name_not_paired_is_a_new_pairing() {
@@ -86,7 +87,7 @@ class PairingTest {
         assertEquals("new", made.keyAlias)
         assertEquals("dev-1", made.deviceId)
         assertArrayEquals(byteArrayOf(9, 5), made.noiseKeyWrapped)
-        assertArrayEquals(byteArrayOf(9) + "pk".toByteArray(), made.pushKeyWrapped)
+        assertArrayEquals(byteArrayOf(9) + pushKey.toByteArray(), made.pushKeyWrapped)
         assertEquals(listOf("old-mac"), keys.deleted)
     }
 
@@ -118,11 +119,25 @@ class PairingTest {
         val a = attempt(keys, replaces = host("mac", 1))
         a.makeDeviceKey()
         assertThrows(JSONException::class.java) {
-            a.host(JSONObject().put("type", "pair.accepted").put("push_key", "pk"), byteArrayOf(5))
+            a.host(JSONObject().put("type", "pair.accepted").put("push_key", pushKey), byteArrayOf(5))
         }
         a.ended()
         // The replaced pairing's key stays: it was not replaced.
         assertEquals(listOf("new"), keys.deleted)
+    }
+
+    @Test
+    fun a_push_key_of_another_length_is_refused_and_keeps_nothing() {
+        for (length in listOf(0, PUSH_KEY_BYTES - 1, PUSH_KEY_BYTES + 1)) {
+            val keys = FakeKeys()
+            val a = attempt(keys, replaces = host("mac", 1))
+            a.makeDeviceKey()
+            assertThrows(IllegalArgumentException::class.java) {
+                a.host(JSONObject(accepted.toString()).put("push_key", "k".repeat(length)), byteArrayOf(5))
+            }
+            a.ended()
+            assertEquals(listOf("new"), keys.deleted)
+        }
     }
 
     @Test

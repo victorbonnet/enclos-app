@@ -253,7 +253,7 @@ class MainActivity : ComponentActivity() {
             model.openNeedsYou(intent.getStringExtra(Notifier.EXTRA_HOST) ?: return)
             return
         }
-        val link = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "enclos" } ?: return
+        val link = intent?.data?.takeIf { carriesPairLink(intent.action, it.scheme, it.host) } ?: return
         model.opened(link.toString())
     }
 
