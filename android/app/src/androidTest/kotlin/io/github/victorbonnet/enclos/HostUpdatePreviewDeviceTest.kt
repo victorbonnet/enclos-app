@@ -1,11 +1,15 @@
 package io.github.victorbonnet.enclos
 
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.os.Build
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
+import android.view.WindowInsets
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import androidx.activity.ComponentActivity
@@ -15,9 +19,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.victorbonnet.enclos.ui.EnclosTheme
+import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -26,6 +33,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.math.roundToInt
 
 /**
  * The host-update offer screens on a device: the four approved states captured, and
@@ -44,6 +52,7 @@ class HostUpdatePreviewDeviceTest {
 
     private val runner = InstrumentationRegistry.getInstrumentation()
     private val calls = CopyOnWriteArrayList<String>()
+    private var host: ComponentActivity? = null
 
     // Synthetic display text matching the approved images; not a host's report.
     private val sample = HostUpdatePresentation(
@@ -157,7 +166,8 @@ class HostUpdatePreviewDeviceTest {
                         val select = { track: UpdateTrack -> calls += "track:${track.label}" }
                         when (page) {
                             Page.Available -> HostUpdateAvailableScreen(content, back, select, review = { calls += "review" })
-                            Page.Preview -> HostUpdatePreviewScreen(content, back, select, update = { calls += "update"; confirming = true })
+                            Page.Preview ->
+                                HostUpdatePreviewScreen(content, back, select, update = { calls += "update"; confirming = true }, confirming = confirming)
                         }
                         if (confirming) {
                             HostUpdateConfirmDialog(
@@ -170,8 +180,10 @@ class HostUpdatePreviewDeviceTest {
                 }
             }
             settle()
+            host = activity
             check()
         } finally {
+            host = null
             runner.runOnMainSync { activity.finish() }
             runner.waitForIdleSync()
         }
@@ -236,6 +248,9 @@ class HostUpdatePreviewDeviceTest {
 
     private fun capture(name: String) {
         settle()
+        val window = host!!.window.decorView
+        val statusBar = ViewCompat.getRootWindowInsets(window)?.getInsets(WindowInsetsCompat.Type.statusBars())?.top
+        assertEquals("$name needs the approved images' status bar (px)", approvedStatusBar(window.resources), statusBar)
         val image = runner.uiAutomation.takeScreenshot()
         assertNotNull("no screenshot for $name", image)
         folder.mkdirs()
@@ -278,5 +293,47 @@ class HostUpdatePreviewDeviceTest {
             folder.deleteRecursively()
             assertTrue("$folder still exists", !folder.exists())
         }
+
+        /** The approved images' status bar: 24dp, 63px at their 420 dpi. */
+        private fun approvedStatusBar(resources: Resources) = (24 * resources.displayMetrics.density).roundToInt()
+
+        // ---- the emulator's phone frame
+
+        /** The device overlays this run turned off, to turn on again after it. */
+        private val frames = mutableListOf<String>()
+
+        /**
+         * The emulator tries to enable its AVD's phone overlays (`…emulation.pixel_6`, a camera
+         * cutout under a 128px status bar) after it boots, and does not always succeed. The approved
+         * images have the plain 63px bar, so every page starts 65px higher in them. Turned off here,
+         * before any activity is up: an overlay change recreates the ones that are.
+         */
+        @BeforeClass @JvmStatic fun removePhoneFrame() {
+            frames += shell("cmd overlay list --user current").lines().map(String::trim)
+                .filter { it.startsWith("[x]") && ".emulation.pixel_" in it }.map { it.removePrefix("[x]").trim() }
+            if (frames.isEmpty()) return
+            frames.forEach { shell("cmd overlay disable --user current $it") }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            val windows = context.getSystemService(WindowManager::class.java)
+            val end = SystemClock.uptimeMillis() + 20_000
+            // Several reads in a row, so that the system has finished laying its bars out again.
+            var still = 0
+            while (still < 4) {
+                val top = windows.maximumWindowMetrics.windowInsets.getInsets(WindowInsets.Type.statusBars()).top
+                still = if (top == approvedStatusBar(context.resources)) still + 1 else 0
+                assertTrue("the status bar is still ${top}px without $frames", SystemClock.uptimeMillis() < end)
+                SystemClock.sleep(500)
+            }
+        }
+
+        @AfterClass @JvmStatic fun restorePhoneFrame() {
+            frames.forEach { shell("cmd overlay enable --user current $it") }
+            frames.clear()
+        }
+
+        private fun shell(command: String): String =
+            ParcelFileDescriptor.AutoCloseInputStream(InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command))
+                .bufferedReader().use { it.readText() }
     }
 }

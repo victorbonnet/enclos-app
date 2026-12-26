@@ -122,13 +122,18 @@ fun HostUpdateAvailableScreen(
     )
 }
 
-/** The review page: the offered build's details, the shared risk warning and its "Update" action. */
+/**
+ * The review page: the offered build's details, the shared risk warning and its "Update" action.
+ * The caller sets [confirming] while it shows [HostUpdateConfirmDialog] over the page: the page
+ * is then drawn as approved behind the dialog, its track rows and "Update" disabled.
+ */
 @Composable
 fun HostUpdatePreviewScreen(
     content: HostUpdatePresentation,
     back: () -> Unit,
     selectTrack: (UpdateTrack) -> Unit,
     update: () -> Unit,
+    confirming: Boolean = false,
 ) {
     val p = palette
     OfferPage(
@@ -139,10 +144,15 @@ fun HostUpdatePreviewScreen(
             Text("Installed · " + content.installed, style = Type.label, color = p.text)
             Text("Install · " + content.target, style = Type.label, color = p.text)
             Text(
-                "Preview is read-only. Check every affected sandbox and service before confirming.",
+                if (confirming) {
+                    "Confirm once for this host-wide update. This state is shown in the confirmation dialog."
+                } else {
+                    "Preview is read-only. Check every affected sandbox and service before confirming."
+                },
                 style = Type.body,
                 color = p.text,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                // Not announced under the dialog, which has its own title and text.
+                modifier = if (confirming) Modifier else Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         },
         below = {
@@ -153,8 +163,9 @@ fun HostUpdatePreviewScreen(
             Text("commit ${content.commit} · ${content.verification}", style = Type.code, color = p.textMuted)
             Text("Notes · " + content.notes, style = Type.small, color = p.textMuted)
             Text("Affected · " + content.affected, style = Type.small, color = p.textMuted)
-            ActionButton("Update", onClick = update)
+            ActionButton("Update", enabled = !confirming, onClick = update)
         },
+        tracksEnabled = !confirming,
     )
 }
 
@@ -195,6 +206,7 @@ private fun OfferPage(
     selectTrack: (UpdateTrack) -> Unit,
     card: @Composable ColumnScope.() -> Unit,
     below: @Composable ColumnScope.() -> Unit,
+    tracksEnabled: Boolean = true,
 ) {
     val p = palette
     GlassScaffold(
@@ -219,7 +231,7 @@ private fun OfferPage(
             Text(content.hostLine, style = Type.code, color = p.textMuted)
             Text("Enclos itself", style = Type.titleLarge, color = p.text, modifier = Modifier.semantics { heading() })
             Text("This changes the Enclos host. Sandbox runtime updates are separate.", style = Type.body, color = p.textMuted)
-            OfferTrackCard(content.track, selectTrack)
+            OfferTrackCard(content.track, tracksEnabled, selectTrack)
             Column(
                 Modifier.fillMaxWidth().clip(Shapes.bubble).background(p.surface).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -233,10 +245,10 @@ private fun OfferPage(
 /**
  * The update track, as approved: both rows selectable, a tap reported to
  * [selectTrack] only. The selection drawn is [selected] as given; a tap changes
- * nothing here.
+ * nothing here. Not [enabled], the rows are dimmed and a line says so.
  */
 @Composable
-private fun OfferTrackCard(selected: UpdateTrack, selectTrack: (UpdateTrack) -> Unit) {
+private fun OfferTrackCard(selected: UpdateTrack, enabled: Boolean, selectTrack: (UpdateTrack) -> Unit) {
     val p = palette
     Column(
         Modifier.fillMaxWidth().clip(Shapes.bubble).background(p.surface).padding(16.dp),
@@ -247,9 +259,10 @@ private fun OfferTrackCard(selected: UpdateTrack, selectTrack: (UpdateTrack) -> 
             Modifier.fillMaxWidth().selectableGroup()
                 .semantics { collectionInfo = CollectionInfo(rowCount = UpdateTrack.entries.size, columnCount = 1) },
         ) {
-            OfferTrackRow(UpdateTrack.Release, "Default · stable, published builds", selected == UpdateTrack.Release, selectTrack)
-            OfferTrackRow(UpdateTrack.Dev, "Development builds · not tested by hand · asks before switching", selected == UpdateTrack.Dev, selectTrack)
+            OfferTrackRow(UpdateTrack.Release, "Default · stable, published builds", selected == UpdateTrack.Release, enabled, selectTrack)
+            OfferTrackRow(UpdateTrack.Dev, "Development builds · not tested by hand · asks before switching", selected == UpdateTrack.Dev, enabled, selectTrack)
         }
+        if (!enabled) Text("Track selection is read-only in this state.", style = Type.small, color = p.textMuted)
         Text("Track changes do not install an update.", style = Type.small, color = p.textMuted)
     }
 }
@@ -263,11 +276,11 @@ private fun OfferTrackCard(selected: UpdateTrack, selectTrack: (UpdateTrack) -> 
  * numbers a `selectableGroup`'s rows by `selected` too, so the position is given here.
  */
 @Composable
-private fun OfferTrackRow(track: UpdateTrack, description: String, selected: Boolean, selectTrack: (UpdateTrack) -> Unit) {
+private fun OfferTrackRow(track: UpdateTrack, description: String, selected: Boolean, enabled: Boolean, selectTrack: (UpdateTrack) -> Unit) {
     val p = palette
     Row(
         Modifier.fillMaxWidth()
-            .clickable(onClickLabel = "Select ${track.label}", role = Role.RadioButton) { selectTrack(track) }
+            .clickable(enabled = enabled, onClickLabel = "Select ${track.label}", role = Role.RadioButton) { selectTrack(track) }
             .clearAndSetSemantics {
                 contentDescription = "${track.label}. $description"
                 toggleableState = ToggleableState(selected)
@@ -277,7 +290,7 @@ private fun OfferTrackRow(track: UpdateTrack, description: String, selected: Boo
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        RadioButton(selected = selected, onClick = null, modifier = Modifier.size(48.dp))
+        RadioButton(selected = selected, onClick = null, enabled = enabled, modifier = Modifier.size(48.dp))
         Column(Modifier.weight(1f).padding(start = 8.dp)) {
             Text(track.label, style = Type.name, color = p.text)
             Text(description, style = Type.small, color = p.textMuted)

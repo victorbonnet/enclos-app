@@ -12,6 +12,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.hasContentDescriptionExactly
@@ -86,7 +87,7 @@ class HostUpdatePreviewScreensTest {
         }
     }
 
-    private fun showPreview(calls: MutableList<String>, content: HostUpdatePresentation = sample) {
+    private fun showPreview(calls: MutableList<String>, content: HostUpdatePresentation = sample, confirming: Boolean = false) {
         compose.setContent {
             EnclosTheme {
                 HostUpdatePreviewScreen(
@@ -94,6 +95,7 @@ class HostUpdatePreviewScreensTest {
                     back = { calls += "back" },
                     selectTrack = { calls += "track:${it.label}" },
                     update = { calls += "update" },
+                    confirming = confirming,
                 )
             }
         }
@@ -249,6 +251,30 @@ class HostUpdatePreviewScreensTest {
         compose.onNodeWithText("Preview is read-only. Check every affected sandbox and service before confirming.")
             .assert(isPolite)
         assertTapsOnlyReport(UpdateTrack.Dev, calls)
+    }
+
+    /** The page the approved confirmation image shows behind the dialog. */
+    @Test fun the_preview_page_under_the_confirmation_is_read_only() {
+        val calls = mutableListOf<String>()
+        showPreview(calls, confirming = true)
+        UpdateTrack.entries.forEach { track ->
+            val row = row(track).assertIsNotEnabled()
+            if (track == UpdateTrack.Release) row.assertIsOn() else row.assertIsOff()
+            row.performScrollTo().performClick()
+        }
+        compose.onNodeWithText("Track selection is read-only in this state.").assertExists()
+        compose.onNodeWithText("Track changes do not install an update.").assertExists()
+        compose.onNodeWithText("Confirm once for this host-wide update. This state is shown in the confirmation dialog.").assertExists()
+        compose.onNodeWithText("Preview is read-only.", substring = true).assertDoesNotExist()
+        compose.onAllNodes(isPolite).assertCountEquals(0)
+        compose.onNodeWithText("Update").assertIsNotEnabled().performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(emptyList<String>(), calls) }
+    }
+
+    @Test fun the_preview_page_is_not_read_only_without_the_confirmation() {
+        showPreview(mutableListOf())
+        compose.onNodeWithText("Track selection is read-only in this state.").assertDoesNotExist()
+        compose.onNodeWithText("Update").assertIsEnabled()
     }
 
     @Test fun back_on_the_available_page_calls_only_back() {

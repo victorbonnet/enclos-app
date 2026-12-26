@@ -24,7 +24,11 @@ bridge, pairing, navigation or loopback address is needed. Nothing in the app op
 these screens, so this is how to see them on a device.
 
 Install the debug and test APKs on a disposable emulator, unlocked, in portrait, at
-1080x2400, 420 dpi and font scale 1.0 (what the approved images used), then:
+1080x2400, 420 dpi and font scale 1.0 (what the approved images used), then run the
+class as below. The approved images also have a plain 24dp (63px) status bar, while the
+emulator usually enables its AVD's phone overlays (`….emulation.pixel_6`, a 128px bar
+that starts every page 65px lower). The run turns those overlays off and on again after
+it, and a capture fails if the status bar is not 24dp, as on a phone with a taller one.
 
 ```sh
 adb shell am instrument -w -e class io.github.victorbonnet.enclos.HostUpdatePreviewDeviceTest \
