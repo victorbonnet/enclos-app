@@ -26,9 +26,16 @@ import io.github.victorbonnet.enclos.ui.*
 class PrototypeActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { EnclosTheme { ConnectionHelpPrototype() } }
+        val initialState = intent.getStringExtra(EXTRA_STATE)
+            ?.let { requested -> ViewState.entries.firstOrNull { it.name == requested } }
+            ?: ViewState.Failure
+        val initialDetails = intent.getBooleanExtra(EXTRA_DETAILS, false)
+        setContent { EnclosTheme { ConnectionHelpPrototype(initialState, initialDetails) } }
     }
 }
+
+private const val EXTRA_STATE = "prototype_state"
+private const val EXTRA_DETAILS = "prototype_details"
 
 private enum class ViewState(val label: String) {
     Failure("Host not answering"),
@@ -37,11 +44,11 @@ private enum class ViewState(val label: String) {
 }
 
 @Composable
-private fun ConnectionHelpPrototype() {
+private fun ConnectionHelpPrototype(initialState: ViewState, initialDetails: Boolean) {
     val p = palette
     val context = LocalContext.current
-    var state by remember { mutableStateOf(ViewState.Failure) }
-    var details by remember { mutableStateOf(false) }
+    var state by remember { mutableStateOf(initialState) }
+    var details by remember { mutableStateOf(initialDetails) }
     var showMenu by remember { mutableStateOf(false) }
     val dark = isSystemInDarkTheme()
     LaunchedEffect(dark) {
