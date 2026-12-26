@@ -21,4 +21,5 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "enclos"
-include(":app")
+include(":app", ":prototype")
+project(":prototype").projectDir = file("../prototype")
