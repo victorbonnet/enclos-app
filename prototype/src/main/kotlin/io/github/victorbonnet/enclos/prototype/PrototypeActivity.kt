@@ -117,7 +117,6 @@ private fun ConnectionHelpPrototype() {
                 Text("Audit", style = Type.name, color = p.text)
                 Text("Connect to this host to see its audit.", style = Type.small, color = p.textMuted)
             }
-            Text("PROTOTYPE · FAKE DATA · NO CONNECTION", style = Type.meta, color = p.accent)
             ExposedDropdownMenuBox(expanded = showMenu, onExpandedChange = { showMenu = it }, modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = state.label,
