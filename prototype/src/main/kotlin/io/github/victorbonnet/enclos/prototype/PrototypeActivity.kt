@@ -72,21 +72,29 @@ private fun ConnectionHelpPrototype() {
             Card(colors = CardDefaults.cardColors(containerColor = p.surface), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(state.label, style = Type.name, color = p.text)
-                    if (state == ViewState.Failure) {
-                        Text(
-                            "Check the address, make sure Tailscale is connected on this phone, and check that the host is available and enclos app serve is running.",
-                            style = Type.body,
-                            color = p.textMuted,
-                        )
-                        TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                            Text(if (details) "Hide details" else "Show details", style = Type.label)
+                    when (state) {
+                        ViewState.Failure -> {
+                            Text(
+                                "Check the address, make sure Tailscale is connected on this phone, and check that the host is available and enclos app serve is running.",
+                                style = Type.body,
+                                color = p.textMuted,
+                            )
+                            TextButton(onClick = { details = !details }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                                Text(if (details) "Hide details" else "Show details", style = Type.label)
+                            }
+                            if (details) Text("Sample technical detail: connection attempt did not complete.", style = Type.code, color = p.textMuted)
+                            Button(onClick = { /* Existing reconnect action: visual affordance only. */ }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                                Text("Reconnect", style = Type.label)
+                            }
                         }
-                        if (details) Text("Sample technical detail: connection attempt did not complete.", style = Type.code, color = p.textMuted)
-                        Button(onClick = { /* Existing reconnect action: visual affordance only. */ }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
-                            Text("Reconnect", style = Type.label)
+                        ViewState.Unknown -> {
+                            Text("Could not connect. Try again.", style = Type.body, color = p.textMuted)
+                            Button(onClick = { /* Existing reconnect action: visual affordance only. */ }, modifier = Modifier.defaultMinSize(minHeight = 48.dp)) {
+                                Text("Reconnect", style = Type.label)
+                            }
                         }
-                    } else {
-                        Text("Sample recovered view. This is not a live connection.", style = Type.body, color = p.textMuted)
+                        ViewState.Recovered ->
+                            Text("Sample recovered view. This is not a live connection.", style = Type.body, color = p.textMuted)
                     }
                 }
             }
