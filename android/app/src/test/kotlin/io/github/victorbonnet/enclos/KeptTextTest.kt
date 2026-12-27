@@ -81,23 +81,127 @@ class KeptTextTest {
 
     @Test fun failed_marker_commit_prevents_transport() = queuedSend(false)
 
+    private fun observedPreferences(prefs: SharedPreferences, succeed: Boolean, committed: AtomicReference<Boolean?>) =
+        object : SharedPreferences by prefs {
+            override fun edit(): SharedPreferences.Editor {
+                val editor = prefs.edit()
+                return object : SharedPreferences.Editor by editor {
+                    override fun putString(key: String?, value: String?) = apply { editor.putString(key, value) }
+                    override fun commit(): Boolean {
+                        // Even a failed disk write can change the preferences visible in memory.
+                        if (!succeed) editor.apply()
+                        return (succeed && editor.commit()).also { committed.set(it) }
+                    }
+                }
+            }
+        }
+
+    @Test fun question_marker_precedes_transport() = queuedAnswer(held = false)
+    @Test fun held_marker_precedes_transport() = queuedAnswer(held = true)
+    @Test fun question_commit_failure_keeps_text_without_sending() = queuedAnswer(held = false, commit = false)
+    @Test fun held_commit_failure_keeps_text_without_sending() = queuedAnswer(held = true, commit = false)
+    @Test fun question_transport_refusal_restores_draft() = queuedAnswer(held = false, refuse = true)
+    @Test fun held_transport_refusal_restores_draft() = queuedAnswer(held = true, refuse = true)
+
+    private fun queuedAnswer(held: Boolean, commit: Boolean = true, refuse: Boolean = false) {
+        val type = if (held) "held_task.answer" else "question.answer"
+        val text = "  Wait for Monday  "
+        val selection = QuestionSelection().chooseOther().copy(text = text)
+        val accepted = commit && !refuse
+        first { model ->
+            val prefs = context.getSharedPreferences("unsent-text", Context.MODE_PRIVATE)
+            val committed = AtomicReference<Boolean?>()
+            val saving = model.field<ExecutorService>("saving")
+            val queued = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val store = KeptText(observedPreferences(prefs, commit, committed)) { write ->
+                saving.execute(write)
+                queued.countDown()
+            }
+            var committedAtSend: Boolean? = null
+            var atSend: KeptText.Loaded? = null
+            val bridge = FakeBridge { frame ->
+                if (frame.getString("type") == type) {
+                    committedAtSend = committed.get()
+                    val fresh = KeptText(prefs) { error("unexpected write") }
+                    atSend = fresh.loaded(fresh.read())
+                }
+            }
+            if (refuse) bridge.rejectType = type
+            bridge.attach(model, host)
+            if (held) {
+                model.heldTasks.authenticated(host, answers = true)
+                model.heldTasks.merge(card)
+                model.heldTasks.synced(host)
+                model.flushSaving()
+                model.heldTasks.edit(card, text)
+            } else {
+                model.questions.authenticated(host)
+                model.questions.merge(question)
+                model.questions.synced(host)
+                model.questions.edit(question, selection)
+            }
+            model.flushSaving()
+            val draft = store.loaded(store.read())
+            if (held) assertFalse(draft.held.single().single().tried) else assertFalse(draft.answers.single().tried)
+            AppModel::class.java.getDeclaredField("keptText").apply { isAccessible = true }.set(model, store)
+            saving.execute { release.await() }
+            val beforeRelease = FutureTask {
+                try {
+                    assertTrue(queued.await(5, TimeUnit.SECONDS))
+                    bridge.ofType(type).size
+                } finally {
+                    release.countDown()
+                }
+            }
+            Thread(beforeRelease, "answer marker observer").start()
+            val id = if (held) model.heldTasks.answer(card, HeldTaskAnswer.Text(text))
+                else model.questions.submit(question, selection.answer(question)!!)
+            assertEquals("transport before writer release", 0, beforeRelease.get(6, TimeUnit.SECONDS))
+            assertEquals(commit, committed.get())
+            if (accepted) assertEquals(true, committedAtSend)
+            assertEquals(accepted, id != null)
+            assertEquals(if (accepted) 1 else 0, bridge.ofType(type).size)
+            if (held) {
+                assertEquals(accepted, card.key in model.heldTasks.pending)
+                assertEquals(text, model.heldTasks.draftFor(card))
+                if (accepted) assertEquals(KeptHeldText(text, card, true), atSend!!.held.single().single())
+            } else {
+                assertEquals(accepted, question.key in model.questions.pending)
+                assertEquals(selection, model.questions.draftFor(question))
+                if (accepted) assertEquals(KeptAnswer(question.key, chat.id, selection, true), atSend!!.answers.single())
+            }
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            if (held) {
+                assertEquals(text, model.heldTasks.earlier(card)!!.text)
+                assertEquals(accepted, model.heldTasks.earlier(card)!!.mayNotHaveArrived)
+                model.heldTasks.authenticated(host, answers = true)
+                assertNull(model.heldTasks.answer(card, HeldTaskAnswer.Text(text)))
+                model.heldTasks.merge(card)
+                model.heldTasks.synced(host)
+                model.flushSaving()
+                assertTrue(model.heldTasks.useEarlier(card))
+            } else {
+                assertEquals(selection, model.questions.draftFor(question))
+                assertEquals(accepted, model.questions.mayNotHaveArrived(question))
+                model.questions.authenticated(host)
+                assertNull(model.questions.submit(question, selection.answer(question)!!))
+                model.questions.merge(question)
+                model.questions.synced(host)
+                assertNull(model.questions.unavailable(question))
+            }
+            assertTrue(bridge.ofType(type).isEmpty())
+        }
+    }
+
     private fun queuedSend(succeed: Boolean) {
         first { model ->
             val prefs = context.getSharedPreferences("unsent-text", Context.MODE_PRIVATE)
             val committed = AtomicReference<Boolean?>()
-            val observed = object : SharedPreferences by prefs {
-                override fun edit(): SharedPreferences.Editor {
-                    val editor = prefs.edit()
-                    return object : SharedPreferences.Editor by editor {
-                        override fun putString(key: String?, value: String?) = apply { editor.putString(key, value) }
-                        override fun commit(): Boolean {
-                            // Even a failed disk write can change the preferences visible in memory.
-                            if (!succeed) editor.apply()
-                            return (succeed && editor.commit()).also { committed.set(it) }
-                        }
-                    }
-                }
-            }
+            val observed = observedPreferences(prefs, succeed, committed)
             // Hold the real saving executor until the send has queued its write behind the draft.
             val saving = model.field<ExecutorService>("saving")
             val queued = CountDownLatch(1)

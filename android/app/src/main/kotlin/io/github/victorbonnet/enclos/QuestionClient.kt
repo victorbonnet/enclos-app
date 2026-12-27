@@ -32,6 +32,7 @@ class QuestionClient(
     private val sendClose: (QuestionInfo, String) -> Boolean = { _, _ -> false },
     /** The unsent answer of a question changed, or, null, is gone: kept on the phone. */
     private val keep: (QuestionKey, KeptAnswer?) -> Unit = { _, _ -> },
+    private val commitAnswer: (KeptAnswer) -> Boolean = { true },
 ) {
     val closed = mutableStateMapOf<QuestionKey, Boolean>()
     val closing = mutableStateMapOf<QuestionKey, String>()
@@ -147,16 +148,22 @@ class QuestionClient(
         val current = questions[opening.key] ?: return null
         if (current != opening || unavailable(current) != null || runCatching { current.validateAnswer(answer) }.isFailure) return null
         val request = QuestionRequest(UUID.randomUUID().toString(), current, answer.normalized())
+        if (answer is QuestionAnswer.Text && current.key !in drafts) {
+            edit(current, QuestionSelection(other = current.choices.isNotEmpty(), text = answer.text))
+        }
+        val sending = drafts[current.key]?.takeIf { it.selection.answer(current)?.normalized() == request.answer }
+        if (answer is QuestionAnswer.Text && sending == null) return null
         requests[request.id] = request
         pending[current.key] = request
         errors.remove(current.key)
-        if (!send(request)) {
+        if ((sending != null && !commitAnswer(KeptAnswer(current.key, sending.conversation, sending.selection, tried = true))) ||
+            !send(request)) {
             finish(request)
+            if (sending != null) setDraft(current.key, sending)
             errors[current.key] = "The answer was not sent. Reconnect and check the question."
             return null
         }
-        drafts[current.key]?.takeIf { it.selection.answer(current)?.normalized() == request.answer }
-            ?.let { setDraft(current.key, it.copy(tried = true, restored = false)) }
+        if (sending != null) setDraft(current.key, sending.copy(tried = true, restored = false))
         later(30_000) {
             if (requests[request.id] == request) {
                 uncertain[current.key] = true

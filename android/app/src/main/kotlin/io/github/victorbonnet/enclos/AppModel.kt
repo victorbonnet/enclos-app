@@ -519,6 +519,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         closeSupported = { host -> hostSupports(host, "question.close") },
         sendClose = { question, id -> connections[question.host]?.send(message("question.close", "question" to question.id, "revision" to question.revision).put("id", id)) == true },
         keep = { key, answer -> keptText.answer(key, answer) },
+        commitAnswer = { keptText.commitAnswer(it) },
     )
     /** Quiet held decisions of hosts that project them (enclos ADR 0080): each agent's status, and each card's gate. */
     val quietDecisions = QuietDecisions(
@@ -549,6 +550,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         committed = {},
         persist = ::persistHeldTasks,
         keepText = { key, texts -> keptText.held(key, texts) },
+        commitText = { key, texts -> keptText.commitHeld(key, texts) },
     )
 
     /**

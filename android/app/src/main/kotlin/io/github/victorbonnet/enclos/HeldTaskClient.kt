@@ -84,6 +84,7 @@ class HeldTaskClient(
     private val persist: ((List<HeldTask>, (List<HeldTaskOutcome>?) -> Unit) -> Unit)? = null,
     /** The texts typed for a card changed, oldest first, none when they are gone: kept on the phone. */
     private val keepText: (HeldTaskKey, List<KeptHeldText>) -> Unit = { _, _ -> },
+    private val commitText: (HeldTaskKey, List<KeptHeldText>) -> Boolean = { _, _ -> true },
 ) {
     /** A write asked of [persist], not called back yet: the keys forgotten since are not applied. */
     private class Write(val cards: List<HeldTask>) {
@@ -220,8 +221,10 @@ class HeldTaskClient(
     private val sentDrafts = mutableMapOf<String, Long>()
 
     /** Tells [keepText] what is typed for [key] now. */
-    private fun textChanged(key: HeldTaskKey) =
-        keepText(key, (earlierTexts[key].orEmpty() + listOfNotNull(drafts[key])).map { KeptHeldText(it.text, it.card, it.tried) })
+    private fun textChanged(key: HeldTaskKey) = keepText(key, texts(key, drafts[key]))
+
+    private fun texts(key: HeldTaskKey, draft: HeldTaskDraft?) =
+        (earlierTexts[key].orEmpty() + listOfNotNull(draft)).map { KeptHeldText(it.text, it.card, it.tried) }
 
     /**
      * Gives back the [texts] typed before the app was closed, for a task still held as far as the
@@ -658,19 +661,13 @@ class HeldTaskClient(
             is HeldTaskAnswer.Text -> heldAnswerText(answer.text)?.let { HeldTaskAnswer.Text(it) }
             HeldTaskAnswer.Agent -> answer
         } ?: return null
-        val id = dispatch(current, checked) ?: return null
-        // The kept text this sends: a matching result clears that version only, never a newer one.
-        if (checked is HeldTaskAnswer.Text) {
-            drafts[current.key]?.takeIf { attached(it, current) && heldAnswerText(it.text) == checked.text }?.let {
-                drafts[current.key] = it.copy(attempted = it.version)
-                sentDrafts[id] = it.version
-                textChanged(current.key)
-            }
-        }
-        return id
+        if (checked !is HeldTaskAnswer.Text) return dispatch(current, checked)
+        if (current.key !in drafts) edit(current, checked.text)
+        val draft = drafts[current.key]?.takeIf { attached(it, current) && heldAnswerText(it.text) == checked.text } ?: return null
+        return dispatch(current, checked, draft.copy(attempted = draft.version))
     }
 
-    private fun dispatch(current: HeldTask, answer: HeldTaskAnswer?): String? {
+    private fun dispatch(current: HeldTask, answer: HeldTaskAnswer?, sending: HeldTaskDraft? = null): String? {
         val request = HeldTaskRequest(UUID.randomUUID().toString(), current, answer)
         requests[request.id] = request
         pending[current.key] = request
@@ -679,10 +676,16 @@ class HeldTaskClient(
         notes.remove(current.key)
         receipts.remove(current.key)
         answered.remove(current.key)
-        if (!send(request)) {
+        if ((sending != null && !commitText(current.key, texts(current.key, sending))) || !send(request)) {
             finish(request)
+            if (sending != null) textChanged(current.key)
             notes[current.key] = "Not sent. Reconnect and try again."
             return null
+        }
+        if (sending != null) {
+            drafts[current.key] = sending
+            sentDrafts[request.id] = sending.version
+            textChanged(current.key)
         }
         // The bridge answers a resume `unconfirmed` after 25 s; this is for an answer that never comes.
         later(ANSWER_WAIT_MS) {

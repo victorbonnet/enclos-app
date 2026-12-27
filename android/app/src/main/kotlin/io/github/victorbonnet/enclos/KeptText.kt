@@ -72,9 +72,14 @@ internal class KeptText(private val prefs: SharedPreferences, private val write:
      * Serialize the marker behind older draft writes. A queued write or an in-memory preference
      * update is not enough to hand the text to transport. Always commit, even on an equal retry.
      */
-    fun commitSend(chat: KeptChat): Boolean {
-        val key = "$CHAT/${chat.host}/${chat.conversation}"
-        val text = json(chat).toString()
+    fun commitSend(chat: KeptChat) = commit("$CHAT/${chat.host}/${chat.conversation}", json(chat))
+
+    fun commitAnswer(answer: KeptAnswer) = commit(questionKey(answer.key), json(answer))
+
+    fun commitHeld(key: HeldTaskKey, texts: List<KeptHeldText>) = commit(heldKey(key), json(key.host, texts))
+
+    private fun commit(key: String, value: JSONObject): Boolean {
+        val text = value.toString()
         val commit = FutureTask { prefs.edit().putString(key, text).commit() }
         // Even a failed commit can update the in-memory preferences. The caller reports the
         // unchanged field on failure so put() will restore it behind this attempt.
@@ -102,12 +107,15 @@ internal class KeptText(private val prefs: SharedPreferences, private val write:
     fun dropChat(conversation: String) =
         last.keys.filter { it.startsWith("$CHAT/") && it.endsWith("/$conversation") }.forEach { put(it, null) }
 
+    private fun questionKey(key: QuestionKey) = "$QUESTION/${key.host}/${key.id}"
+    private fun heldKey(key: HeldTaskKey) = "$HELD/${key.host}/${key.agent}/${key.task}"
+
     /** Keeps [answer], or, null, drops that of [key]. */
-    fun answer(key: QuestionKey, answer: KeptAnswer?) = put("$QUESTION/${key.host}/${key.id}", answer?.let { json(it) })
+    fun answer(key: QuestionKey, answer: KeptAnswer?) = put(questionKey(key), answer?.let { json(it) })
 
     /** Keeps the texts typed for the held task [key]; none drops it. */
     fun held(key: HeldTaskKey, texts: List<KeptHeldText>) =
-        put("$HELD/${key.host}/${key.agent}/${key.task}", texts.takeIf { it.isNotEmpty() }?.let { json(key.host, it) })
+        put(heldKey(key), texts.takeIf { it.isNotEmpty() }?.let { json(key.host, it) })
 
     /** Drops all of [host]. */
     fun forgetHost(host: String) =
