@@ -2,9 +2,12 @@ package io.github.victorbonnet.enclos
 
 import android.app.Application
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -50,7 +53,7 @@ class ExpandedUsageDisclosureFixtureTest {
             val started = System.currentTimeMillis() / 1000
 
             /** Checks that the [count]th scoped request is the last one and asks for [window], then answers it. */
-            fun answerScoped(count: Int, window: UsageWindow) {
+            fun answerScoped(count: Int, window: UsageWindow, used: Used = FIRST) {
                 compose.waitForIdle()
                 val requests = scopedRequests()
                 assertEquals(count, requests.size)
@@ -62,7 +65,7 @@ class ExpandedUsageDisclosureFixtureTest {
                 // Until the host answers, the section loads and offers no refresh.
                 compose.onNodeWithText("Loading usage…").assertExists()
                 compose.onNodeWithText("Refresh").assertDoesNotExist()
-                compose.runOnIdle { model.receive(agent.host, scopedReport(request, window)) }
+                compose.runOnIdle { model.receive(agent.host, scopedReport(request, window, used)) }
                 compose.waitForIdle()
                 compose.onNodeWithText("Loading usage…").assertDoesNotExist()
             }
@@ -81,8 +84,13 @@ class ExpandedUsageDisclosureFixtureTest {
             }
 
             val disclosure = compose.onNodeWithText("Usage").performScrollTo().assertIsDisplayed()
+                .assert(hasStateDescription("Collapsed"))
+            compose.onNodeWithText("851.9k tokens · 24h").assertIsDisplayed()
             assertEquals(0, scopedRequests().size)
             disclosure.performClick()
+            // Expanded, the row says so and leaves its summary to the sections under it.
+            disclosure.assert(hasStateDescription("Expanded"))
+            compose.onNodeWithText("851.9k tokens · 24h").assertDoesNotExist()
             // Expanding asks for the section's first window, a week.
             answerScoped(1, UsageWindow.Week)
 
@@ -128,29 +136,52 @@ class ExpandedUsageDisclosureFixtureTest {
             compose.onNodeWithContentDescription("Tokens over the last 24 hours, a bar per hour.", substring = true)
                 .performScrollTo().assertIsDisplayed()
 
-            // Refresh asks for the window shown, again.
+            // Refresh asks for the window shown, again. The last totals stay until the host answers,
+            // then its new ones replace them, in the total and in the chart.
             control("Refresh").performClick()
-            answerScoped(3, UsageWindow.Day)
-            compose.onNodeWithText("~$0.42 · 851.9k tokens over the last 24 hours")
+            compose.onNodeWithText("~$0.42 · 851.9k tokens over the last 24 hours").assertExists()
+            compose.onNodeWithText("~$1.37 · 1.2M tokens over the last 24 hours").assertDoesNotExist()
+            answerScoped(3, UsageWindow.Day, REFRESHED)
+            compose.onNodeWithText("~$1.37 · 1.2M tokens over the last 24 hours")
                 .performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("~$0.42 · 851.9k tokens over the last 24 hours").assertDoesNotExist()
+            compose.onNode(
+                hasContentDescription("Tokens over the last 24 hours, a bar per hour.", substring = true)
+                    and hasContentDescription(", 1.2M tokens.", substring = true),
+            ).performScrollTo().assertIsDisplayed()
+            control("24 hours").assertIsSelected()
             assertEquals(3, scopedRequests().map { it.getString("id") }.distinct().size)
         } finally {
             model.endFixture()
         }
     }
 
+    /** Fake usage a report gives. */
+    private class Used(val calls: Int, val input: Int, val output: Int, val cacheRead: Int, val usdMicros: Int) {
+        val tokens = input + output + cacheRead
+    }
+
+    private companion object {
+        /** 851.9k tokens, ~$0.42. */
+        val FIRST = Used(calls = 26, input = 84_580, output = 6_100, cacheRead = 761_220, usdMicros = 420_000)
+
+        /** What the answer to Refresh gives: 1.2M tokens, ~$1.37. */
+        val REFRESHED = Used(calls = 41, input = 120_000, output = 9_600, cacheRead = 1_110_400, usdMicros = 1_370_000)
+    }
+
     private fun recentReport(agent: String) = JSONObject()
         .put("type", "usage.report").put("of", "recent-fixture").put("since", 0).put("outside", true)
         .put("agents", JSONArray().put(
-            JSONObject().put("agent", agent).put("outside", true).put("total", totalJson())
-                .put("cost", costJson()),
+            JSONObject().put("agent", agent).put("outside", true).put("total", totalJson(FIRST))
+                .put("cost", costJson(FIRST)),
         ))
 
     /**
-     * The host's answer to the scoped [request] for [window]: its id, the agent as `sandbox/agent`,
-     * and one point in the bucket that holds the time it was asked, which the chart ends with.
+     * The host's answer to the scoped [request] for [window], of [used]: its id, the agent as
+     * `sandbox/agent`, and one point in the bucket that holds the time it was asked, which the
+     * chart ends with.
      */
-    private fun scopedReport(request: JSONObject, window: UsageWindow): JSONObject {
+    private fun scopedReport(request: JSONObject, window: UsageWindow, used: Used): JSONObject {
         val since = request.getLong("since")
         val bucket = request.getLong("bucket")
         // Days start at the phone's midnight, hours at the UTC hour, as in usageBars.
@@ -160,19 +191,19 @@ class ExpandedUsageDisclosureFixtureTest {
             .put("type", "usage.report").put("of", request.getString("id")).put("since", since).put("outside", true)
             .put("agents", JSONArray().put(
                 JSONObject().put("agent", "${request.getString("sandbox")}/${request.getString("agent")}")
-                    .put("outside", true).put("total", totalJson()).put("cost", costJson()),
+                    .put("outside", true).put("total", totalJson(used)).put("cost", costJson(used)),
             ))
             .put("sum", JSONArray().put(
-                JSONObject().put("at", at).put("calls", 26).put("tokens", 851_900).put("cost", costJson()),
+                JSONObject().put("at", at).put("calls", used.calls).put("tokens", used.tokens).put("cost", costJson(used)),
             ))
     }
 
-    private fun totalJson() = JSONObject().put("calls", 26).put("tokens", tokenJson())
-        .put("cost", costJson())
+    private fun totalJson(used: Used) = JSONObject().put("calls", used.calls).put("tokens", tokenJson(used))
+        .put("cost", costJson(used))
 
-    private fun tokenJson() = JSONObject()
-        .put("input", 84_580).put("output", 6_100).put("cache_read", 761_220)
+    private fun tokenJson(used: Used) = JSONObject()
+        .put("input", used.input).put("output", used.output).put("cache_read", used.cacheRead)
 
-    private fun costJson() = JSONObject()
-        .put("usd_micros", 420_000).put("included_usd_micros", 0).put("included", 0).put("unpriced", 0)
+    private fun costJson(used: Used) = JSONObject()
+        .put("usd_micros", used.usdMicros).put("included_usd_micros", 0).put("included", 0).put("unpriced", 0)
 }
