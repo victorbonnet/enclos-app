@@ -123,7 +123,6 @@ private fun AvatarPrototype() {
                     page == Page.RestorePhoto -> DisplayChoice.SharedPhoto
                     page == Page.RestoreDefault -> DisplayChoice.Default
                     page == Page.Saved -> saved
-                    page == Page.Cancelled -> DisplayChoice.SharedPhoto
                     saved == DisplayChoice.Pattern -> DisplayChoice.Pattern
                     saved == DisplayChoice.Default -> DisplayChoice.Default
                     else -> DisplayChoice.SharedPhoto
