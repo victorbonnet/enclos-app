@@ -254,8 +254,11 @@ internal const val MAY_NOT_HAVE_ARRIVED =
 private const val APP_CLOSED_BEFORE_CONFIRMATION =
     "This may not have arrived: the app closed before the host confirmed it. Check the conversation before sending it again."
 
-/** The line above the field for [why] its text is back there. */
+/**
+ * The line above the field for [why] its text is back there: an uncertain delivery in its own
+ * words, a refusal with exactly one `Not sent:` prefix and its own closing mark or one period.
+ */
 internal fun notSentNotice(why: String): String = when (why) {
     MAY_NOT_HAVE_ARRIVED, APP_CLOSED_BEFORE_CONFIRMATION -> why
-    else -> "Not sent: $why."
+    else -> "Not sent: ${refusalSentence(why.removePrefix("Not sent: "))}"
 }

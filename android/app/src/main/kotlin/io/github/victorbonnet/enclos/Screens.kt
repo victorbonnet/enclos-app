@@ -412,6 +412,8 @@ fun InboxScreen(
     // results start at the top: that place was another search's.
     val searching = query.isNotBlank() && searched == null
     val requests = model.attentionItems().filter { query.isBlank() || "${it.summary} ${it.agent.orEmpty()} ${it.host}".contains(query, ignoreCase = true) }
+    val status = model.inboxStatus()
+    val reconnect = { hosts: List<String> -> hosts.forEach(model::reconnect) }
     val narrowed = archivedOnly || query.isNotBlank() || filter != InboxFilter.All
     val limited = if (narrowed) emptyList() else model.quietDecisions.statuses
         .filterValues { it.truncated }.keys.sortedBy { it.address }
@@ -438,14 +440,23 @@ fun InboxScreen(
                     pair,
                     room = room,
                 )
-                sorted.isEmpty() && limited.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> Empty(
-                    if (archivedOnly) "No archived conversation." else "No active conversation yet.",
-                    if (archivedOnly) "Archived conversations stay here until you unarchive them." else "Start one below, or find archived conversations with the archive filter above.",
-                    room = room,
-                )
+                sorted.isEmpty() && limited.isEmpty() && requests.isEmpty() && model.needsYou.staleHosts.isEmpty() && model.reminderDismissals.errors.isEmpty() -> {
+                    Gap(room.calculateTopPadding())
+                    status?.let { InboxStatusLine(it, reconnect = reconnect) }
+                    Empty(
+                        if (archivedOnly) "No archived conversation." else "No active conversation yet.",
+                        if (archivedOnly) "Archived conversations stay here until you unarchive them." else "Start one below, or find archived conversations with the archive filter above.",
+                        room = PaddingValues(bottom = room.calculateBottomPadding()),
+                    )
+                }
                 else -> {
                     LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(top = room.calculateTopPadding(), bottom = room.calculateBottomPadding())) {
                         if (searching) return@LazyColumn
+                        // Under every filter and search: an empty list means little while a host is not heard.
+                        status?.let {
+                            item(key = "inbox-status") { InboxStatusLine(it, reconnect = reconnect) }
+                            item(key = "inbox-status-gap") { Gap(4.dp) }
+                        }
                         if (archivedOnly) item(key = "archive-view") {
                             Text("Archived conversations", style = Type.meta, color = palette.accent, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
                         }
@@ -1552,6 +1563,7 @@ internal fun RecentUsageRefresh(model: AppModel, hosts: List<String>) {
 private fun AppModel.agentRowOverride(agent: Agent): String? {
     val listedState = sandboxesOf(agent.host).firstOrNull { it.name == agent.sandbox }?.state
     return sandboxAgentRowStatus(pause.states[agent.host], listedState, agent.sandbox, connected(agent.host))
+        .takeUnless { it == "stopped" && reportsWork(agent) }
 }
 
 /** The Agents list and sandbox pages share current activity, attention and usage. */
@@ -1718,7 +1730,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask
                             IconButton(Glyphs.chevron, "Open ${host.name}", { openHost(host.name) })
                         }
                         Gap(6.dp)
-                        Text(model.links[host.name].shown(), style = Type.small, color = p.textMuted)
+                        HostLinkStatus(model.links[host.name])
                         model.said[host.name]?.let { Text("The bridge said: $it", style = Type.small, color = p.textMuted) }
                         model.unreadable[host.name]?.let { Text(unreadableNotice(it), style = Type.small, color = p.textMuted) }
                         Text(host.url.removePrefix("https://"), style = Type.code, color = p.textFaint)
@@ -1799,6 +1811,12 @@ internal fun TaskLineItem(
         )
         if (line.attachments.isNotEmpty()) files()
     }
+}
+
+/** A composer refusal as shown: its own closing punctuation, or a period added when it has none. */
+internal fun refusalSentence(why: String): String {
+    val end = why.trimEnd()
+    return if (end.endsWith('.') || end.endsWith('!') || end.endsWith('?') || end.endsWith('…')) end else "$end."
 }
 
 /** One conversation with one agent: messages both ways, and what the agent sent on its own. */

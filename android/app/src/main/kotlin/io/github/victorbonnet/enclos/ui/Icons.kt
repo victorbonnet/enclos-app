@@ -59,6 +59,8 @@ object Glyphs {
     val delete = glyph("delete", strokes = listOf("M4 6h16M9 6V3h6v3M6 6v15h12V6M10 10v7M14 10v7"))
     val more = glyph("more", fills = listOf(rect(3f, 10f, 4f, 4f), rect(10f, 10f, 4f, 4f), rect(17f, 10f, 4f, 4f)))
     val check = glyph("check", stroke = 2.4f, strokes = listOf("M4 12l5 5L20 6"))
+    /** Something is wrong or missing: an exclamation mark in a square. An addition to the design's set. */
+    val alert = glyph("alert", strokes = listOf(rect(4f, 4f, 16f, 16f), "M12 7v6M12 15v2"))
     val clock = glyph("clock", strokes = listOf(rect(4f, 4f, 16f, 16f), "M12 8v4h4"))
     val search = glyph("search", strokes = listOf(rect(4f, 4f, 12f, 12f), "M15 15l5 5"))
     val filter = glyph("filter", strokes = listOf("M4 6h16M7 12h10M10 18h4"))

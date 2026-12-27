@@ -84,6 +84,12 @@ class OutgoingTest {
     }
 
     @Test
+    fun a_refusal_that_already_reads_as_a_notice_is_not_marked_twice() {
+        val why = "Not sent: could not save the message on this phone."
+        assertEquals(why, notSentNotice(why))
+    }
+
+    @Test
     fun a_message_the_bridge_had_after_all_leaves_the_field_again_at_the_sync() {
         val out = written("hello")
         out.send("c1", "mac", "hello") { "m1" }

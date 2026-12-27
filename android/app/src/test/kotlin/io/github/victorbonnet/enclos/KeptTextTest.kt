@@ -3,6 +3,7 @@ package io.github.victorbonnet.enclos
 import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Looper
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.FutureTask
@@ -17,6 +18,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -191,6 +193,40 @@ class KeptTextTest {
             model.outgoing.shown(chat.id, "check this", host)
             assertNull(model.unsent[chat.id])
             assertNull(model.outgoing.notSent[chat.id])
+            assertTrue(bridge.ofType("message.send").isEmpty())
+        }
+    }
+
+    /**
+     * The liveness check finds the host silent and opens its connection again: that replaces the
+     * connection without its own end being told, and what went over it is as uncertain. The new
+     * attempt goes to an off-tailnet literal, so it ends with no socket opened.
+     */
+    @Test fun a_host_found_dead_restores_uncertain_text_and_never_sends_it_again() {
+        first { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            model.paired.clear()
+            model.paired.add(Host(host, "https://192.0.2.1", ByteArray(32), "device", byteArrayOf(), "fixture", byteArrayOf()))
+            model.outgoing.write(chat.id, "check this")
+            assertNull(model.send(chat, "check this"))
+            model.foreground()
+            assertEquals("asked whether it answers", 1, bridge.ofType("agents").size)
+            assertTrue("still waited for", model.outgoing.waiting(chat.id))
+
+            shadowOf(Looper.getMainLooper()).idleFor(ALIVE_WITHIN, TimeUnit.MILLISECONDS)
+
+            assertEquals("the silent connection is replaced", 1, bridge.closes.get())
+            assertFalse(model.outgoing.waiting(chat.id))
+            assertEquals("check this", model.unsent[chat.id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, model.outgoing.notSent[chat.id])
+            assertEquals(1, bridge.ofType("message.send").size)
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            assertEquals("check this", model.unsent[chat.id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, model.outgoing.notSent[chat.id])
             assertTrue(bridge.ofType("message.send").isEmpty())
         }
     }

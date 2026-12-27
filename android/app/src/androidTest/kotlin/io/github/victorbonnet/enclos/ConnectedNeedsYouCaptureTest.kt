@@ -80,6 +80,11 @@ class ConnectedNeedsYouCaptureTest {
     private companion object {
         // Provisioned on the disposable emulator's loopback interface. See androidTest/README.md.
         const val FAKE_BRIDGE_ADDRESS = "100.127.255.254"
+
+        // Bounds of the no-authenticated-session diagnostic (#205); entries and problem characters as FakeBridge.diagnostic's.
+        const val NO_SESSION_ENTRIES = 8
+        const val NO_SESSION_PROBLEM_CHARS = 160
+        const val NO_SESSION_LIFECYCLE_CHARS = 200
     }
 
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
@@ -523,6 +528,77 @@ class ConnectedNeedsYouCaptureTest {
         setup(unclassified.isEmpty()) { "the app sent $unclassified by $label: neither a read nor a known write; classify it" }
     }
 
+    /** Synthetic connection-attempt evidence, shaped like [connectAttemptDiagnostic]'s. */
+    private val syntheticAttempt =
+        "app link Connecting lastEnded category=[transport or close reason] text=[synthetic refusal]; paired url is the bridge's=true; " +
+            "synthetic loopback endpoint scheme=ws address=100.127.255.254 port=1 literal=true onTailnet=true; listening=true accepted=1"
+
+    @Test
+    fun working_count_no_session_diagnostic_keeps_ordinary_problems_and_lifecycle() {
+        val problems = listOf("handshake failed: synthetic refusal", "connection closed after auth")
+        val lifecycle = listOf("listen started", "accepted synthetic connection", "auth rejected")
+
+        val diagnostic = workingCountNoSessionDiagnostic("synthetic-host", problems, syntheticAttempt, lifecycle)
+
+        assertEquals(
+            "synthetic-host's bridge authenticated no connection: problems [handshake failed: synthetic refusal, connection closed after auth]; " +
+                "$syntheticAttempt; bridge lifecycle [listen started, accepted synthetic connection, auth rejected]",
+            diagnostic,
+        )
+    }
+
+    @Test
+    fun working_count_no_session_diagnostic_bounds_and_marks_oversized_lists() {
+        // 10 entries each, over the 8 kept; every entry over its character bound.
+        val problems = (1..10).map { "problem-$it-${"p".repeat(200)}" }
+        val lifecycle = (1..10).map { "event-$it-${"l".repeat(240)}" }
+
+        val diagnostic = workingCountNoSessionDiagnostic("synthetic-host", problems, syntheticAttempt, lifecycle)
+
+        assertTrue(
+            "omitted problems not marked before the latest: $diagnostic",
+            diagnostic.startsWith("synthetic-host's bridge authenticated no connection: problems (2 earlier, truncated) [problem-3-"),
+        )
+        assertTrue(
+            "connection-attempt evidence lost or omitted lifecycle events not marked: $diagnostic",
+            "; $syntheticAttempt; bridge lifecycle (2 earlier, truncated) [event-3-" in diagnostic,
+        )
+        listOf("problem-1-", "problem-2-", "event-1-", "event-2-").forEach {
+            assertTrue("earliest entry $it not omitted: $diagnostic", it !in diagnostic)
+        }
+        (3..10).forEach {
+            assertTrue("latest problem $it not retained: $diagnostic", "problem-$it-" in diagnostic)
+            assertTrue("latest lifecycle event $it not retained: $diagnostic", "event-$it-" in diagnostic)
+        }
+        // problem-3..9 are 210 characters, cut to 160; event-3..9 are 248, cut to 200.
+        assertEquals("problem text cuts: $diagnostic", 7, Regex("p…\\[truncated 50 chars]").findAll(diagnostic).count())
+        assertEquals("lifecycle text cuts: $diagnostic", 7, Regex("l…\\[truncated 48 chars]").findAll(diagnostic).count())
+        assertTrue("problem-10 cut not marked: $diagnostic", "p…[truncated 51 chars]" in diagnostic)
+        assertTrue("event-10 cut not marked: $diagnostic", "l…[truncated 49 chars]" in diagnostic)
+        assertTrue("a problem escaped its bound: $diagnostic", "p".repeat(200) !in diagnostic)
+        assertTrue("a lifecycle event escaped its bound: $diagnostic", "l".repeat(240) !in diagnostic)
+    }
+
+    /**
+     * The `SETUP` failure text when [agentsWorkingCountScenario]'s bridge
+     * authenticated no connection (#205): the latest [NO_SESSION_ENTRIES]
+     * problems, each at most [NO_SESSION_PROBLEM_CHARS] characters; the
+     * connection-attempt evidence ([connectAttemptDiagnostic], already
+     * bounded) whole; the latest [NO_SESSION_ENTRIES] bridge lifecycle
+     * events, each at most [NO_SESSION_LIFECYCLE_CHARS]. Every cut marked
+     * ([Bounded]).
+     */
+    private fun workingCountNoSessionDiagnostic(
+        host: String,
+        problems: List<String>,
+        connectAttempt: String,
+        lifecycle: List<String>,
+    ): String =
+        "$host's bridge authenticated no connection: " +
+            "problems ${Bounded.last(problems, NO_SESSION_ENTRIES) { Bounded.text(it, NO_SESSION_PROBLEM_CHARS) }}; " +
+            "$connectAttempt; " +
+            "bridge lifecycle ${Bounded.last(lifecycle, NO_SESSION_ENTRIES) { Bounded.text(it, NO_SESSION_LIFECYCLE_CHARS) }}"
+
     /**
      * The timeout waiting for [host]'s authenticated session, as before a
      * `SETUP` failure, its diagnostic appended (#152): both bridges'
@@ -700,9 +776,12 @@ class ConnectedNeedsYouCaptureTest {
 
         // ---- connected and synced: wait for the consumed sync-1 sentinel after agents.list + agent.activity
         val session = bridge.nextSession() ?: setupFail(
-            "${s.host}'s bridge authenticated no connection: ${bridge.problems}; " +
-                "${connectAttemptDiagnostic(model, bridge, s.host)}; " +
-                "bridge lifecycle ${bridge.lifecycle}",
+            workingCountNoSessionDiagnostic(
+                s.host,
+                bridge.problems.toList(),
+                connectAttemptDiagnostic(model, bridge, s.host),
+                bridge.lifecycle.toList(),
+            ),
         )
         awaitSentinel(model, "${s.host}/${s.alpha}", "sync-1")
         setup(onMain { model.connected(s.host) }) { "${s.host} is not connected: ${onMain { model.links.toMap() }}" }

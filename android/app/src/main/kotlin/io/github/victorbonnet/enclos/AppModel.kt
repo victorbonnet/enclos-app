@@ -375,6 +375,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val paired = mutableStateListOf<Host>().apply { addAll(hosts.all()) }
     /** By host: where its connection stands; none before the first attempt. */
     val links = mutableStateMapOf<String, HostLink>()
+    /** When each host's requests were last checked, and since when it does not answer: the Inbox's status line. */
+    internal val hostChecks = HostChecks(application.getSharedPreferences("host-checks", Context.MODE_PRIVATE))
     val audit = mutableStateMapOf<String, HostAudit>()
     /** By host: what each agent used over the window last asked for. */
     val hostUsage = mutableStateMapOf<String, HostUsage>()
@@ -1074,6 +1076,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     fun working(conversation: String) = conversationWorking(conversation, typing, awaiting, steps, conversations, activities)
 
+    /** A pending message alone cannot contradict a stopped sandbox. */
+    fun reportsWork(agent: Agent): Boolean =
+        activityOf(agent.address) != null || conversationsOf(agent).any {
+            runtimeWorking(it.id, typing, steps, conversations, activities)
+        }
+
     /** What the agent at [address] (`host/sandbox/agent`) is doing, as its runtime reports it; none while it is idle. */
     fun activityOf(address: String): AgentActivity? = activities.of(address)
 
@@ -1352,9 +1360,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 },
                 onClosed = { why ->
                     attempt.ended()
+                    // A bridge that ends a pairing without a word refuses a request, not a paired phone.
+                    val problem = connection.problem.takeIf { it != ConnectionProblem.NotPaired }
+                    val said = if (problem == null) why else "${problem.title}. ${problem.help} ($why)"
                     ui {
                         val now = pairing.value
-                        if (now != null && !now.paired && now.stopped == null) pairing.value = now.copy(stopped = "Not paired: $why")
+                        if (now != null && !now.paired && now.stopped == null) pairing.value = now.copy(stopped = "Not paired: $said")
                     }
                 },
             )
@@ -1470,6 +1481,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                         skip.answer?.let(connection::send)
                         skip.unreadable?.let { skippedUnreadable(host.name, it) }
                     }
+                    if (connected(host.name)) hostChecks.heard(host.name, requestsCurrent(host.name))
                 }
             },
             onUnreadable = { skipped ->
@@ -1537,15 +1549,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * The phone ends connections on its own, such as when it locks.
      */
     private fun ended(host: Host, why: String) {
-        connections.remove(host.name)
+        val problem = connections.remove(host.name)?.problem
         connectionGone(host.name)
-        links[host.name] = HostLink.Ended(why)
+        links[host.name] = HostLink.Ended(why, problem)
         // What the bridge did not show back may not have reached it: back in its field.
         outgoing.ended(host.name, "the connection ended")
         voice.disconnected(host.name)
         conversationWorkEnded(host.name)
         // Voice mode goes on with the screen off: its host is connected to again as in the foreground.
         if (!foreground && voice.active?.host != host.name) return
+        hostChecks.lost(host.name)
         val n = failures.getOrDefault(host.name, 0)
         failures[host.name] = n + 1
         main.postDelayed({ if ((foreground || voice.active?.host == host.name) && host.name !in connections) reopen(host.name) }, backoff(n))
@@ -1566,13 +1579,55 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         turnUsage.keys.filter { it in ids }.forEach { turnUsage.remove(it) }
     }
 
+    /** Asks a connection the phone may have lost without saying so whether its host still answers. */
+    private val liveness: Liveness<BridgeConnection> = Liveness(
+        connection = { host -> connections[host].takeIf { connected(host) } },
+        heard = { it.heard },
+        ask = { it.send(message("agents")) },
+        busy = ::carrying,
+        later = { wait, action -> main.postDelayed({ action() }, wait) },
+        dead = ::foundDead,
+    )
+
+    /**
+     * A host whose liveness check heard nothing is opened again, but only on screen, as [ended]
+     * does: with push off its connection is kept when the person leaves, and a check started
+     * before that must not open a new one in the background.
+     */
+    private fun foundDead(host: String) {
+        if (!foreground && voice.active?.host != host) return
+        reconnect(host)
+    }
+
+    private val network = DefaultNetwork(application, main, ::networkChanged)
+
+    /** Whether files or a voice conversation are going over [host]'s connection. */
+    private fun carrying(host: String): Boolean = outgoing.files.busy(host) || voice.active?.host == host
+
     /**
      * The app came to the foreground: opens the connection of every host
-     * that has none, once what the phone kept is read ([ready]).
+     * that has none, once what the phone kept is read ([ready]), and checks
+     * that those still open lead to their host. The waits between attempts
+     * start again from the shortest.
      */
     fun foreground() {
         foreground = true
-        if (ready) paired.filter { it.name !in connections }.forEach { connect(it) }
+        failures.clear()
+        network.start()
+        if (!ready) return
+        connections.keys.toList().forEach(liveness::check)
+        paired.filter { it.name !in connections }.forEach { connect(it) }
+    }
+
+    /**
+     * The phone is on another network, with the app on the screen: what
+     * failed on the last one is tried now, not after the wait it had
+     * reached, and an attempt under way there starts again on this one.
+     */
+    private fun networkChanged() {
+        if (!foreground || !ready) return
+        failures.clear()
+        paired.toList().forEach { if (connected(it.name)) liveness.check(it.name) else connect(it) }
     }
 
     /**
@@ -1585,6 +1640,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     fun background() {
         foreground = false
+        hostChecks.left()
+        network.stop()
         taskBoard.clear()
         if (!pushOn()) return
         // Voice mode goes on with the screen off, over its host's connection: that one stays.
@@ -3228,6 +3285,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         approvalsFresh.remove(host)
         saving.execute { approvalCache.edit { approvalCache.all.keys.filter { it.startsWith("$host/") }.forEach { remove(it) } } }
         kept.remove(host)
+        hostChecks.forget(host)
         keptText.forgetHost(host)
         saving.execute { gaps.clear(host) }
         save { forget(host) }
@@ -3238,6 +3296,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         outgoing.clear(closing = true)
         main.removeCallbacksAndMessages(null)
         PushTokens.changed = null
+        network.stop()
         agentImages.close()
         connections.values.forEach { it.close() }
         work.shutdown()
