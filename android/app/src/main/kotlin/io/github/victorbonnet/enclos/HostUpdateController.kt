@@ -92,7 +92,10 @@ internal class HostUpdateController(
         disconnect()
         if (!supported || !identity.host.fits() || !identity.device.fits() || !identity.person.fits()) return
         authenticated = identity
-        store.receipt?.takeIf { it.identity == identity }?.let { outcome = client.status(it) }
+        store.receipt?.takeIf { it.identity == identity }?.let { receipt ->
+            outcome = client.status(receipt)
+            if (outcome == HostUpdateOutcome.NotStarted) store.releaseIfMatching(receipt)
+        }
     }
 
     fun select(track: UpdateTrack) {

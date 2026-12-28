@@ -272,6 +272,78 @@ class HostUpdateControllerTest {
         assertEquals(1, client.admissions)
     }
 
+    private fun confirmWithoutAdmission() {
+        client.ambiguousBeforeAdmission = true
+        review()
+        subject.install("op-17")
+        assertEquals(HostUpdateOutcome.Unknown, subject.outcome)
+        assertEquals(receipt, store.receipt)
+        assertEquals(0, client.admissions)
+    }
+
+    @Test fun statusNotStartedAllowsANewExplicitPreview() {
+        confirmWithoutAdmission()
+        client.unadmittedStatus = HostUpdateOutcome.NotStarted
+        subject.authenticated(identity, true)
+        assertEquals(HostUpdateOutcome.NotStarted, subject.outcome)
+        assertNull(store.receipt)
+        assertEquals(listOf("preview", "confirm op-17", "status op-17"), client.calls)
+        subject.requestPreview()
+        assertEquals(preview.presentation(), subject.presentation)
+        assertEquals(listOf("preview", "confirm op-17", "status op-17", "preview"), client.calls)
+    }
+
+    @Test fun statusNotStartedCannotReleaseAReplacementReceipt() {
+        confirmWithoutAdmission()
+        client.unadmittedStatus = HostUpdateOutcome.NotStarted
+        val replacement = receipt.copy(operationId = "op-18")
+        val replacingClient = object : HostUpdateClient by client {
+            override fun status(receipt: HostUpdateReceipt): HostUpdateOutcome {
+                val status = client.status(receipt)
+                check(store.releaseIfMatching(receipt))
+                check(store.reserve(replacement))
+                return status
+            }
+        }
+        val restarted = HostUpdateController(replacingClient, store, { now }, UpdateTrack.Release)
+        restarted.authenticated(identity, true)
+        assertEquals(HostUpdateOutcome.NotStarted, restarted.outcome)
+        assertEquals(replacement, store.receipt)
+        subject.authenticated(identity, true)
+        assertEquals(HostUpdateOutcome.Unknown, subject.outcome)
+        assertEquals(replacement, store.receipt)
+        assertEquals(listOf("preview", "confirm op-17", "status op-17", "status op-18"), client.calls)
+    }
+
+    @Test fun statusUnknownRetainsTheReservationAndBlocksPreview() {
+        confirmWithoutAdmission()
+        subject.authenticated(identity, true)
+        assertEquals(HostUpdateOutcome.Unknown, subject.outcome)
+        assertEquals(receipt, store.receipt)
+        subject.requestPreview()
+        assertEquals(listOf("preview", "confirm op-17", "status op-17"), client.calls)
+    }
+
+    @Test fun statusOtherKnownEvidenceKeepsTheReservation() {
+        client.dropReply = true
+        review()
+        subject.install("op-17")
+        val expectedCalls = mutableListOf("preview", "confirm op-17")
+        for (status in listOf(
+            HostUpdateOutcome.Accepted, HostUpdateOutcome.Running,
+            HostUpdateOutcome.Updated, HostUpdateOutcome.Restored, HostUpdateOutcome.Interrupted,
+        )) {
+            client.evidence = status
+            subject.authenticated(identity, true)
+            assertEquals(status, subject.outcome)
+            assertEquals(receipt, store.receipt)
+            subject.requestPreview()
+            expectedCalls += "status op-17"
+            assertEquals(expectedCalls, client.calls)
+            assertEquals(1, client.admissions)
+        }
+    }
+
     @Test fun lostReplySurvivesRestartAndOnlyMatchingAuthenticationQueriesStatus() {
         client.dropReply = true
         review()

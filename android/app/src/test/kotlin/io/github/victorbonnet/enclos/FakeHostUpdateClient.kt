@@ -33,6 +33,9 @@ internal class FakeHostUpdateClient(
     val calls = mutableListOf<String>()
     var refuse = false
     var dropReply = false
+    var ambiguousBeforeAdmission = false
+    var unadmittedStatus = HostUpdateOutcome.Unknown
+    private var ambiguous: HostUpdateReceipt? = null
     var evidence: HostUpdateOutcome? = HostUpdateOutcome.Accepted
     private var admitted: HostUpdateReceipt? = null
     var admissions = 0
@@ -52,6 +55,10 @@ internal class FakeHostUpdateClient(
         if (admitted != null || current != issued || now() >= issued.expiresAtElapsedMs) {
             return HostUpdateOutcome.NotStarted
         }
+        if (ambiguousBeforeAdmission) {
+            ambiguous = receipt
+            return HostUpdateOutcome.Unknown
+        }
         admitted = receipt
         admissions++
         return if (dropReply) HostUpdateOutcome.Unknown else HostUpdateOutcome.Accepted
@@ -59,6 +66,10 @@ internal class FakeHostUpdateClient(
 
     override fun status(receipt: HostUpdateReceipt): HostUpdateOutcome {
         calls += "status ${receipt.operationId}"
-        return evidence?.takeIf { receipt == admitted } ?: HostUpdateOutcome.Unknown
+        return when (receipt) {
+            admitted -> evidence ?: HostUpdateOutcome.Unknown
+            ambiguous -> unadmittedStatus
+            else -> HostUpdateOutcome.Unknown
+        }
     }
 }
