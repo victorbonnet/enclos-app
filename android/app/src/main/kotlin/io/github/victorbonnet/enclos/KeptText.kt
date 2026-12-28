@@ -17,7 +17,11 @@ data class KeptSend(val text: String, val back: Boolean = false, val untouched: 
 data class KeptOutgoing(val text: String, val why: String? = null, val sends: List<KeptSend> = emptyList())
 
 /** A conversation's [KeptOutgoing], with its owner; [draft] when the bridge does not know the conversation yet. */
-data class KeptChat(val host: String, val conversation: String, val agent: String, val draft: Boolean, val outgoing: KeptOutgoing)
+data class KeptChat(
+    val host: String, val conversation: String, val agent: String, val draft: Boolean, val outgoing: KeptOutgoing,
+    val newChat: Boolean = false, val groupMembers: List<String> = emptyList(),
+    val groupAttempted: Boolean = false,
+)
 
 /** An unsent answer to a question; [tried] once a send was tried with it. */
 data class KeptAnswer(val key: QuestionKey, val conversation: String, val selection: QuestionSelection, val tried: Boolean)
@@ -136,6 +140,9 @@ internal class KeptText(private val prefs: SharedPreferences, private val write:
 
     private fun json(chat: KeptChat) = JSONObject()
         .put("host", chat.host).put("conversation", chat.conversation).put("agent", chat.agent).put("draft", chat.draft)
+        .put("newChat", chat.newChat)
+        .put("groupMembers", JSONArray(chat.groupMembers))
+        .put("groupAttempted", chat.groupAttempted)
         .put("text", chat.outgoing.text).put("why", chat.outgoing.why)
         .put("sends", JSONArray(chat.outgoing.sends.map { JSONObject().put("text", it.text).put("back", it.back).put("untouched", it.untouched) }))
 
@@ -146,6 +153,9 @@ internal class KeptText(private val prefs: SharedPreferences, private val write:
             if (o.has("why")) o.getString("why") else null,
             o.getJSONArray("sends").objects().map { KeptSend(it.getString("text"), it.getBoolean("back"), it.getBoolean("untouched")) },
         ),
+        newChat = o.optBoolean("newChat"),
+        groupAttempted = o.optBoolean("groupAttempted"),
+        groupMembers = o.optJSONArray("groupMembers")?.let { names -> List(names.length()) { names.getString(it) } }.orEmpty(),
     )
 
     private fun json(answer: KeptAnswer) = JSONObject()

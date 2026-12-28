@@ -25,7 +25,8 @@ class HostDraftCleanupTest {
             }
             model.outgoing.files.drafted(key, SendFile("orphan.txt", "text/plain", byteArrayOf(7)))
             model.left(id)
-            assertFalse("left really discarded the conversation", model.conversations.any { it.id == id })
+            assertEquals("only uncertain text retains the conversation", failed, model.conversations.any { it.id == id })
+            if (failed) assertEquals("first text", model.unsent[id])
             assertTrue("no unreachable file draft after leaving discarded conversation", model.outgoing.files.draft(key).isEmpty())
         } finally {
             model.outgoing.clear()

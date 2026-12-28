@@ -77,6 +77,81 @@ class KeptTextTest {
         again { assertNull(it.unsent[chat.id]) }
     }
 
+    @Test fun leaving_before_first_echo_keeps_the_send() = firstEcho(AppModel::left)
+
+    @Test fun disposing_new_chat_before_first_echo_keeps_the_send() = firstEcho(AppModel::dropDraft)
+
+    private fun firstEcho(leave: (AppModel, String) -> Unit) {
+        val agent = Agent(host, chat.agent, "hermes", emptyList())
+        var id = ""
+        var pending = ""
+        first { model ->
+            val empty = model.newConversation(agent)
+            leave(model, empty)
+            assertFalse(model.conversations.any { it.id == empty })
+            FakeBridge().attach(model, host)
+            id = model.newConversation(agent)
+            val draft = model.conversations.single { it.id == id }
+            model.outgoing.write(id, "first")
+            assertNull(model.send(draft, "first"))
+            leave(model, id)
+            assertTrue(model.outgoing.waiting(id))
+            assertTrue(model.listed(draft))
+            model.outgoing.ended(host, "disconnected")
+            leave(model, id)
+            assertEquals("first", model.unsent[id])
+            assertTrue(model.conversations.contains(draft))
+            pending = model.newConversation(agent)
+            assertNull(model.send(model.conversations.single { it.id == pending }, "second"))
+            leave(model, pending)
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            assertEquals("second", model.unsent[pending])
+            assertTrue(model.outgoing.notSent[pending].orEmpty().contains("app closed"))
+            model.outgoing.shown(pending, "second", host)
+            assertNull(model.outgoing.kept(pending))
+            assertEquals("first", model.unsent[id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, model.outgoing.notSent[id])
+            assertTrue(model.listed(model.conversations.single { it.id == id }))
+            model.outgoing.shown(id, "first", host)
+            assertNull(model.outgoing.kept(id))
+            assertTrue(bridge.ofType("message.send").isEmpty())
+            assertTrue(bridge.ofType("conversation.new").isEmpty())
+        }
+        assertTrue(entries().isEmpty())
+    }
+
+    @Test fun sending_an_unchanged_question_makes_it_the_persons_text() {
+        first { model ->
+            val out = model.outgoing
+            out.prefill(chat.id, "Why?")
+            assertNull(out.kept(chat.id))
+            model.left(chat.id)
+            assertNull(model.unsent[chat.id])
+
+            out.prefill(chat.id, "Why?")
+            FakeBridge().attach(model, host)
+            assertNull(model.send(chat, "Why?"))
+            out.ended(host, "disconnected")
+            model.left(chat.id)
+            assertEquals("Why?", out.kept(chat.id)?.text)
+            assertEquals(MAY_NOT_HAVE_ARRIVED, out.notSent[chat.id])
+        }
+        again { model ->
+            val bridge = FakeBridge()
+            bridge.attach(model, host)
+            assertEquals("Why?", model.unsent[chat.id])
+            assertEquals(MAY_NOT_HAVE_ARRIVED, model.outgoing.notSent[chat.id])
+            model.outgoing.shown(chat.id, "Why?", host)
+            assertNull(model.unsent[chat.id])
+            assertNull(model.outgoing.notSent[chat.id])
+            assertTrue(bridge.ofType("message.send").isEmpty())
+        }
+        assertTrue(entries().isEmpty())
+    }
+
     @Test fun queued_marker_commits_before_transport() = queuedSend(true)
 
     @Test fun failed_marker_commit_prevents_transport() = queuedSend(false)
@@ -354,7 +429,7 @@ class KeptTextTest {
         }
     }
 
-    @Test fun a_conversation_never_started_comes_back_as_a_draft_and_goes_when_left() {
+    @Test fun a_conversation_never_started_comes_back_as_a_draft_and_goes_when_emptied() {
         var id = ""
         first { model ->
             id = model.newConversation(Agent(host, "lab/main", "hermes", emptyList()))
@@ -364,6 +439,9 @@ class KeptTextTest {
             val restored = model.conversations.single { it.id == id }
             assertEquals("a first idea", model.unsent[id])
             assertTrue("listed, so it can be found", model.listed(restored))
+            model.left(id)
+            assertTrue(model.conversations.contains(restored))
+            model.outgoing.write(id, "")
             model.left(id)
             assertFalse(model.conversations.any { it.id == id })
             model.flushSaving()
@@ -415,6 +493,30 @@ class KeptTextTest {
             assertTrue(model.heldTasks.earlier(card)!!.mayNotHaveArrived)
             model.questions.edit(question, QuestionSelection().choose(0, multiple = false))
             assertFalse("a new choice was never sent", model.questions.mayNotHaveArrived(question))
+        }
+    }
+
+    @Test fun new_chat_and_group_drafts_go_with_the_host_or_cache() {
+        val agent = Agent(host, chat.agent, "hermes", emptyList())
+        val members = listOf(agent, agent.copy(name = "lab/b"))
+        for (clear in listOf(false, true)) {
+            again { model ->
+                FakeBridge().attach(model, host)
+                model.outgoing.write(model.startDraft(agent), "private draft")
+                model.writeGroupDraft(members, "team")
+                val id = model.groupDraft(members)!!
+                assertNull(model.sendGroup(id, "", "team"))
+                model.flushSaving()
+                assertEquals(2, entries().size)
+                if (clear) model.clearCache()
+                else AppModel::class.java.getDeclaredMethod("forget", String::class.java)
+                    .apply { isAccessible = true }.invoke(model, host)
+                model.flushSaving()
+                assertNull(model.newChatDraft(agent))
+                assertNull(model.groupDraft(members))
+                assertNull(model.outgoing.kept(id))
+                assertTrue(entries().isEmpty())
+            }
         }
     }
 

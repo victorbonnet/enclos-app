@@ -45,7 +45,7 @@ class Outgoing(
     fun prefill(conversation: String, text: String): Boolean {
         val current = unsent[conversation]
         if (!current.isNullOrEmpty() && current != prefilled[conversation]) {
-            notes[conversation] = "Your draft is kept: the question was not added."
+            notes[conversation] = QUESTION_NOT_ADDED
             return false
         }
         unsent[conversation] = text
@@ -118,6 +118,8 @@ class Outgoing(
         }
         notSent.remove(conversation)
         if (!keepDraft) {
+            // A deliberate send owns the question even if it comes back word for word.
+            prefilled.remove(conversation)
             unsent.remove(conversation)
             relinquish(conversation)
         }
@@ -158,6 +160,14 @@ class Outgoing(
             })
             changed(conversation)
         }
+    }
+
+    /** The group never started. Its queued messages are drafts again, even without individual errors. */
+    internal fun groupRefused(conversation: String, why: String) {
+        val pending = sent.remove(conversation).orEmpty().filterNot { it.back }
+        if (pending.isNotEmpty()) restore(conversation, pending.map { it.text }, why)
+        notSent[conversation] = why
+        changed(conversation)
     }
 
     /** The bridge refused the frame [of], saying [why]: its text goes back in its field. Returns its conversation, if it was a message. */
@@ -246,6 +256,8 @@ class Outgoing(
         if (now.isEmpty()) sent.remove(conversation) else sent[conversation] = now
     }
 }
+
+internal const val QUESTION_NOT_ADDED = "Your draft is kept: the question was not added."
 
 /** A missing confirmation can follow a disconnect while the app is still open. */
 internal const val MAY_NOT_HAVE_ARRIVED =
