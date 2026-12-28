@@ -311,6 +311,6 @@ class StartupCacheReadFailureTest {
 
         /** Settings, On this phone, when the cache could not be read. */
         const val COULD_NOT_READ = "The conversations kept here could not be read (a newer version of the app may have written them): " +
-            "they show from the hosts only, and nothing more is kept until the app that wrote them is installed again."
+            "they show from the hosts only, and some updates may not be kept until the app that wrote them is installed again."
     }
 }

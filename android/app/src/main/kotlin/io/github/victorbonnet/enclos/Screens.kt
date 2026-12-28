@@ -1761,7 +1761,7 @@ fun SettingsScreen(model: AppModel, back: () -> Unit, pair: () -> Unit, ask: Ask
                     )
                     if (model.keptUnreadable.value) {
                         Text(
-                            "The conversations kept here could not be read (a newer version of the app may have written them): they show from the hosts only, and nothing more is kept until the app that wrote them is installed again.",
+                            "The conversations kept here could not be read (a newer version of the app may have written them): they show from the hosts only, and some updates may not be kept until the app that wrote them is installed again.",
                             style = Type.small,
                             color = p.textMuted,
                         )
