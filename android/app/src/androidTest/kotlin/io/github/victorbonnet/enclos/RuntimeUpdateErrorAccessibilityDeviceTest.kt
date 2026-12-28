@@ -13,12 +13,12 @@ import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTI
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.annotation.RequiresApi
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.allViews
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.victorbonnet.enclos.ui.EnclosTheme
 import org.junit.Assert.assertTrue
@@ -32,7 +32,7 @@ import java.util.concurrent.TimeUnit
 
 /** Production confirmation with fixture state only. No app navigation, model, receipt store or bridge. */
 @RunWith(AndroidJUnit4::class)
-@RequiresApi(34)
+@SdkSuppress(minSdkVersion = 34)
 class RuntimeUpdateErrorAccessibilityDeviceTest {
     private val runner = InstrumentationRegistry.getInstrumentation()
     private val context = runner.targetContext

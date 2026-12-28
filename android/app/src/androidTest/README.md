@@ -98,14 +98,7 @@ entry alone cannot establish binding. The driver requests
 Service activation requires separate authorization.
 
 Run each method separately with the emulator already configured at its required
-system font scale. The test clears its known output files before its API/font-scale
-assumptions or setup. On API below 34, the method reports an assumption skip after
-cleanup (not an API-filtered test). A mismatched scale also skips. Use a fresh
-export directory. Check instrumentation's individual `INSTRUMENTATION_STATUS_CODE`
-values: require exactly one `0` for the method. The ordinary started status is `1`,
-and failures use a negative code; `-4` is an assumption skip. `OK (1 test)` alone
-is not sufficient. Android events may be delayed, coalesced or absent, including
-when no accessibility service is observing the window.
+system font scale. The test is filtered out by AndroidX `@SdkSuppress(minSdkVersion = 34)` on API below 34, before its methods run; therefore its per-test cleanup does not run on those devices. Do not export old files as evidence of a skipped run: use a clean emulator or remove the run directory before starting. A mismatched font scale is an assumption skip after the method has cleared its own output files. Check instrumentation's individual `INSTRUMENTATION_STATUS_CODE` values: require exactly one `0` for the method. The ordinary started status is `1`, and failures use a negative code; `-4` is an assumption skip. `OK (1 test)` alone is not sufficient. Android events may be delayed, coalesced or absent, including when no accessibility service is observing the window.
 
 ```sh
 # At font scale 2.0
