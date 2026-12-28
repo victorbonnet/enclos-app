@@ -9,6 +9,9 @@ internal interface HostUpdateReceiptStore {
 
     /** Atomically fill the one empty slot. A duplicate or write failure returns false. */
     fun reserve(receipt: HostUpdateReceipt): Boolean
+
+    /** Release only this matching reservation when no confirm was sent or admission was refused. */
+    fun releaseIfMatching(receipt: HostUpdateReceipt): Boolean
 }
 
 internal enum class HostUpdateOutcome { Unknown, NotStarted, Accepted, Running, Updated, Restored, Interrupted }
@@ -136,8 +139,12 @@ internal class HostUpdateController(
         if (preview == null || !operationId.fits()) return
         val receipt = HostUpdateReceipt(preview.identity, operationId)
         if (!store.reserve(receipt)) return
-        if (elapsedMs() >= preview.expiresAtElapsedMs) return
+        if (elapsedMs() >= preview.expiresAtElapsedMs) {
+            store.releaseIfMatching(receipt)
+            return
+        }
         outcome = client.confirm(receipt, preview.token)
+        if (outcome == HostUpdateOutcome.NotStarted) store.releaseIfMatching(receipt)
         if (outcome == HostUpdateOutcome.Unknown) disconnect()
     }
 }

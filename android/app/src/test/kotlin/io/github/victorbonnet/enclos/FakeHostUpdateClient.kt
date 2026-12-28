@@ -12,6 +12,13 @@ internal class MemoryUpdateReceipts : HostUpdateReceiptStore {
         this.receipt = receipt
         return true
     }
+
+    @Synchronized
+    override fun releaseIfMatching(receipt: HostUpdateReceipt): Boolean {
+        if (this.receipt != receipt) return false
+        this.receipt = null
+        return true
+    }
 }
 
 /** One scripted offer and admission. No real host, durable evidence or transport. */
@@ -33,7 +40,7 @@ internal class FakeHostUpdateClient(
 
     override fun preview(identity: HostUpdateIdentity, reply: (HostUpdatePreview?) -> Unit) {
         calls += "preview"
-        val snapshot = response
+        val snapshot = response?.takeIf { it == issued }
         if (defer) replies += { reply(snapshot) } else reply(snapshot)
     }
 

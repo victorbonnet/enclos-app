@@ -82,12 +82,17 @@ class HostUpdateControllerTest {
             preview.copy(target = preview.target.copy(track = UpdateTrack.Dev)),
             preview.copy(identity = others.first()), preview.copy(expiresAtElapsedMs = now),
         )) {
-            client.response = invalid
-            review()
-            assertNull(subject.presentation)
-            subject.install("op-17")
+            val fake = FakeHostUpdateClient(invalid ?: preview) { now }
+            fake.response = invalid
+            val controller = HostUpdateController(fake, store, { now }, UpdateTrack.Release)
+            controller.authenticated(identity, true)
+            controller.requestPreview()
+            controller.review()
+            assertNull(controller.presentation)
+            controller.install("op-17")
+            assertEquals(listOf("preview"), fake.calls)
+            assertNull(store.receipt)
         }
-        assertNoSend()
     }
 
     @Test fun reviewShowsExactOfferAndOnlyInstallSendsOnceJustBeforeExpiry() {
@@ -156,9 +161,20 @@ class HostUpdateControllerTest {
             fake.refuse = changed == preview
             controller.install("op-17")
             assertEquals(HostUpdateOutcome.NotStarted, controller.outcome)
-            assertEquals(receipt, receipts.receipt)
+            assertNull(receipts.receipt)
             assertEquals(listOf("preview", "confirm op-17"), fake.calls)
             assertEquals(0, fake.admissions)
+            if (fake.refuse) {
+                fake.refuse = false
+                controller.requestPreview()
+                assertEquals(listOf("preview", "confirm op-17", "preview"), fake.calls)
+                controller.review()
+                controller.install("op-18")
+                assertEquals(HostUpdateReceipt(identity, "op-18"), receipts.receipt)
+                assertEquals(HostUpdateOutcome.Accepted, controller.outcome)
+                assertEquals(1, fake.admissions)
+                assertEquals(listOf("preview", "confirm op-17", "preview", "confirm op-18"), fake.calls)
+            }
         }
     }
 
@@ -171,8 +187,57 @@ class HostUpdateControllerTest {
         controller.install("op-17")
         assertEquals(HostUpdateOutcome.NotStarted, controller.outcome)
         assertEquals(listOf("preview", "confirm op-17"), fake.calls)
-        assertEquals(receipt, store.receipt)
+        assertNull(store.receipt)
         assertEquals(0, fake.admissions)
+    }
+
+    @Test fun expiryAfterReservationSettlesOnlyTheProvablyUnsentReceipt() {
+        val backing = MemoryUpdateReceipts()
+        val expiringStore = object : HostUpdateReceiptStore {
+            override val receipt get() = backing.receipt
+            override fun reserve(receipt: HostUpdateReceipt): Boolean {
+                val reserved = backing.reserve(receipt)
+                if (reserved) now = preview.expiresAtElapsedMs
+                return reserved
+            }
+            override fun releaseIfMatching(receipt: HostUpdateReceipt) = backing.releaseIfMatching(receipt)
+        }
+        val fake = FakeHostUpdateClient(preview) { now }
+        val controller = HostUpdateController(fake, expiringStore, { now }, UpdateTrack.Release)
+        controller.authenticated(identity, true)
+        controller.requestPreview()
+        controller.review()
+        controller.install("op-17")
+        assertNull(backing.receipt)
+        assertEquals(0, fake.admissions)
+        assertEquals(listOf("preview"), fake.calls)
+        now = 100
+        controller.requestPreview()
+        assertEquals(listOf("preview", "preview"), fake.calls)
+    }
+
+    @Test fun releaseRequiresMatchingIdentityAndOperation() {
+        assertEquals(true, store.reserve(receipt))
+        assertEquals(false, store.releaseIfMatching(receipt.copy(operationId = "op-18")))
+        for (other in others) {
+            assertEquals(false, store.releaseIfMatching(receipt.copy(identity = other)))
+        }
+        assertEquals(receipt, store.receipt)
+    }
+
+    @Test fun forgedFakePreviewCannotDisplayFactsNotBoundToItsToken() {
+        for (altered in listOf(
+            preview.copy(affected = "Altered impact"),
+            preview.copy(target = preview.target.copy(build = 144)),
+        )) {
+            client.response = altered
+            review()
+            assertNull(subject.presentation)
+            assertNull(subject.dialog)
+            subject.install("op-17")
+            assertNoSend()
+        }
+        assertEquals(listOf("preview", "preview"), client.calls)
     }
 
     @Test fun concurrentControllersShareOneReservation() {
