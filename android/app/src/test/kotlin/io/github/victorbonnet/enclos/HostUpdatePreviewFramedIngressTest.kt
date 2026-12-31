@@ -117,7 +117,7 @@ class HostUpdatePreviewFramedIngressTest {
         deliver(frame)
 
         assertFalse("$what: reached AppModel's callback", host in model.hostChecks.lost)
-        assertEquals("$what: captured outbound frames unchanged", sent, bridge.types())
+        assertEquals("$what: captured outbound frame types unchanged", sent, bridge.types())
         assertNoHostUpdateSent(what)
         assertEquals("$what: shallow snapshot unchanged", before, state())
         assertTrue(what, model.connected(host))
@@ -140,8 +140,8 @@ class HostUpdatePreviewFramedIngressTest {
 
     /**
      * Two static checks only: [DEVICE_CAPABILITIES] lacks the capability, and no field AppModel itself
-     * declares has a type name containing `HostUpdate`. A handler added to the dispatch, or state
-     * under another type name, would not fail this.
+     * declares has a generic type name containing `HostUpdate`. A handler added to the dispatch, or
+     * state under another type name, would not fail this.
      */
     @Test fun the_capability_is_not_advertised_and_no_declared_field_type_name_contains_host_update() {
         assertFalse(VERIFIED_PREVIEW in DEVICE_CAPABILITIES)
@@ -160,7 +160,7 @@ class HostUpdatePreviewFramedIngressTest {
 
     /**
      * Only that this fixture captures no outbound `host.update*` frame right after the synthetic reply
-     * is delivered. No consent or confirmation route is exercised.
+     * is delivered. No production consent or confirmation route is exercised.
      */
     @Test fun no_immediate_outbound_host_update_request_is_observed_after_a_followed_reply_with_a_token() {
         authenticate()
@@ -199,7 +199,8 @@ class HostUpdatePreviewFramedIngressTest {
 
     /**
      * A synthetic reply is injected on the replacement connection; the request ID it names is one the
-     * replaced connection sent. No time passes, and elapsed expiry is not tested.
+     * replaced connection sent. Neither elapsed time (so no expiry) nor a callback from the replaced
+     * connection's socket is tested.
      */
     @Test fun a_reply_on_the_replacement_connection_naming_an_old_request_id_is_received_and_unhandled() {
         authenticate()
@@ -234,7 +235,7 @@ class HostUpdatePreviewFramedIngressTest {
         assertReceivedAndUnhandled("the whole frame, after", whole)
     }
 
-    /** enclos-protocol's reader refuses each of these. The app has no reader for them: it accepts and ignores them. */
+    /** enclos-protocol's reader refuses each of these. Here the app accepts them as a known type, with the same observations as above. */
     @Test fun contradictory_facts_are_accepted_as_a_known_type_and_unhandled() {
         authenticate()
         for ((what, frame) in listOf(
