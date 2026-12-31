@@ -1,10 +1,10 @@
 # enclos-protocol's TO_DEVICE_TYPES (crates/enclos-protocol/src/device.rs) at
-# 04735f7e (enclos main, 2026-12-11), the commit core-ffi pins: every
+# 09d40fd3eb96d5163dba5553dd9736816bbb662f, the commit core-ffi pins: every
 # type a bridge sends a device. The app's BRIDGE_TYPES must equal it
 # (ProtocolErrorsTest), and it must hold every type of the crate core-ffi pins
 # (core-ffi's tests). Update it from enclos when the pin moves.
-# held_tasks.sync.begin, .item and .end are ahead of the pin: enclos's
-# held_tasks.sync.v1 transaction, read by the app before core-ffi pins it. So are runtime.update.previewed and .state (enclos e4cdcbab).
+# The host.update.* types are only known by name: the app sends no request for
+# them and does nothing with them.
 ack
 agent.activity
 agent.avatar
@@ -30,7 +30,15 @@ held_tasks.status
 held_tasks.sync.begin
 held_tasks.sync.end
 held_tasks.sync.item
+host.update.preview_refused
+host.update.previewed
+host.update.state
+host.update.track_previewed
+host.update.up_to_date
+host.update.verified_previewed
 message
+message.heard
+message.stored
 model.response
 open_item.dismissed
 open_items
@@ -59,8 +67,3 @@ tool
 typing
 usage
 usage.report
-
-# enclos ADR 0085 (proposed, not on enclos's main yet): what a runtime heard in a spoken turn,
-# and, to the device that sent a message, where the bridge stored it.
-message.heard
-message.stored
