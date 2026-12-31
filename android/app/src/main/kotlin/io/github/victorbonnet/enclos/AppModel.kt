@@ -367,6 +367,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val connections = mutableMapOf<String, BridgeConnection>()
     /** By host: failed attempts since it was last authenticated, for the backoff. */
     private val failures = mutableMapOf<String, Int>()
+    /** A wait belongs only to the attempt that ended, even if its replacement also fails. */
+    private val retries = mutableMapOf<String, Runnable>()
+
+    private fun cancelRetry(name: String) {
+        retries.remove(name)?.let { main.removeCallbacks(it) }
+    }
+
     /** By host: why the last message it sent that the app could not read was skipped, while the app runs. */
     val unreadable = mutableStateMapOf<String, Unreadable>()
     /** Whether a screen of the app is visible: only then are ended connections retried. */
@@ -1428,13 +1435,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         openedLink.value = null
     }
 
+    internal var openConnection: (BridgeConnection) -> Unit = BridgeConnection::open
+
     /**
      * Opens the connection to [host]: `auth`, then its agents and every
      * message after the newest kept. [foreground] opens it, and [ended] again.
      */
-    fun connect(host: Host) = connect(host, BridgeConnection::open)
+    fun connect(host: Host) = connect(host, openConnection)
 
     internal fun connect(host: Host, open: (BridgeConnection) -> Unit) {
+        cancelRetry(host.name)
         if (forgottenHosts.remove(host.name)) {
             bumpHostGeneration(host.name)
             retiredFiles.removeAll { it.host == host.name }
@@ -1552,7 +1562,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         hostChecks.lost(host.name)
         val n = failures.getOrDefault(host.name, 0)
         failures[host.name] = n + 1
-        main.postDelayed({ if ((foreground || voice.active?.host == host.name) && host.name !in connections) reopen(host.name) }, backoff(n))
+        val retry = Runnable {
+            retries.remove(host.name)
+            if ((foreground || voice.active?.host == host.name) && host.name !in connections) reopen(host.name)
+        }
+        retries[host.name] = retry
+        main.postDelayed(retry, backoff(n))
     }
 
     /**
@@ -1595,29 +1610,25 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Whether files or a voice conversation are going over [host]'s connection. */
     private fun carrying(host: String): Boolean = outgoing.files.busy(host) || voice.active?.host == host
 
-    /**
-     * The app came to the foreground: opens the connection of every host
-     * that has none, once what the phone kept is read ([ready]), and checks
-     * that those still open lead to their host. The waits between attempts
-     * start again from the shortest.
-     */
     fun foreground() {
         foreground = true
-        failures.clear()
         network.start()
-        if (!ready) return
-        connections.keys.toList().forEach(liveness::check)
-        paired.filter { it.name !in connections }.forEach { connect(it) }
+        recoverConnections()
+    }
+
+    private fun networkChanged() {
+        if (foreground && ready) recoverConnections()
     }
 
     /**
-     * The phone is on another network, with the app on the screen: what
-     * failed on the last one is tried now, not after the wait it had
-     * reached, and an attempt under way there starts again on this one.
+     * Back on screen or on another network, check authenticated connections and
+     * try every other host now, including attempts still waiting for authentication.
      */
-    private fun networkChanged() {
-        if (!foreground || !ready) return
+    private fun recoverConnections() {
+        retries.values.forEach { main.removeCallbacks(it) }
+        retries.clear()
         failures.clear()
+        if (!ready) return
         paired.toList().forEach { if (connected(it.name)) liveness.check(it.name) else connect(it) }
     }
 
@@ -3022,6 +3033,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         val host = paired.firstOrNull { it.name == name } ?: return false
         // Sent before the close, which OkHttp queues after it.
         val told = connections[name]?.send(message("device.forget")) == true
+        cancelRetry(name)
         connections.remove(name)?.close()
         failures.remove(name)
         hosts.remove(name)
