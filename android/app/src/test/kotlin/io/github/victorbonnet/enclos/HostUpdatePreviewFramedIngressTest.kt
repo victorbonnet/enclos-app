@@ -23,8 +23,13 @@ import org.robolectric.annotation.Config
  * opened itself ([AppModel.connect], its socket and session replaced by [FakeBridge]): each goes
  * through [BridgeConnection.receivePlain], the connection's own `onMessage` and AppModel's
  * dispatch. The app knows the type by name only ([BRIDGE_TYPES]), so [inbound] accepts such a
- * frame whatever its preview fields say, and the dispatch then does nothing with it: the app
- * sends nothing and keeps nothing. Text that is not JSON is skipped earlier, as `bad_message`.
+ * frame whatever its preview fields say. Text that is not JSON is skipped earlier, as `bad_message`.
+ *
+ * What is observed after an accepted frame: [FakeBridge] captured no outbound `host.update*` frame,
+ * its list of captured outbound frame types is unchanged, and so is a shallow snapshot of the Map,
+ * Collection and Compose State fields AppModel itself declares ([state]). Nested objects, other
+ * fields (plain nullable ones among them), storage and logs are not covered. The callback does
+ * change something: [HostChecks.heard] updates the host's status, which the snapshot leaves out.
  *
  * Nothing here shows that the app checks a preview: it matches no request ID or target and
  * refuses no contradiction. enclos-protocol's reader does the latter (core-ffi's tests). Nor is a
@@ -82,7 +87,7 @@ class HostUpdatePreviewFramedIngressTest {
         """"archive":{"sha256":"$sha256","commit":"$COMMIT","workflow":"$workflow","platform":"x86_64-unknown-linux-musl"}""" +
         (if (confirm) ""","confirm":{"preview":"opaque","expires_in":300}""" else "") + "}"
 
-    /** What every map, collection and Compose state AppModel itself holds contains now, by field. */
+    /** A shallow snapshot, by field, of the Map, Collection and Compose State fields AppModel itself declares; no other field is in it. */
     private fun state(): Map<String, Any?> = AppModel::class.java.declaredFields.mapNotNull { field ->
         field.isAccessible = true
         when (val value = field.get(model)) {
@@ -94,12 +99,13 @@ class HostUpdatePreviewFramedIngressTest {
     }.toMap()
 
     private fun assertNoHostUpdateSent(what: String) =
-        assertTrue("$what: no host update request or confirmation", bridge.types().none { it.startsWith("host.update") })
+        assertTrue("$what: no outbound host.update* frame captured", bridge.types().none { it.startsWith("host.update") })
 
     /**
-     * [frame] is accepted by the inbound filter and reaches AppModel's callback, which sends and
-     * keeps nothing. The callback clears the host's `lost` mark after each frame it dispatches
-     * ([HostChecks.heard]), so a mark set here and gone afterwards shows that this frame arrived.
+     * [frame] is accepted by the inbound filter and reaches AppModel's callback; the captured
+     * outbound frame types and the [state] snapshot are then as before. The callback clears the
+     * host's `lost` mark after each frame it dispatches ([HostChecks.heard]), so a mark set here
+     * and gone afterwards shows that this frame arrived.
      */
     private fun assertReceivedAndUnhandled(what: String, frame: String) {
         assertTrue("$what: accepted as a known type", inbound(frame) is Inbound.Use)
@@ -111,9 +117,9 @@ class HostUpdatePreviewFramedIngressTest {
         deliver(frame)
 
         assertFalse("$what: reached AppModel's callback", host in model.hostChecks.lost)
-        assertEquals("$what: nothing sent, not even an error", sent, bridge.types())
+        assertEquals("$what: captured outbound frames unchanged", sent, bridge.types())
         assertNoHostUpdateSent(what)
-        assertEquals("$what: nothing kept", before, state())
+        assertEquals("$what: shallow snapshot unchanged", before, state())
         assertTrue(what, model.connected(host))
         assertEquals(what, 0, bridge.closes.get())
     }
@@ -128,12 +134,16 @@ class HostUpdatePreviewFramedIngressTest {
         assertEquals(mapOf(host to setOf("host.update", VERIFIED_PREVIEW)), state()["hostCapabilities"])
         assertEquals(1, bridge.ofType("agents").size)
         assertEquals(1, bridge.ofType("sync").size)
-        // A host that offers verified previews is not asked for one.
+        // No preview request was captured, though this host offers verified previews.
         assertNoHostUpdateSent("authenticated")
     }
 
-    /** Fails once AppModel reads these frames: the tests here must then say what it does with them. */
-    @Test fun the_app_neither_announces_verified_previews_nor_binds_host_update_state() {
+    /**
+     * Two static checks only: [DEVICE_CAPABILITIES] lacks the capability, and no field AppModel itself
+     * declares has a type name containing `HostUpdate`. A handler added to the dispatch, or state
+     * under another type name, would not fail this.
+     */
+    @Test fun the_capability_is_not_advertised_and_no_declared_field_type_name_contains_host_update() {
         assertFalse(VERIFIED_PREVIEW in DEVICE_CAPABILITIES)
         assertEquals(emptyList<String>(),
             AppModel::class.java.declaredFields.filter { "HostUpdate" in it.genericType.typeName }.map { it.name })
@@ -148,12 +158,13 @@ class HostUpdatePreviewFramedIngressTest {
         }
     }
 
-    @Test fun a_followed_reply_s_token_is_not_spent_without_the_person() {
+    /** Only that this fixture captures no outbound `host.update*` frame right after the reply is delivered. */
+    @Test fun no_immediate_outbound_host_update_request_is_observed_after_a_followed_reply_with_a_token() {
         authenticate()
         for (track in listOf("release", "dev")) {
             val followed = previewed("followed", track = track)
             assertEquals("opaque", JSONObject(followed).getJSONObject("confirm").getString("preview"))
-            assertReceivedAndUnhandled("followed $track", followed)
+            assertReceivedAndUnhandled("followed $track reply with a token", followed)
         }
     }
 
@@ -183,14 +194,17 @@ class HostUpdatePreviewFramedIngressTest {
         }
     }
 
-    /** Old by its ID alone, a request of the connection before: no time passes and no token expires here. */
-    @Test fun a_reply_naming_a_request_of_the_replaced_connection_is_received_and_unhandled() {
+    /**
+     * A reply naming an old request ID, from the connection that was replaced, is injected on the
+     * replacement connection. No time passes, and elapsed expiry is not tested.
+     */
+    @Test fun a_reply_on_the_replacement_connection_naming_an_old_request_id_is_received_and_unhandled() {
         authenticate()
         val old = bridge.ofType("agents").single().getString("id")
         bridge = open()
         authenticate()
         assertNotEquals(old, bridge.ofType("agents").single().getString("id"))
-        assertReceivedAndUnhandled("old request", previewed("followed", of = old))
+        assertReceivedAndUnhandled("a request ID of the replaced connection", previewed("followed", of = old))
     }
 
     @Test fun malformed_json_is_skipped_before_dispatch_and_the_connection_goes_on() {
@@ -212,7 +226,7 @@ class HostUpdatePreviewFramedIngressTest {
             assertEquals("bad_message", answer.getString("code"))
             assertFalse("no ID could be read", answer.has("of"))
             assertNoHostUpdateSent(cut)
-            assertEquals("nothing else kept", before - "unreadable", state() - "unreadable")
+            assertEquals("shallow snapshot unchanged but for `unreadable`", before - "unreadable", state() - "unreadable")
         }
         assertReceivedAndUnhandled("the whole frame, after", whole)
     }
