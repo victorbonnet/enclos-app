@@ -1435,6 +1435,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         openedLink.value = null
     }
 
+    /** Opens the connection; replaceable in model tests to avoid real transport. */
     internal var openConnection: (BridgeConnection) -> Unit = BridgeConnection::open
 
     /**
@@ -1610,6 +1611,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Whether files or a voice conversation are going over [host]'s connection. */
     private fun carrying(host: String): Boolean = outgoing.files.busy(host) || voice.active?.host == host
 
+    /**
+     * The app came to the foreground: opens every host without an authenticated
+     * connection immediately once saved state is ready, and checks authenticated
+     * connections for liveness. Retry delays start again from the shortest.
+     */
     fun foreground() {
         foreground = true
         network.start()
