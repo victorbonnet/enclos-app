@@ -158,7 +158,10 @@ class HostUpdatePreviewFramedIngressTest {
         }
     }
 
-    /** Only that this fixture captures no outbound `host.update*` frame right after the reply is delivered. */
+    /**
+     * Only that this fixture captures no outbound `host.update*` frame right after the synthetic reply
+     * is delivered. No consent or confirmation route is exercised.
+     */
     @Test fun no_immediate_outbound_host_update_request_is_observed_after_a_followed_reply_with_a_token() {
         authenticate()
         for (track in listOf("release", "dev")) {
@@ -195,8 +198,8 @@ class HostUpdatePreviewFramedIngressTest {
     }
 
     /**
-     * A reply naming an old request ID, from the connection that was replaced, is injected on the
-     * replacement connection. No time passes, and elapsed expiry is not tested.
+     * A synthetic reply is injected on the replacement connection; the request ID it names is one the
+     * replaced connection sent. No time passes, and elapsed expiry is not tested.
      */
     @Test fun a_reply_on_the_replacement_connection_naming_an_old_request_id_is_received_and_unhandled() {
         authenticate()
