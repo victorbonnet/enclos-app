@@ -293,6 +293,39 @@ class PreviewCallbacksTest {
         assertEquals(Rejected, callbacks.receive(host, reply(checkNotNull(nested))))
     }
 
+    @Test fun stale_request_delivery_is_rejected_before_clock_or_reservation() = with(Fixture()) {
+        val newer = start(host)
+        var nested: VerifiedPreview.Verdict? = null
+        var entered = false
+        onClock = {
+            if (!entered) {
+                entered = true
+                nested = callbacks.receive(host, reply(newer))
+            }
+        }
+        assertEquals(Rejected, callbacks.receive(host, reply(id)))
+        assertFalse("stale request must be rejected before the clock callback", entered)
+        assertNull(nested)
+        assertMatchesOnce(host, newer)
+    }
+
+    @Test fun stale_session_delivery_is_rejected_before_clock_or_reservation() = with(Fixture()) {
+        val current = authenticate(host.connection)
+        val newer = start(current)
+        var nested: VerifiedPreview.Verdict? = null
+        var entered = false
+        onClock = {
+            if (!entered) {
+                entered = true
+                nested = callbacks.receive(current, reply(newer))
+            }
+        }
+        assertEquals(Rejected, callbacks.receive(host, reply(newer)))
+        assertFalse("stale session must be rejected before the clock callback", entered)
+        assertNull(nested)
+        assertMatchesOnce(current, newer)
+    }
+
     @Test fun reentrant_receive_cannot_match_the_same_request_twice() = with(Fixture()) {
         var nested: VerifiedPreview.Verdict? = null
         var entered = false

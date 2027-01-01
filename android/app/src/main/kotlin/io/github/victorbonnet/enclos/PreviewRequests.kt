@@ -59,6 +59,9 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     @Synchronized
     fun receive(source: Authenticated, reply: Reply): Verdict {
         val request = pending ?: return Verdict.Rejected
+        // Reject stale deliveries before reserving the pending ID: validation may reenter receive,
+        // and a stale outer callback must not suppress a valid reply for this request.
+        if (current?.matches(source) != true || reply.of != request.requestId) return Verdict.Rejected
         if (!receiving.add(request.requestId)) return Verdict.Rejected
         try {
             val generation = this.generation
