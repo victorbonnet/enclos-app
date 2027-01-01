@@ -84,6 +84,8 @@ class VerifiedPreviewTest {
     @Test fun both_request_and_delivery_must_belong_to_the_current_authenticated_host() {
         assertEquals(Matched, check())
         assertEquals(Rejected, check(current = null))
+        val blank = authenticated(hostKey = "   ")
+        assertEquals(Rejected, check(dev, pending.copy(origin = blank), blank, blank))
         for (other in listOf(
             authenticated(connection = Connection()), authenticated(hostKey = "other-key"),
             authenticated(session = Session()), authenticated(Connection(), Session()),
@@ -110,19 +112,47 @@ class VerifiedPreviewTest {
         assertEquals(Matched, check(now = 9_999))
         assertEquals(Rejected, check(now = 10_000))
         assertEquals(Rejected, check(now = 10_001))
+        assertEquals(Rejected, check(now = -1))
+    }
+
+    @Test fun followed_deadline_must_fit_the_receipt_lifetime_up_to_300_seconds() {
+        val short = dev.copy(confirm = Confirmation("opaque", 1uL))
+        assertEquals(Matched, check(short, now = 9_000))
+        assertEquals(Rejected, check(short, now = 8_999))
         assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 0uL))))
+        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 301uL))))
+        assertEquals(Matched, check(waiting = pending.copy(deadlineElapsedMs = 300_000), now = 0))
+        assertEquals(Rejected, check(waiting = pending.copy(deadlineElapsedMs = 300_001), now = 0))
+    }
+
+    @Test fun both_ids_must_be_bounded_and_free_of_control_characters_even_when_of_matches() {
+        val limit = "é".repeat(64)
+        assertEquals(Matched, check(dev.copy(id = limit)))
+        assertEquals(Matched, check(dev.copy(of = limit), pending.copy(requestId = limit)))
+        for (id in listOf("", "reply\n1", "r".repeat(129), limit + "a")) {
+            assertEquals(Rejected, check(dev.copy(id = id)))
+            assertEquals(Rejected, check(dev.copy(of = id), pending.copy(requestId = id)))
+        }
     }
 
     @Test fun contradictions_are_rejected_even_with_matching_request_and_session() {
         assertEquals(Matched, check())
+        assertEquals(
+            Matched,
+            check(dev.copy(archive = dev.archive.copy(platform = "aarch64-unknown-linux-musl"))),
+        )
+        assertEquals(
+            Matched,
+            check(dev.copy(interrupts = Interrupts(true, List(256) { Sandbox("sandbox-$it", 1u) }))),
+        )
         for (invalid in listOf(
-            dev.copy(id = ""),
             dev.copy(installed = 498u),
             dev.copy(offered = 496u, tag = "dev-496"),
             dev.copy(tag = "dev-499"),
             dev.copy(archive = dev.archive.copy(workflow = Release)),
             dev.copy(archive = dev.archive.copy(commit = "A".repeat(40))),
             dev.copy(archive = dev.archive.copy(sha256 = dev.archive.sha256.drop(1))),
+            dev.copy(archive = dev.archive.copy(sha256 = "g" + dev.archive.sha256.drop(1))),
             dev.copy(archive = dev.archive.copy(platform = "unknown")),
             dev.copy(interrupts = Interrupts(true, List(257) { Sandbox("sandbox-$it", 1u) })),
             dev.copy(confirm = Confirmation(" ", 300uL)),

@@ -38,8 +38,11 @@ internal object VerifiedPreview {
     data class Interrupts(val bridge: Boolean, val sandboxes: List<Sandbox>)
 
     /** Check the opaque field on input and retain only its validity. */
-    class Confirmation(preview: String, expiresIn: ULong) {
-        val valid = preview.isNotBlank() && preview.bounded(256) && expiresIn > 0uL
+    class Confirmation(preview: String, private val expiresIn: ULong) {
+        private val valid = preview.isNotBlank() && preview.bounded(256) && expiresIn in 1uL..300uL
+
+        fun covers(deadlineRemainingMs: Long) =
+            valid && deadlineRemainingMs > 0 && deadlineRemainingMs <= expiresIn.toLong() * 1_000
     }
 
     data class Reply(
@@ -62,6 +65,8 @@ internal object VerifiedPreview {
      * Supply only the current pending request (replace with a fresh ID on supersession)
      * and the current authenticated session, or null when disconnected. [source] is
      * the session that delivered the reply. Relative expires_in cannot renew a deadline.
+     * The caller must atomically consume [pending] after [Verdict.Matched].
+     * This pure check is not one-shot.
      */
     fun check(
         pending: Pending?,
@@ -73,15 +78,15 @@ internal object VerifiedPreview {
         if (pending == null || current == null || !current.matches(source) || !current.matches(pending.origin) ||
             nowElapsedMs < 0 || nowElapsedMs >= pending.deadlineElapsedMs ||
             reply.of != pending.requestId || reply.target != pending.target || reply.track != pending.track ||
-            !reply.consistent()
+            !reply.consistent(pending.deadlineElapsedMs - nowElapsedMs)
         ) return Verdict.Rejected
         return Verdict.Matched
     }
 
-    private fun Reply.consistent(): Boolean {
+    private fun Reply.consistent(deadlineRemainingMs: Long): Boolean {
         if (!id.bounded(128) || !of.bounded(128) || offered <= installed || interrupts.sandboxes.size > 256) return false
         if (target == Target.Followed) {
-            if (confirm?.valid != true) return false
+            if (confirm?.covers(deadlineRemainingMs) != true) return false
         } else if (confirm != null || target.namedTrack != track) return false
 
         if (archive.workflow != track || !archive.sha256.hex(64) || !archive.commit.hex(40)) return false
