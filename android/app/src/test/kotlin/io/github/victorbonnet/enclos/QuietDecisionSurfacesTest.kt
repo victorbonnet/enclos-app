@@ -268,6 +268,52 @@ class QuietDecisionSurfacesTest {
         compose.onNodeWithText("Dismiss reminder").assertExists()
     }
 
+    @Test fun a_question_attachment_stays_above_the_actions_when_an_unknown_owner_becomes_the_person() {
+        // This host does not advertise question attachments, so the named row shows and nothing is fetched.
+        connect()
+        val file = Attachment("held-notes", "application/pdf", "review-notes.pdf", 1024)
+        assertTrue(model.heldTasks.merge(card.copy(ask = card.ask!!.copy(attachments = listOf(file)), revision = 4)))
+        model.flushSaving()
+        row(1, "current", cardRevision = 4, owner = WaitsOn.Unknown)
+        showSheet()
+        compose.runOnIdle { status("current") }
+        compose.onNodeWithText("Ownership not reported").assertExists()
+        compose.onNodeWithText("No answer or Resume is available.").assertExists()
+        compose.onNodeWithText("Cap at five minutes").assertDoesNotExist()
+        compose.onNodeWithText("Answer in your own words").assertDoesNotExist()
+        assertInOrder("review-notes.pdf", "View task", "Dismiss reminder", "Details")
+        compose.onNodeWithText("Task t_1").assertDoesNotExist()
+
+        // The person's hold offers its answer below the attachment and folds the other actions.
+        compose.runOnIdle { row(2, "current", cardRevision = 4) }
+        compose.runOnIdle { status("current") }
+        compose.onNodeWithText("Ownership not reported").assertDoesNotExist()
+        compose.onNodeWithText("No answer or Resume is available.").assertDoesNotExist()
+        compose.onNodeWithText("Cap at five minutes").assertIsEnabled()
+        compose.onNodeWithText("Answer in your own words").assertIsEnabled()
+        assertInOrder("review-notes.pdf", "Cap at five minutes", "Answer in your own words", "Details")
+        compose.onNodeWithText("View task").assertDoesNotExist()
+        compose.onNodeWithText("Dismiss reminder").assertDoesNotExist()
+
+        compose.onNodeWithText("Details").performScrollTo().performClick()
+        assertInOrder("review-notes.pdf", "Cap at five minutes", "Hide details", "Task t_1", "View task", "Dismiss reminder")
+        compose.runOnIdle {
+            assertTrue(bridge.ofType("attachment.get").isEmpty())
+            assertTrue(bridge.ofType("held_task.answer").isEmpty())
+        }
+    }
+
+    /** Each of [texts] is shown once, in this order, both in the semantics tree and down the sheet. */
+    private fun assertInOrder(vararg texts: String) {
+        val expected = texts.map { compose.onNodeWithText(it).fetchSemanticsNode().id }
+        val nodes = compose.onAllNodes(texts.map { hasText(it) }.reduce { a, b -> a or b }).fetchSemanticsNodes()
+        assertEquals(expected, nodes.map { it.id })
+        // Unclipped positions: part of the sheet can be scrolled out of view.
+        assertTrue(nodes.zipWithNext().all { (above, below) ->
+            above.positionInRoot.y + above.size.height <= below.positionInRoot.y
+        })
+    }
+
     @Test fun unknown_availability_on_a_stale_index_offers_live_recovery_without_a_card() {
         connect()
         model.heldTasks.cards.remove(card.key)
