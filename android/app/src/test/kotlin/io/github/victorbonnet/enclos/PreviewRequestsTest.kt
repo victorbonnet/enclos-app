@@ -10,12 +10,16 @@ import io.github.victorbonnet.enclos.VerifiedPreview.Session
 import io.github.victorbonnet.enclos.VerifiedPreview.Target
 import io.github.victorbonnet.enclos.VerifiedPreview.Verdict.Matched
 import io.github.victorbonnet.enclos.VerifiedPreview.Verdict.Rejected
-import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit.MILLISECONDS
 import java.util.concurrent.TimeUnit.SECONDS
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PreviewRequestsTest {
@@ -35,20 +39,38 @@ class PreviewRequestsTest {
     )
 
     @Test fun concurrent_matching_replies_match_exactly_once() {
-        val reply = reply(start())
-        val pool = Executors.newFixedThreadPool(2)
-        val ready = CyclicBarrier(2)
-        try {
-            val deliveries = List(2) {
-                pool.submit<VerifiedPreview.Verdict> {
-                    ready.await(5, SECONDS)
-                    requests.receive(host, reply)
+        val firstInClock = CountDownLatch(1)
+        val secondInClock = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val clockCalls = AtomicInteger()
+        val requests = PreviewRequests {
+            when (clockCalls.incrementAndGet()) {
+                1 -> now
+                2 -> {
+                    firstInClock.countDown()
+                    releaseFirst.await(2, SECONDS)
+                    now
+                }
+                else -> {
+                    secondInClock.countDown()
+                    now
                 }
             }
-            val results = deliveries.map { it.get(10, SECONDS) }
-            assertEquals(1, results.count { it == Matched })
-            assertEquals(1, results.count { it == Rejected })
+        }.apply { authenticated(host) }
+        val reply = reply(checkNotNull(requests.start(Target.Dev, Dev, timeoutMs = 1_000)))
+        val pool = Executors.newFixedThreadPool(2)
+        try {
+            val first = pool.submit<VerifiedPreview.Verdict> { requests.receive(host, reply) }
+            assertTrue(firstInClock.await(1, SECONDS))
+            val second = pool.submit<VerifiedPreview.Verdict> { requests.receive(host, reply) }
+            val secondEnteredBeforeFirstFinished = secondInClock.await(200, MILLISECONDS)
+            releaseFirst.countDown()
+
+            assertFalse("second receive must wait for the first to consume", secondEnteredBeforeFirstFinished)
+            assertEquals(Matched, first.get(1, SECONDS))
+            assertEquals(Rejected, second.get(1, SECONDS))
         } finally {
+            releaseFirst.countDown()
             pool.shutdownNow()
         }
     }
