@@ -12,7 +12,6 @@ import java.util.UUID
 internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
     private var current: Authenticated? = null
     private var pending: Pending? = null
-    private val receiving = mutableSetOf<String>()
     private var generation = Any()
 
     /** Each authentication supplies a fresh session, even on the same connection. */
@@ -59,23 +58,18 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     @Synchronized
     fun receive(source: Authenticated, reply: Reply): Verdict {
         val request = pending ?: return Verdict.Rejected
-        // Reject stale deliveries before reserving the pending ID: validation may reenter receive,
-        // and a stale outer callback must not suppress a valid reply for this request.
+        // Reject stale deliveries before validation: a reentrant callback must not let an old
+        // source or request reserve newer work while its reply is being checked.
         if (current?.matches(source) != true || reply.of != request.requestId) return Verdict.Rejected
-        if (!receiving.add(request.requestId)) return Verdict.Rejected
-        try {
-            val generation = this.generation
-            val now = elapsedMs()
-            if (pending !== request || this.generation !== generation) return Verdict.Rejected
-            val verdict = VerifiedPreview.check(request, current, source, reply, now)
-            if (pending !== request || this.generation !== generation) return Verdict.Rejected
-            if (verdict == Verdict.Matched || current?.matches(source) == true && reply.of == request.requestId && now >= request.deadlineElapsedMs) {
-                pending = null
-                this.generation = Any()
-            }
-            return verdict
-        } finally {
-            receiving.remove(request.requestId)
+        val generation = this.generation
+        val now = elapsedMs()
+        if (pending !== request || this.generation !== generation) return Verdict.Rejected
+        val verdict = VerifiedPreview.check(request, current, source, reply, now)
+        if (pending !== request || this.generation !== generation) return Verdict.Rejected
+        if (verdict == Verdict.Matched || current?.matches(source) == true && reply.of == request.requestId && now >= request.deadlineElapsedMs) {
+            pending = null
+            this.generation = Any()
         }
+        return verdict
     }
 }

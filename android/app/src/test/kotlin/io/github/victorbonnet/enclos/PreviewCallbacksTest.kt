@@ -306,6 +306,7 @@ class PreviewCallbacksTest {
         assertEquals(Rejected, callbacks.receive(host, reply(id)))
         assertFalse("stale request must be rejected before the clock callback", entered)
         assertNull(nested)
+        onClock = {}
         assertMatchesOnce(host, newer)
     }
 
@@ -323,6 +324,7 @@ class PreviewCallbacksTest {
         assertEquals(Rejected, callbacks.receive(host, reply(newer)))
         assertFalse("stale session must be rejected before the clock callback", entered)
         assertNull(nested)
+        onClock = {}
         assertMatchesOnce(current, newer)
     }
 
@@ -335,8 +337,29 @@ class PreviewCallbacksTest {
                 nested = callbacks.receive(host, reply(id))
             }
         }
-        assertEquals(Matched, callbacks.receive(host, reply(id)))
-        assertEquals(Rejected, nested)
+        assertEquals(Rejected, callbacks.receive(host, reply(id)))
+        assertEquals(Matched, nested)
+        assertEquals(Rejected, callbacks.receive(host, reply(id)))
+    }
+
+    @Test fun a_valid_reentrant_reply_survives_an_invalid_outer_reply() = with(Fixture()) {
+        var nested: VerifiedPreview.Verdict? = null
+        var entered = false
+        val sandboxes = object : AbstractList<VerifiedPreview.Sandbox>() {
+            override val size: Int
+                get() {
+                    if (!entered) {
+                        entered = true
+                        nested = callbacks.receive(host, reply(id))
+                    }
+                    return 257
+                }
+
+            override fun get(index: Int): VerifiedPreview.Sandbox = error("oversized list")
+        }
+        val invalidOuter = reply(id).copy(interrupts = Interrupts(true, sandboxes))
+        assertEquals(Rejected, callbacks.receive(host, invalidOuter))
+        assertEquals(Matched, nested)
         assertEquals(Rejected, callbacks.receive(host, reply(id)))
     }
 
