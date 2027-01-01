@@ -30,7 +30,7 @@ class VerifiedPreviewTest {
 
     private val host = authenticated()
     private val pending = Pending(host, "req-1", Target.Followed, Dev, deadlineElapsedMs = 10_000)
-    private val token = Confirmation("opaque", 300uL)
+    private val token = Confirmation("opaque", 300uL, receivedElapsedMs = 0)
     private val dev = Reply(
         "reply-1", "req-1", Target.Followed, Dev, "dev-498", 497u, 498u,
         Interrupts(true, listOf(Sandbox("home", 3u))),
@@ -115,12 +115,26 @@ class VerifiedPreviewTest {
         assertEquals(Rejected, check(now = -1))
     }
 
+    @Test fun waiting_cannot_make_a_short_confirmation_cover_the_request_deadline() {
+        val early = dev.copy(confirm = Confirmation("opaque", 1uL, receivedElapsedMs = 0))
+        for (now in listOf(0L, 999L, 1_000L, 8_999L, 9_000L, 9_999L)) {
+            assertEquals("now=$now", Rejected, check(early, now = now))
+        }
+    }
+
     @Test fun followed_deadline_must_fit_the_receipt_lifetime_up_to_300_seconds() {
-        val short = dev.copy(confirm = Confirmation("opaque", 1uL))
-        assertEquals(Matched, check(short, now = 9_000))
+        val short = dev.copy(confirm = Confirmation("opaque", 1uL, receivedElapsedMs = 9_000))
         assertEquals(Rejected, check(short, now = 8_999))
-        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 0uL))))
-        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 301uL))))
+        assertEquals(Matched, check(short, now = 9_000))
+        assertEquals(Matched, check(short, now = 9_999))
+        assertEquals(Rejected, check(short, now = 10_000))
+        assertEquals(Rejected, check(short, pending.copy(deadlineElapsedMs = 10_001), now = 9_999))
+        val maxToken = dev.copy(confirm = Confirmation("x".repeat(256), 300uL, receivedElapsedMs = 0))
+        assertEquals(Matched, check(maxToken, pending.copy(deadlineElapsedMs = 300_000), now = 0))
+        val named = release.copy(target = Target.Release, confirm = null)
+        assertEquals(Matched, check(named, pending.copy(target = Target.Release, track = Release, deadlineElapsedMs = 300_001), now = 0))
+        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 0uL, 0))))
+        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 301uL, 0))))
         assertEquals(Matched, check(waiting = pending.copy(deadlineElapsedMs = 300_000), now = 0))
         assertEquals(Rejected, check(waiting = pending.copy(deadlineElapsedMs = 300_001), now = 0))
     }
@@ -155,9 +169,9 @@ class VerifiedPreviewTest {
             dev.copy(archive = dev.archive.copy(sha256 = "g" + dev.archive.sha256.drop(1))),
             dev.copy(archive = dev.archive.copy(platform = "unknown")),
             dev.copy(interrupts = Interrupts(true, List(257) { Sandbox("sandbox-$it", 1u) })),
-            dev.copy(confirm = Confirmation(" ", 300uL)),
-            dev.copy(confirm = Confirmation("é".repeat(129), 300uL)),
-            dev.copy(confirm = Confirmation("bad\nvalue", 300uL)),
+            dev.copy(confirm = Confirmation(" ", 300uL, 0)),
+            dev.copy(confirm = Confirmation("é".repeat(129), 300uL, 0)),
+            dev.copy(confirm = Confirmation("bad\nvalue", 300uL, 0)),
         )) assertEquals(invalid.toString(), Rejected, check(invalid))
 
         val request = pending.copy(track = Release)

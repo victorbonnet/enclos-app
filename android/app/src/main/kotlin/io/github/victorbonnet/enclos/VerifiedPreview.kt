@@ -37,12 +37,25 @@ internal object VerifiedPreview {
     data class Sandbox(val sandbox: String, val services: UInt, val activity: ULong? = null)
     data class Interrupts(val bridge: Boolean, val sandboxes: List<Sandbox>)
 
-    /** Check the opaque field on input and retain only its validity. */
-    class Confirmation(preview: String, private val expiresIn: ULong) {
-        private val valid = preview.isNotBlank() && preview.bounded(256) && expiresIn in 1uL..300uL
+    /** Bind expiry once at receipt on the request's monotonic clock. Discard the opaque field. */
+    class Confirmation(
+        preview: String,
+        expiresIn: ULong,
+        private val receivedElapsedMs: Long,
+    ) {
+        private val expiresAtElapsedMs = if (
+            preview.isNotBlank() && preview.bounded(256) && expiresIn in 1uL..300uL &&
+            receivedElapsedMs >= 0
+        ) {
+            val lifetimeMs = expiresIn.toLong() * 1_000
+            if (receivedElapsedMs <= Long.MAX_VALUE - lifetimeMs) receivedElapsedMs + lifetimeMs else null
+        } else null
 
-        fun covers(deadlineRemainingMs: Long) =
-            valid && deadlineRemainingMs > 0 && deadlineRemainingMs <= expiresIn.toLong() * 1_000
+        fun covers(deadlineElapsedMs: Long, nowElapsedMs: Long): Boolean {
+            val expiry = expiresAtElapsedMs ?: return false
+            return nowElapsedMs in receivedElapsedMs until expiry &&
+                nowElapsedMs < deadlineElapsedMs && deadlineElapsedMs <= expiry
+        }
     }
 
     data class Reply(
@@ -78,15 +91,15 @@ internal object VerifiedPreview {
         if (pending == null || current == null || !current.matches(source) || !current.matches(pending.origin) ||
             nowElapsedMs < 0 || nowElapsedMs >= pending.deadlineElapsedMs ||
             reply.of != pending.requestId || reply.target != pending.target || reply.track != pending.track ||
-            !reply.consistent(pending.deadlineElapsedMs - nowElapsedMs)
+            !reply.consistent(pending.deadlineElapsedMs, nowElapsedMs)
         ) return Verdict.Rejected
         return Verdict.Matched
     }
 
-    private fun Reply.consistent(deadlineRemainingMs: Long): Boolean {
+    private fun Reply.consistent(deadlineElapsedMs: Long, nowElapsedMs: Long): Boolean {
         if (!id.bounded(128) || !of.bounded(128) || offered <= installed || interrupts.sandboxes.size > 256) return false
         if (target == Target.Followed) {
-            if (confirm?.covers(deadlineRemainingMs) != true) return false
+            if (confirm?.covers(deadlineElapsedMs, nowElapsedMs) != true) return false
         } else if (confirm != null || target.namedTrack != track) return false
 
         if (archive.workflow != track || !archive.sha256.hex(64) || !archive.commit.hex(40)) return false
