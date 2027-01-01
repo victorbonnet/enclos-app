@@ -1,0 +1,139 @@
+package io.github.victorbonnet.enclos
+
+import io.github.victorbonnet.enclos.UpdateTrack.Dev
+import io.github.victorbonnet.enclos.UpdateTrack.Release
+import io.github.victorbonnet.enclos.VerifiedPreview.Archive
+import io.github.victorbonnet.enclos.VerifiedPreview.Authenticated
+import io.github.victorbonnet.enclos.VerifiedPreview.Confirmation
+import io.github.victorbonnet.enclos.VerifiedPreview.Connection
+import io.github.victorbonnet.enclos.VerifiedPreview.Interrupts
+import io.github.victorbonnet.enclos.VerifiedPreview.Pending
+import io.github.victorbonnet.enclos.VerifiedPreview.Reply
+import io.github.victorbonnet.enclos.VerifiedPreview.Sandbox
+import io.github.victorbonnet.enclos.VerifiedPreview.Session
+import io.github.victorbonnet.enclos.VerifiedPreview.Target
+import io.github.victorbonnet.enclos.VerifiedPreview.Verdict.Matched
+import io.github.victorbonnet.enclos.VerifiedPreview.Verdict.Rejected
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/** Synthetic decoded frames from enclos 09d40fd3 and core-ffi's verified_previews fixtures. */
+class VerifiedPreviewTest {
+    private val connection = Connection()
+    private val session = Session()
+    private fun authenticated(
+        connection: Connection = this.connection,
+        session: Session = this.session,
+        hostKey: String = "paired-key",
+        capabilities: Set<String> = setOf("host.update.verified_preview.v1"),
+    ) = Authenticated(connection, session, hostKey, capabilities)
+
+    private val host = authenticated()
+    private val pending = Pending(host, "req-1", Target.Followed, Dev, deadlineElapsedMs = 10_000)
+    private val token = Confirmation("opaque", 300uL)
+    private val dev = Reply(
+        "reply-1", "req-1", Target.Followed, Dev, "dev-498", 497u, 498u,
+        Interrupts(true, listOf(Sandbox("home", 3u))),
+        Archive(
+            "6612aaa38c8211eea884c4b6f40296ce73600597b24a7fbbe81485b87809b721",
+            "ed08350c91d916e9ebc18cb789b76c59b6cff756", Dev, "x86_64-unknown-linux-musl",
+        ),
+        token,
+    )
+    private val release = dev.copy(track = Release, tag = "v0.9.0", archive = dev.archive.copy(workflow = Release))
+
+    private fun check(
+        reply: Reply = dev,
+        waiting: Pending? = pending,
+        current: Authenticated? = host,
+        source: Authenticated = host,
+        now: Long = 9_999,
+    ) = VerifiedPreview.check(waiting, current, source, reply, now)
+
+    @Test fun followed_and_named_previews_match_only_the_requested_target_and_track() {
+        for ((target, followed) in listOf(Target.Release to release, Target.Dev to dev)) {
+            val request = pending.copy(track = followed.track)
+            val named = followed.copy(target = target, confirm = null)
+            val namedRequest = request.copy(target = target)
+            assertEquals(Matched, check(followed, request))
+            assertEquals(Matched, check(named, namedRequest))
+            assertEquals(Rejected, check(named, request))
+            assertEquals(Rejected, check(followed, namedRequest))
+            assertEquals(Rejected, check(named.copy(confirm = token), namedRequest))
+            assertEquals(Rejected, check(followed.copy(confirm = null), request))
+        }
+        assertEquals(Rejected, check(release))
+        assertEquals(Rejected, check(dev.copy(target = Target.Release, confirm = null), pending.copy(target = Target.Release)))
+    }
+
+    @Test fun only_the_exact_capability_counts_even_when_all_session_fields_agree() {
+        assertEquals(Matched, check())
+        for (words in listOf(
+            emptySet(), setOf("host.update", "host.update.track_preview"),
+            setOf("host.update.verified_preview"), setOf("host.update.verified_preview.v2"),
+            setOf("host.update.verified_preview.V1"),
+        )) {
+            val other = authenticated(capabilities = words)
+            assertEquals(words.toString(), Rejected, check(dev, pending.copy(origin = other), other, other))
+            assertEquals(Rejected, check(waiting = pending.copy(origin = other)))
+            assertEquals(Rejected, check(current = other))
+            assertEquals(Rejected, check(source = other))
+        }
+    }
+
+    @Test fun both_request_and_delivery_must_belong_to_the_current_authenticated_host() {
+        assertEquals(Matched, check())
+        assertEquals(Rejected, check(current = null))
+        for (other in listOf(
+            authenticated(connection = Connection()), authenticated(hostKey = "other-key"),
+            authenticated(session = Session()), authenticated(Connection(), Session()),
+        )) {
+            assertEquals(Rejected, check(source = other))
+            assertEquals(Rejected, check(current = other, source = other))
+            val fresh = pending.copy(origin = other, requestId = "req-2")
+            val reply = dev.copy(of = "req-2")
+            assertEquals(Rejected, check(reply, fresh, other, host))
+            assertEquals(Matched, check(reply, fresh, other, other))
+        }
+    }
+
+    @Test fun supersession_replaces_the_only_pending_id() {
+        assertEquals(Rejected, check(waiting = null))
+        assertEquals(Matched, check())
+        val next = pending.copy(requestId = "req-2")
+        assertEquals(Rejected, check(dev.copy(id = "req-2"), next))
+        assertEquals(Rejected, check(dev, next))
+        assertEquals(Matched, check(dev.copy(of = "req-2"), next))
+    }
+
+    @Test fun the_same_reply_expires_at_the_recorded_monotonic_deadline() {
+        assertEquals(Matched, check(now = 9_999))
+        assertEquals(Rejected, check(now = 10_000))
+        assertEquals(Rejected, check(now = 10_001))
+        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 0uL))))
+    }
+
+    @Test fun contradictions_are_rejected_even_with_matching_request_and_session() {
+        assertEquals(Matched, check())
+        for (invalid in listOf(
+            dev.copy(id = ""),
+            dev.copy(installed = 498u),
+            dev.copy(offered = 496u, tag = "dev-496"),
+            dev.copy(tag = "dev-499"),
+            dev.copy(archive = dev.archive.copy(workflow = Release)),
+            dev.copy(archive = dev.archive.copy(commit = "A".repeat(40))),
+            dev.copy(archive = dev.archive.copy(sha256 = dev.archive.sha256.drop(1))),
+            dev.copy(archive = dev.archive.copy(platform = "unknown")),
+            dev.copy(interrupts = Interrupts(true, List(257) { Sandbox("sandbox-$it", 1u) })),
+            dev.copy(confirm = Confirmation(" ", 300uL)),
+            dev.copy(confirm = Confirmation("é".repeat(129), 300uL)),
+            dev.copy(confirm = Confirmation("bad\nvalue", 300uL)),
+        )) assertEquals(invalid.toString(), Rejected, check(invalid))
+
+        val request = pending.copy(track = Release)
+        assertEquals(Matched, check(release, request))
+        for (tag in listOf("dev-498", "v0.09.0", "v0.9", "v0.9.18446744073709551616")) {
+            assertEquals(tag, Rejected, check(release.copy(tag = tag), request))
+        }
+    }
+}
