@@ -36,7 +36,9 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     fun start(target: Target, track: UpdateTrack, timeoutMs: Long): String? {
         val host = current ?: return null
         val now = elapsedMs()
-        if (now < 0 || timeoutMs <= 0 || timeoutMs > Long.MAX_VALUE - now) return null
+        if (now < 0 || timeoutMs <= 0 || timeoutMs > Long.MAX_VALUE - now ||
+            target.namedTrack != null && target.namedTrack != track
+        ) return null
         val id = UUID.randomUUID().toString()
         pending = Pending(host, id, target, track, now + timeoutMs)
         return id

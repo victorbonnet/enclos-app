@@ -107,6 +107,12 @@ class PreviewRequestsTest {
         assertEquals(Matched, requests.receive(host, reply(fresh)))
     }
 
+    @Test fun mismatched_target_and_track_do_not_supersede_a_valid_request() {
+        val valid = start()
+        assertNull(requests.start(Target.Release, Dev, timeoutMs = 1_000))
+        assertEquals(Matched, requests.receive(host, reply(valid)))
+    }
+
     @Test fun invalid_deadlines_and_unsupported_sessions_cannot_start_requests() {
         assertNull(requests.start(Target.Dev, Dev, timeoutMs = 0))
         assertNull(requests.start(Target.Dev, Dev, timeoutMs = Long.MAX_VALUE))
