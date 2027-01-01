@@ -271,6 +271,28 @@ class PreviewCallbacksTest {
         assertMatchesOnce(host, checkNotNull(nested))
     }
 
+    @Test fun reentrant_validation_can_match_a_different_replacement_request_once() = with(Fixture()) {
+        var nested: String? = null
+        var nestedVerdict: VerifiedPreview.Verdict? = null
+        var entered = false
+        val sandboxes = object : AbstractList<VerifiedPreview.Sandbox>() {
+            override val size: Int
+                get() {
+                    if (!entered) {
+                        entered = true
+                        nested = start(host)
+                        nestedVerdict = callbacks.receive(host, reply(checkNotNull(nested)))
+                    }
+                    return 0
+                }
+
+            override fun get(index: Int): VerifiedPreview.Sandbox = error("empty")
+        }
+        assertEquals(Rejected, callbacks.receive(host, reply(id).copy(interrupts = Interrupts(true, sandboxes))))
+        assertEquals(Matched, nestedVerdict)
+        assertEquals(Rejected, callbacks.receive(host, reply(checkNotNull(nested))))
+    }
+
     @Test fun reentrant_receive_cannot_match_the_same_request_twice() = with(Fixture()) {
         var nested: VerifiedPreview.Verdict? = null
         var entered = false
@@ -364,6 +386,18 @@ class PreviewCallbacksTest {
             assertFalse(event.name, acted)
             assertMatchesOnce(host, start(host), event.name)
         }
+    }
+
+    @Test fun a_disconnect_during_a_match_retires_the_completed_session() = with(Fixture()) {
+        val (verdict, disconnected) = overlap(
+            { callbacks.receive(host, reply(id)) },
+            { callbacks.disconnected(host.connection) },
+        )
+        assertEquals(Matched, verdict)
+        assertTrue(disconnected)
+        val next = authenticate(callbacks.opened())
+        assertEquals(Rejected, callbacks.receive(next, reply(id)))
+        assertMatchesOnce(next, start(next))
     }
 
     @Test fun reauthentication_waiting_during_a_start_retires_that_request() = with(Fixture()) {

@@ -12,7 +12,7 @@ import java.util.UUID
 internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::elapsedRealtime) {
     private var current: Authenticated? = null
     private var pending: Pending? = null
-    private var receiving = false
+    private val receiving = mutableSetOf<String>()
     private var generation = Any()
 
     /** Each authentication supplies a fresh session, even on the same connection. */
@@ -58,10 +58,9 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
 
     @Synchronized
     fun receive(source: Authenticated, reply: Reply): Verdict {
-        if (receiving) return Verdict.Rejected
-        receiving = true
+        val request = pending ?: return Verdict.Rejected
+        if (!receiving.add(request.requestId)) return Verdict.Rejected
         try {
-            val request = pending ?: return Verdict.Rejected
             val generation = this.generation
             val now = elapsedMs()
             if (pending !== request || this.generation !== generation) return Verdict.Rejected
@@ -73,7 +72,7 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
             }
             return verdict
         } finally {
-            receiving = false
+            receiving.remove(request.requestId)
         }
     }
 }
