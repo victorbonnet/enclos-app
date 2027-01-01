@@ -47,6 +47,9 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     }
 
     @Synchronized
+    fun hasPending(requestId: String) = pending?.requestId == requestId
+
+    @Synchronized
     fun receive(source: Authenticated, reply: Reply): Verdict {
         val request = pending ?: return Verdict.Rejected
         val now = elapsedMs()

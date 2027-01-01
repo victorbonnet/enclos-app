@@ -303,7 +303,24 @@ class PreviewCallbacksTest {
         }
     }
 
-    @Test fun a_start_during_a_disconnect_or_replacement_leaves_no_request_behind() {
+    @Test fun reauthentication_waiting_during_a_start_retires_that_request() = with(Fixture()) {
+        val next = Authenticated(host.connection, checkNotNull(callbacks.authenticating(host.connection)), "paired-key", preview)
+        val (started, accepted) = overlap({ start(host) }, { callbacks.authenticated(next) })
+        assertTrue(accepted)
+        assertEquals(Rejected, callbacks.receive(next, reply(started)))
+        assertMatchesOnce(next, start(next))
+    }
+
+    @Test fun reauthentication_waiting_during_a_match_keeps_the_match_one_shot() = with(Fixture()) {
+        val next = Authenticated(host.connection, checkNotNull(callbacks.authenticating(host.connection)), "paired-key", preview)
+        val (verdict, accepted) = overlap({ callbacks.receive(host, reply(id)) }, { callbacks.authenticated(next) })
+        assertEquals(Matched, verdict)
+        assertTrue(accepted)
+        assertEquals(Rejected, callbacks.receive(next, reply(id)))
+        assertMatchesOnce(next, start(next))
+    }
+
+    @Test fun a_start_during_a_disconnect_or_replacement_leaves_no_request_behind() = with(Fixture()) {
         for (end in listOf<Fixture.() -> Unit>(
             { assertTrue(callbacks.disconnected(host.connection)) },
             { callbacks.opened() },

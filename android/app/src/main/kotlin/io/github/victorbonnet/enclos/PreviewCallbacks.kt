@@ -70,7 +70,7 @@ internal class PreviewCallbacks(elapsedMs: () -> Long = SystemClock::elapsedReal
     @Synchronized
     fun receive(source: Authenticated, reply: Reply): Verdict {
         val verdict = requests.receive(source, reply)
-        if (verdict == Verdict.Matched) request = null
+        if (verdict == Verdict.Matched || reply.of == request && !requests.hasPending(reply.of)) request = null
         return verdict
     }
 
