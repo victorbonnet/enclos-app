@@ -13,16 +13,19 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     private var current: Authenticated? = null
     private var pending: Pending? = null
     private var receiving = false
+    private var generation = Any()
 
     /** Each authentication supplies a fresh session, even on the same connection. */
     @Synchronized
     fun authenticated(host: Authenticated) {
+        generation = Any()
         pending = null
         current = host.takeIf { it.supportsPreview && it.hostKey.isNotBlank() }
     }
 
     @Synchronized
     fun disconnected() {
+        generation = Any()
         pending = null
         current = null
     }
@@ -30,6 +33,7 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     @Synchronized
     fun invalidate(): Boolean {
         val hadPending = pending != null
+        if (hadPending) generation = Any()
         pending = null
         return hadPending
     }
@@ -38,12 +42,14 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     @Synchronized
     fun start(target: Target, track: UpdateTrack, timeoutMs: Long): String? {
         val host = current ?: return null
+        val generation = this.generation
         val now = elapsedMs()
-        if (now < 0 || timeoutMs <= 0 || timeoutMs > Long.MAX_VALUE - now ||
+        if (current !== host || this.generation !== generation || now < 0 || timeoutMs <= 0 || timeoutMs > Long.MAX_VALUE - now ||
             target.namedTrack != null && target.namedTrack != track
         ) return null
         val id = UUID.randomUUID().toString()
         pending = Pending(host, id, target, track, now + timeoutMs)
+        this.generation = Any()
         return id
     }
 
@@ -56,10 +62,15 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
         receiving = true
         try {
             val request = pending ?: return Verdict.Rejected
+            val generation = this.generation
             val now = elapsedMs()
-            if (pending !== request) return Verdict.Rejected
+            if (pending !== request || this.generation !== generation) return Verdict.Rejected
             val verdict = VerifiedPreview.check(request, current, source, reply, now)
-            if (verdict == Verdict.Matched || reply.of == request.requestId && now >= request.deadlineElapsedMs) pending = null
+            if (pending !== request || this.generation !== generation) return Verdict.Rejected
+            if (verdict == Verdict.Matched || current?.matches(source) == true && reply.of == request.requestId && now >= request.deadlineElapsedMs) {
+                pending = null
+                this.generation = Any()
+            }
             return verdict
         } finally {
             receiving = false

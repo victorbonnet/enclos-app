@@ -230,6 +230,47 @@ class PreviewCallbacksTest {
         assertTrue(callbacks.timedOut(newer))
     }
 
+    @Test fun an_old_session_reply_at_a_new_request_deadline_does_not_clear_its_ownership() = with(Fixture()) {
+        val current = authenticate(host.connection)
+        now = 1_000
+        val newer = start(current)
+        now = 2_000
+        assertEquals(Rejected, callbacks.receive(host, reply(newer)))
+        assertTrue(callbacks.timedOut(newer))
+    }
+
+    @Test fun a_reentrant_start_cannot_overwrite_a_newer_start() = with(Fixture()) {
+        var nested: String? = null
+        var entered = false
+        onClock = {
+            if (!entered) {
+                entered = true
+                nested = callbacks.start(host, Target.Dev, Dev, timeoutMs = 1_000)
+            }
+        }
+        assertNull(callbacks.start(host, Target.Dev, Dev, timeoutMs = 1_000))
+        assertMatchesOnce(host, checkNotNull(nested))
+    }
+
+    @Test fun reentrant_validation_cannot_consume_a_replacement_request() = with(Fixture()) {
+        var nested: String? = null
+        var entered = false
+        val sandboxes = object : AbstractList<VerifiedPreview.Sandbox>() {
+            override val size: Int
+                get() {
+                    if (!entered) {
+                        entered = true
+                        nested = start(host)
+                    }
+                    return 0
+                }
+
+            override fun get(index: Int): VerifiedPreview.Sandbox = error("empty")
+        }
+        assertEquals(Rejected, callbacks.receive(host, reply(id).copy(interrupts = Interrupts(true, sandboxes))))
+        assertMatchesOnce(host, checkNotNull(nested))
+    }
+
     @Test fun reentrant_receive_cannot_match_the_same_request_twice() = with(Fixture()) {
         var nested: VerifiedPreview.Verdict? = null
         var entered = false
