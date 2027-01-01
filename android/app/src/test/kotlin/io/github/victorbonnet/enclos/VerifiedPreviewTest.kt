@@ -146,10 +146,34 @@ class VerifiedPreviewTest {
         assertEquals(Matched, check(named, pending.copy(target = Target.Release, track = Release, deadlineElapsedMs = 300_001), now = 0))
         assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 0uL, 0))))
         assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 301uL, 0))))
-        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 1uL, -1))))
-        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 1uL, Long.MAX_VALUE - 500))))
         assertEquals(Matched, check(waiting = pending.copy(deadlineElapsedMs = 300_000), now = 0))
         assertEquals(Rejected, check(waiting = pending.copy(deadlineElapsedMs = 300_001), now = 0))
+    }
+
+    /** Only the receipt differs: 300 s from -1 would still cover the deadline, so only its sign can reject. */
+    @Test fun a_negative_receipt_time_is_rejected_even_when_its_lifetime_would_cover_the_deadline() {
+        fun received(at: Long) = dev.copy(confirm = Confirmation("opaque", 300uL, receivedElapsedMs = at))
+        for (now in listOf(0L, 9_999L)) {
+            assertEquals("now=$now", Matched, check(received(0), now = now))
+            assertEquals("now=$now", Rejected, check(received(-1), now = now))
+        }
+    }
+
+    /**
+     * The clock is at or after receipt and before the deadline, so neither can cause these rejections.
+     * They catch an expiry clamped to Long.MAX_VALUE. They cannot catch plain wrapping addition: a
+     * wrapped expiry is always before receipt, which [Confirmation.covers] rejects on its own.
+     */
+    @Test fun a_receipt_time_whose_expiry_would_overflow_is_rejected() {
+        fun received(at: Long) = dev.copy(confirm = Confirmation("opaque", 300uL, receivedElapsedMs = at))
+        val request = pending.copy(deadlineElapsedMs = Long.MAX_VALUE)
+        val last = Long.MAX_VALUE - 300_000
+        for (now in listOf(last + 1, Long.MAX_VALUE - 1)) {
+            assertEquals("now=$now", Matched, check(received(last), request, now = now))
+            assertEquals("now=$now", Rejected, check(received(last + 1), request, now = now))
+        }
+        assertEquals(Rejected, check(received(Long.MAX_VALUE - 500), request, now = Long.MAX_VALUE - 500))
+        assertEquals(Rejected, check(received(Long.MAX_VALUE - 500), request, now = Long.MAX_VALUE - 1))
     }
 
     @Test fun both_ids_must_be_bounded_and_free_of_control_characters_even_when_of_matches() {
