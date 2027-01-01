@@ -222,6 +222,28 @@ class PreviewCallbacksTest {
         }
     }
 
+    @Test fun an_old_reply_at_a_new_request_deadline_does_not_clear_its_ownership() = with(Fixture()) {
+        now = 1_000
+        val newer = start(host)
+        now = 2_000
+        assertEquals(Rejected, callbacks.receive(host, reply(id)))
+        assertTrue(callbacks.timedOut(newer))
+    }
+
+    @Test fun reentrant_receive_cannot_match_the_same_request_twice() = with(Fixture()) {
+        var nested: VerifiedPreview.Verdict? = null
+        var entered = false
+        onClock = {
+            if (!entered) {
+                entered = true
+                nested = callbacks.receive(host, reply(id))
+            }
+        }
+        assertEquals(Matched, callbacks.receive(host, reply(id)))
+        assertEquals(Rejected, nested)
+        assertEquals(Rejected, callbacks.receive(host, reply(id)))
+    }
+
     @Test fun a_timer_that_ends_after_a_late_reply_cancels_only_its_own_request() {
         with(Fixture()) {
             now = 1_500
