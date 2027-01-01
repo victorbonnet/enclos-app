@@ -113,9 +113,11 @@ class PreviewCallbacksTest {
         val overtaken = Authenticated(
             host.connection, checkNotNull(callbacks.authenticating(host.connection)), "paired-key", preview,
         )
-        val current = authenticate(host.connection)
-        val newer = start(current)
+        val currentAttempt = checkNotNull(callbacks.authenticating(host.connection))
         assertFalse(callbacks.authenticated(overtaken))
+        val current = Authenticated(host.connection, currentAttempt, "paired-key", preview)
+        assertTrue(callbacks.authenticated(current))
+        val newer = start(current)
         assertNull(callbacks.start(overtaken, Target.Dev, Dev, timeoutMs = 1_000))
         assertMatchesOnce(current, newer)
     }
