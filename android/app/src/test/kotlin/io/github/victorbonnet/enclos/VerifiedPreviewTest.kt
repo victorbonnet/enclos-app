@@ -50,6 +50,17 @@ class VerifiedPreviewTest {
         now: Long = 9_999,
     ) = VerifiedPreview.check(waiting, current, source, reply, now)
 
+    @Test fun named_tracks_match_only_before_the_recorded_elapsed_deadline() {
+        for (track in listOf(Release, Dev)) {
+            val target = if (track == Release) Target.Release else Target.Dev
+            val named = (if (track == Release) release else dev).copy(target = target, confirm = null)
+            val request = pending.copy(target = target, track = track, deadlineElapsedMs = 10_000)
+            assertEquals(track.toString(), Matched, check(named, request, now = 9_999))
+            assertEquals(track.toString(), Rejected, check(named, request, now = 10_000))
+            assertEquals(track.toString(), Rejected, check(named, request, now = -1))
+        }
+    }
+
     @Test fun followed_and_named_previews_match_only_the_requested_target_and_track() {
         for ((target, followed) in listOf(Target.Release to release, Target.Dev to dev)) {
             val request = pending.copy(track = followed.track)
@@ -135,6 +146,8 @@ class VerifiedPreviewTest {
         assertEquals(Matched, check(named, pending.copy(target = Target.Release, track = Release, deadlineElapsedMs = 300_001), now = 0))
         assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 0uL, 0))))
         assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 301uL, 0))))
+        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 1uL, -1))))
+        assertEquals(Rejected, check(dev.copy(confirm = Confirmation("opaque", 1uL, Long.MAX_VALUE - 500))))
         assertEquals(Matched, check(waiting = pending.copy(deadlineElapsedMs = 300_000), now = 0))
         assertEquals(Rejected, check(waiting = pending.copy(deadlineElapsedMs = 300_001), now = 0))
     }
