@@ -135,6 +135,20 @@ class PreviewCallbacksTest {
         assertMatchesOnce(host, id)
     }
 
+    @Test fun authentication_completion_requires_its_connection_as_well_as_its_attempt() = with(Fixture()) {
+        val attempt = checkNotNull(callbacks.authenticating(host.connection))
+        val otherConnection = Connection()
+        assertFalse(callbacks.authenticated(Authenticated(otherConnection, attempt, "paired-key", preview)))
+        val current = Authenticated(host.connection, attempt, "paired-key", preview)
+        assertTrue(callbacks.authenticated(current))
+        assertMatchesOnce(current, start(current))
+    }
+
+    @Test fun refusal_requires_the_exact_authenticated_host_identity() = with(Fixture()) {
+        assertFalse(callbacks.refused(Authenticated(host.connection, host.session, "other-key", preview), id))
+        assertMatchesOnce(host, id)
+    }
+
     @Test fun every_connection_and_authentication_gets_its_own_marker() = with(Fixture()) {
         val again = authenticate(host.connection)
         assertNotSame(host.session, again.session)
@@ -212,8 +226,14 @@ class PreviewCallbacksTest {
         with(Fixture()) {
             now = 1_500
             assertEquals(Rejected, callbacks.receive(host, reply(id)))
-            assertTrue(callbacks.timedOut(id))
             assertFalse(callbacks.timedOut(id))
+        }
+        with(Fixture()) {
+            now = 1_500
+            assertEquals(Rejected, callbacks.receive(host, reply(id)))
+            assertFalse(callbacks.timedOut(id))
+            assertFalse(callbacks.invalidated(id))
+            assertFalse(callbacks.refused(host, id))
         }
         with(Fixture()) {
             now = 1_500

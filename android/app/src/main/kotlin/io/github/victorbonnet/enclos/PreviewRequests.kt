@@ -27,8 +27,10 @@ internal class PreviewRequests(private val elapsedMs: () -> Long = SystemClock::
     }
 
     @Synchronized
-    fun invalidate() {
+    fun invalidate(): Boolean {
+        val hadPending = pending != null
         pending = null
+        return hadPending
     }
 
     /** A successful start supersedes any previous request. Returns the ID to use on the request. */

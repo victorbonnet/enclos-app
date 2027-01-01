@@ -89,8 +89,7 @@ internal class PreviewCallbacks(elapsedMs: () -> Long = SystemClock::elapsedReal
     private fun cancel(id: String): Boolean {
         if (id != request) return false
         request = null
-        requests.invalidate()
-        return true
+        return requests.invalidate()
     }
 
     private fun clear() {
