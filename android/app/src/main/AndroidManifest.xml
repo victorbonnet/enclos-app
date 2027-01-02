@@ -80,6 +80,11 @@
                 <data android:scheme="enclos" android:host="pair" />
             </intent-filter>
         </activity>
+        <!-- Design-only fixture activity; fake data, no app navigation. -->
+        <activity
+            android:name=".EmptyGroupComposerPrototypeActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
         <!-- The QR code scanner, which the library locks to landscape:
              portrait, as the rest of the app -->
         <activity
