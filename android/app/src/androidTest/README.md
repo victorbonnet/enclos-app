@@ -1,4 +1,12 @@
-# Connected FakeBridge tests
+# Instrumented tests
+
+`scripts/run-instrumented-tests.sh <output folder>` runs every class here on a
+disposable, root-capable emulator, clearing the app's data before each, as many
+classes refuse an app that holds any. The `instrumented` workflow does it each
+night and by hand, not for each pull request. `ExternalFilePickerTest` skips
+itself: it needs a driver outside the test.
+
+## Connected FakeBridge tests
 
 Run `ConnectedNeedsYouCaptureTest` on a clean disposable Android emulator with
 a root-capable image. After boot, add the FakeBridge address to the emulator's
