@@ -143,6 +143,7 @@ class AgentImages(
     private val agent: (PhotoKey) -> Agent?,
     private val hostExists: (String) -> Boolean,
 ) {
+    internal val dots = DotChoices(app.getSharedPreferences("agent-dots", Application.MODE_PRIVATE))
     val pictures = mutableStateMapOf<PhotoKey, Bitmap>()
     val busy = mutableStateMapOf<PhotoKey, String>()
     val errors = mutableStateMapOf<PhotoKey, String>()
@@ -201,7 +202,7 @@ class AgentImages(
         changes.removed.forEach(::dropPicture)
         changes.fetch.forEach { key ->
             if (pictureVersions[key] != versions[key]?.hash || pictures[key] == null) {
-                // Not the host's photo any more: the initial until the right one comes.
+                // Use the fallback avatar until the right one comes.
                 if (pictureVersions[key] != versions[key]?.hash) { pictures.remove(key); pictureVersions.remove(key) }
                 refresh(key)
             }
@@ -244,6 +245,7 @@ class AgentImages(
             return
         }
         versions.accept(key, photo, listed = true)
+        if (wrote && version != null) dots.select(key, null)
         if (version == null) { dropPicture(key); return }
         val generation = epoch(key)
         val encoded = m.optString("image")
@@ -320,6 +322,7 @@ class AgentImages(
         epochs[host] = (epochs[host] ?: 0) + 1
         pictures.keys.filter { it.host == host }.forEach { pictures.remove(it); pictureVersions.remove(it) }
         versions.forget(host)
+        dots.forget(host)
         busy.keys.filter { it.host == host }.forEach { busy.remove(it) }
         errors.keys.filter { it.host == host }.forEach { errors.remove(it) }
         requests.entries.removeAll { it.value.key.host == host }

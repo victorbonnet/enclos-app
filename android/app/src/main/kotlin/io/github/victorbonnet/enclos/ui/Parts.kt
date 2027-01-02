@@ -85,6 +85,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.victorbonnet.enclos.PhotoKey
+import io.github.victorbonnet.enclos.DotAvatar
+import io.github.victorbonnet.enclos.DotPattern
+import io.github.victorbonnet.enclos.LocalDotChoices
 
 /** Keyed by host and agent kept apart, so names shared across hosts never share pictures. */
 val LocalAgentPictures = staticCompositionLocalOf<Map<PhotoKey, Bitmap>> { emptyMap() }
@@ -135,7 +138,7 @@ fun Corners(color: Color, modifier: Modifier = Modifier, stroke: Dp = 2.dp, arm:
 }
 
 /**
- * An agent: the first letter of its name inside the mark's corners, in
+ * An agent: its picture inside the mark's corners, in
  * `accent` while its host is connected, `line-strong` otherwise. While it
  * is [working], a copy of the corners swells out of them and fades, every
  * 1.4 s; with animations off, only the corners' `accent` says so.
@@ -143,7 +146,6 @@ fun Corners(color: Color, modifier: Modifier = Modifier, stroke: Dp = 2.dp, arm:
 @Composable
 fun AgentAvatar(name: String, live: Boolean, small: Boolean = false, working: Boolean = false, photo: PhotoKey? = null) {
     val side = if (small) 32.dp else 44.dp
-    val picture = photo?.let { LocalAgentPictures.current[it] }
     val stroke = if (small) 2.dp else 2.5.dp
     Box(
         Modifier.size(side).then(if (working) Modifier.semantics { contentDescription = "$name is working" } else Modifier),
@@ -166,12 +168,8 @@ fun AgentAvatar(name: String, live: Boolean, small: Boolean = false, working: Bo
         }
         // The corners say whether the host is connected, photo or not.
         Corners(if (live || working) palette.accent else palette.lineStrong, Modifier.size(side), stroke = stroke)
-        if (picture != null) {
-            Image(
-                picture.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
-                modifier = Modifier.size(side - stroke * 4).clip(CircleShape),
-            )
-        } else Text(
+        if (photo != null) AgentPicture(photo, side - stroke * 4)
+        else Text(
             firstAgentCharacter(name).lowercase(),
             style = Type.code.copy(fontSize = if (small) 12.sp else 15.sp, fontWeight = FontWeight.SemiBold),
             color = palette.text,
@@ -192,18 +190,22 @@ fun SandboxMark(live: Boolean, side: Dp = 32.dp, tint: Color? = null) {
     }
 }
 
-/**
- * An agent's two colours: a hue from its name, so each agent keeps its own,
- * deep enough for white letters in light and dark alike.
- */
+@Composable
+internal fun AgentPicture(key: PhotoKey, side: Dp, choice: DotPattern? = LocalDotChoices.current[key]) {
+    val picture = LocalAgentPictures.current[key]
+    if (picture != null && choice == null) {
+        Image(picture.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+            modifier = Modifier.size(side).clip(CircleShape))
+    } else DotAvatar(choice ?: DotPattern.defaultFor(key), side)
+}
+
 private fun agentColors(name: String): Pair<Color, Color> {
     val hue = ((name.hashCode() % 360) + 360) % 360f
     return Color.hsl(hue, 0.42f, 0.46f) to Color.hsl((hue + 40f) % 360f, 0.48f, 0.32f)
 }
 
 /**
- * An agent: a round picture of its own two colours, a diagonal blend, with
- * the first letter of its name in white. While it is [working], a ring in
+ * A shared photo or dot avatar, with initials for unidentified speakers. While it is [working], a ring in
  * `accent` swells out of it and fades, every 1.4 s; with animations off,
  * the ring stays.
  */
@@ -238,8 +240,7 @@ fun AgentInitial(name: String, working: Boolean = false, side: Dp = 28.dp, photo
             Modifier.size(side).clip(CircleShape).background(Brush.linearGradient(listOf(from, to))),
             contentAlignment = Alignment.Center,
         ) {
-            val picture = photo?.let { LocalAgentPictures.current[it] }
-            if (picture != null) Image(picture.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(side))
+            if (photo != null) AgentPicture(photo, side)
             else Text(
                 firstAgentCharacter(name).uppercase(),
                 style = Type.name.copy(fontSize = (side.value * 0.44f).coerceAtLeast(11f).sp, fontWeight = FontWeight.SemiBold),
