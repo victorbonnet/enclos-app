@@ -84,4 +84,14 @@ class PairLinksTest {
         assertFalse("secret" in hash)
         assertEquals(hash, linkHash("enclos://pair?v=1&code=secret"))
     }
+
+    @Test fun only_an_enclos_pair_link_opens_the_pairing_screen() {
+        val view = android.content.Intent.ACTION_VIEW
+        assertEquals(true, carriesPairLink(view, "enclos", "pair"))
+        assertEquals(false, carriesPairLink(view, "enclos", "other"))
+        assertEquals(false, carriesPairLink(view, "enclos", null))
+        assertEquals(false, carriesPairLink(view, "https", "pair"))
+        assertEquals(false, carriesPairLink(android.content.Intent.ACTION_SEND, "enclos", "pair"))
+        assertEquals(false, carriesPairLink(null, "enclos", "pair"))
+    }
 }

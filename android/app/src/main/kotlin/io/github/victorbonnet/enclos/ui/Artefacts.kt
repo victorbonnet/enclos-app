@@ -250,6 +250,29 @@ private fun PageNotice(text: String) {
 }
 
 /**
+ * What a page may not do, said outright rather than left to WebView's defaults, which depend on the
+ * app's target SDK and on the WebView installed.
+ */
+@Suppress("DEPRECATION") // The file-URL and database switches: deprecated, still honoured by older WebViews.
+internal fun restrict(settings: WebSettings) = settings.run {
+    javaScriptEnabled = false
+    javaScriptCanOpenWindowsAutomatically = false
+    setSupportMultipleWindows(false)
+    domStorageEnabled = false
+    databaseEnabled = false
+    setGeolocationEnabled(false)
+    allowFileAccess = false
+    allowContentAccess = false
+    allowFileAccessFromFileURLs = false
+    allowUniversalAccessFromFileURLs = false
+    mediaPlaybackRequiresUserGesture = true
+    blockNetworkLoads = true
+    safeBrowsingEnabled = false // All content is local; no URL reputation requests.
+    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+    cacheMode = WebSettings.LOAD_NO_CACHE
+}
+
+/**
  * The only served response is the page in memory, with a CSP the document cannot
  * relax. No route in this WebView reads a file, a content provider or the network.
  */
@@ -264,15 +287,8 @@ private fun StaticPage(document: ArtefactDocument, confirm: (LinkDestination) ->
     fun page(context: Context): WebView? = runCatching {
         val webView = WebView(context)
         try { webView.apply {
+            restrict(settings)
             settings.apply {
-                javaScriptEnabled = false
-                domStorageEnabled = false
-                allowFileAccess = false
-                allowContentAccess = false
-                blockNetworkLoads = true
-                safeBrowsingEnabled = false // All content is local; no URL reputation requests.
-                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-                cacheMode = WebSettings.LOAD_NO_CACHE
                 builtInZoomControls = true
                 displayZoomControls = false
                 useWideViewPort = true

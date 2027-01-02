@@ -27,18 +27,22 @@ data class Host(
     val pushKeyWrapped: ByteArray,
 )
 
-/** The paired hosts, in the app's private preferences. Nothing here is usable without the keystore. */
+/**
+ * The paired hosts, in the app's private preferences. Nothing here is usable without the keystore.
+ * Each change reads the list and writes it whole, and pairing, forgetting and an arriving push do so
+ * on their own threads, with a [Hosts] each: one lock for all of them, so no change undoes another.
+ */
 class Hosts(context: Context) {
     private val prefs = context.getSharedPreferences("hosts", Context.MODE_PRIVATE)
 
-    fun all(): List<Host> {
+    fun all(): List<Host> = synchronized(lock) {
         val (hosts, migrated) = decodeHosts(prefs.getString("hosts", null) ?: "[]", Keys::wrap)
         if (migrated) save(hosts)
-        return hosts
+        hosts
     }
 
     /** Keeps [host], in place of the host of the same name if one is paired. */
-    fun add(host: Host) {
+    fun add(host: Host) = synchronized(lock) {
         save(all().filter { it.name != host.name } + host)
     }
 
@@ -47,8 +51,12 @@ class Hosts(context: Context) {
         prefs.edit().putString("hosts", encodeHosts(hosts)).commit()
     }
 
-    fun remove(name: String) {
+    fun remove(name: String) = synchronized(lock) {
         save(all().filter { it.name != name })
+    }
+
+    private companion object {
+        val lock = Any()
     }
 }
 

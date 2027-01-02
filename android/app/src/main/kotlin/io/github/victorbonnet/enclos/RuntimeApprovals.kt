@@ -84,6 +84,9 @@ data class RuntimeApprovalDefinition(
     /** Whether the command holds a character outside ASCII, which may look like another. */
     val outsideAscii: Boolean get() = command.any { it.code > 0x7F }
 
+    /** Whether a pattern shown as what a grant covers holds one. */
+    val patternsOutsideAscii: Boolean get() = patterns.any { pattern -> pattern.any { it.code > 0x7F } }
+
     fun validate() {
         require(questionTextValid(command) && questionTextValid(reason)) { "An approval must show its complete command and reason." }
         require(Visible.revealed(command).toByteArray(Charsets.UTF_8).size <= 24 * 1024) { "The command is too long to show in full." }

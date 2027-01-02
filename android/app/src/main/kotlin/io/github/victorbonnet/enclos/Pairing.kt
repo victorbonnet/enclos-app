@@ -33,6 +33,9 @@ fun shownAddress(url: String): String {
     return if (uri.port == -1) host else "$host:${uri.port}"
 }
 
+/** The length of the key a bridge seals notification previews with (enclos-protocol's `preview` module). */
+internal const val PUSH_KEY_BYTES = 32
+
 /** What a pairing needs of the key store: [Keys] on a phone, a fake in tests. */
 interface PairingKeys {
     fun newDeviceKey(alias: String)
@@ -69,16 +72,20 @@ class PairingAttempt(
         }
     }
 
-    /** The host [accepted] (`pair.accepted`) makes; throws when a field is missing. */
-    fun host(accepted: JSONObject, noisePrivate: ByteArray): Host = Host(
-        name = name,
-        url = url,
-        bridgeKey = bridgeKey,
-        deviceId = accepted.getString("device"),
-        noiseKeyWrapped = keys.wrap(noisePrivate),
-        keyAlias = alias,
-        pushKeyWrapped = keys.wrap(decode(accepted.getString("push_key"))),
-    )
+    /** The host [accepted] (`pair.accepted`) makes; throws when a field is missing or the push key could open no preview. */
+    fun host(accepted: JSONObject, noisePrivate: ByteArray): Host {
+        val pushKey = decode(accepted.getString("push_key"))
+        require(pushKey.size == PUSH_KEY_BYTES) { "the host sent a notification key of ${pushKey.size} bytes, not $PUSH_KEY_BYTES" }
+        return Host(
+            name = name,
+            url = url,
+            bridgeKey = bridgeKey,
+            deviceId = accepted.getString("device"),
+            noiseKeyWrapped = keys.wrap(noisePrivate),
+            keyAlias = alias,
+            pushKeyWrapped = keys.wrap(pushKey),
+        )
+    }
 
     /** The host was saved: the device key stays, and the replaced pairing's key goes. */
     fun kept() {
