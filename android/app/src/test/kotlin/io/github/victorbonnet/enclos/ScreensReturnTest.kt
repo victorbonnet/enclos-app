@@ -606,6 +606,30 @@ class ScreensReturnTest {
     }
 
     @Test
+    fun an_agent_name_in_the_search_field_is_not_a_row_when_no_archived_conversation_matches() {
+        val model = fixture(archived = count - 1)
+        try {
+            show(model)
+            compose.onNodeWithContentDescription("Conversation filters").performClick()
+            compose.onNodeWithText("Archived conversations").performClick()
+            compose.waitForIdle()
+            assertTrue("the archived list is not populated", rows().size > 1)
+
+            val field = "Search archived conversations"
+            val query = "Agent $count"
+            compose.onNodeWithContentDescription(field).performTextInput(query)
+            // The list is also empty while the search is pending.
+            compose.waitUntil(10_000L) {
+                compose.onAllNodesWithText("No conversation matches.").fetchSemanticsNodes().isNotEmpty()
+            }
+            assertQuery(field, query)
+            assertEquals(emptySet<String>(), rows().keys)
+        } finally {
+            model.endFixture()
+        }
+    }
+
+    @Test
     fun the_search_and_the_archived_choice_are_still_what_they_were() {
         val model = fixture(archived = 2)
         try {
