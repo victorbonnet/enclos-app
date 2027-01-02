@@ -585,8 +585,7 @@ class ScreensReturnTest {
             compose.onNodeWithContentDescription("Conversation filters").performClick()
             compose.onNodeWithText("Archived conversations").performClick()
             compose.waitForIdle()
-            compose.onNodeWithContentDescription("Search archived conversations").performTextInput("Agent 1")
-            compose.waitForIdle()
+            search("Search archived conversations", "Agent 1")
 
             open("Agent 1")
             back()
