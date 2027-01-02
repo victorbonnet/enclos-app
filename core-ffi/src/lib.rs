@@ -486,4 +486,347 @@ mod tests {
         assert_eq!((read.host.as_str(), read.code.len()), ("mac", 16));
         assert!(parse_pair_link("https://example.com".into()).is_err());
     }
+
+    /// The pinned crate's verified host update previews, read with its own
+    /// codec from synthetic wire text (enclos docs/protocol.md, Verified
+    /// previews). The app has no transport for them: these tests open no
+    /// connection and say nothing of what the app does with a reply.
+    mod verified_previews {
+        use super::announced_capabilities;
+        use enclos_protocol::device::host_update_v1::{self, Confirm, Track};
+        use enclos_protocol::device::{
+            FromDevice, HOST_UPDATE_VERIFIED_PREVIEW_V1, ToDevice, decode_from_device,
+            decode_to_device,
+        };
+        use enclos_protocol::host_update_verified::{
+            Platform, Target, VerifiedPreviewRequest, VerifiedPreviewed,
+        };
+        use enclos_protocol::plugin::{Capability, ErrorCode};
+        use enclos_protocol::{DecodeError, Envelope, MessageId, encode_line};
+
+        const SHA256: &str = "6612aaa38c8211eea884c4b6f40296ce73600597b24a7fbbe81485b87809b721";
+        const COMMIT: &str = "ed08350c91d916e9ebc18cb789b76c59b6cff756";
+        const CONFIRM: &str = r#","confirm":{"preview":"opaque","expires_in":300}"#;
+
+        fn request(id: &str, target: Target) -> Envelope<FromDevice> {
+            Envelope::new(
+                MessageId::new(id).unwrap(),
+                FromDevice::HostUpdateVerifiedPreview(VerifiedPreviewRequest { target }),
+            )
+        }
+
+        /// A reply to `req-1`, its fields in the order the crate writes them.
+        fn reply(target: &str, track: &str, confirm: &str) -> String {
+            let tag = if track == "dev" { "dev-498" } else { "v0.9.0" };
+            format!(
+                r#"{{"v":1,"id":"reply-1","type":"host.update.verified_previewed","of":"req-1","target":"{target}","track":"{track}","tag":"{tag}","installed":497,"offered":498,"interrupts":{{"bridge":true,"sandboxes":[{{"sandbox":"home","services":3}}]}},"archive":{{"sha256":"{SHA256}","commit":"{COMMIT}","workflow":"{track}","platform":"x86_64-unknown-linux-musl"}}{confirm}}}"#
+            )
+        }
+
+        fn changed(text: &str, from: &str, to: &str) -> String {
+            let changed = text.replacen(from, to, 1);
+            assert_ne!(changed, text, "the fixture holds {from}");
+            changed
+        }
+
+        /// The device's rule for a reply, over the crate's typed fields: it
+        /// answers `waiting` only when `of` and `target` are both that
+        /// request's. The protocol states the rule and the crate has no
+        /// function for it, so a transport must apply it itself. This copy
+        /// shows that the decoded fields suffice, not that the app does so.
+        fn answer_to(waiting: &Envelope<FromDevice>, reply: &str) -> Option<VerifiedPreviewed> {
+            let FromDevice::HostUpdateVerifiedPreview(asked) = &waiting.body else {
+                return None;
+            };
+            match decode_to_device(reply.as_bytes()).ok()?.body {
+                ToDevice::HostUpdateVerifiedPreviewed(body)
+                    if body.of == waiting.id && body.target == asked.target =>
+                {
+                    Some(body)
+                }
+                _ => None,
+            }
+        }
+
+        /// The one way from a verified preview to an action: its token, moved
+        /// into a `host.update.confirm`.
+        fn confirmation(answer: Option<VerifiedPreviewed>) -> Option<Envelope<FromDevice>> {
+            let preview = answer?.confirm?.preview;
+            Some(Envelope::new(
+                MessageId::new("op-1").unwrap(),
+                FromDevice::HostUpdateConfirm(Confirm { preview }),
+            ))
+        }
+
+        #[test]
+        fn release_and_dev_replies_are_facts_that_confirm_nothing() {
+            for (word, target, track) in [
+                ("release", Target::Release, Track::Release),
+                ("dev", Target::Dev, Track::Dev),
+            ] {
+                let asked = request("req-1", target);
+                let line = format!(
+                    r#"{{"v":1,"id":"req-1","type":"host.update.verified_preview","target":"{word}"}}"#
+                );
+                assert_eq!(encode_line(&asked), format!("{line}\n").as_bytes());
+                assert_eq!(decode_from_device(line.as_bytes()).unwrap(), asked);
+
+                let facts = reply(word, word, "");
+                let read = decode_to_device(facts.as_bytes()).unwrap();
+                assert_eq!(encode_line(&read), format!("{facts}\n").as_bytes());
+                let body = answer_to(&asked, &facts).expect("the reply to the request");
+                assert_eq!((body.track, body.archive.workflow), (track, track));
+                assert_eq!((body.installed, body.offered), (497, 498));
+                assert_eq!(body.archive.sha256, SHA256);
+                assert_eq!(body.archive.commit, COMMIT);
+                assert_eq!(body.archive.platform, Platform::LinuxX86_64);
+                assert_eq!(body.confirm, None, "{word}");
+                assert_eq!(confirmation(Some(body)), None, "{word}");
+
+                // A token put in such a reply is refused with the reply.
+                let armed = reply(word, word, CONFIRM);
+                assert!(
+                    matches!(
+                        decode_to_device(armed.as_bytes()),
+                        Err(DecodeError::Bad { id: Some(id), reason })
+                            if id == "reply-1" && reason.contains("can be confirmed")
+                    ),
+                    "{word}"
+                );
+                assert_eq!(confirmation(answer_to(&asked, &armed)), None, "{word}");
+            }
+        }
+
+        #[test]
+        fn a_followed_reply_confirms_with_its_token_and_nothing_else() {
+            let asked = request("req-1", Target::Followed);
+            for (word, track) in [("release", Track::Release), ("dev", Track::Dev)] {
+                let body = answer_to(&asked, &reply("followed", word, CONFIRM)).unwrap();
+                assert_eq!(body.track, track);
+                assert_eq!(body.confirm.as_ref().unwrap().expires_in, 300);
+                let confirm = confirmation(Some(body)).expect("a confirmation");
+                let line = encode_line(&confirm);
+                assert_eq!(
+                    line,
+                    b"{\"v\":1,\"id\":\"op-1\",\"type\":\"host.update.confirm\",\"preview\":\"opaque\"}\n"
+                );
+                assert_eq!(decode_from_device(&line).unwrap(), confirm);
+
+                // Without its token it is no reply at all, not a facts-only one.
+                let bare = reply("followed", word, "");
+                assert!(
+                    matches!(
+                        decode_to_device(bare.as_bytes()),
+                        Err(DecodeError::Bad { reason, .. }) if reason.contains("can be confirmed")
+                    ),
+                    "{word}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_host_offers_verified_previews_only_by_the_exact_word() {
+            let offered = |capabilities: &str| {
+                let text = format!(
+                    r#"{{"v":1,"id":"m-1","type":"authenticated","person":"owner@example.com"{capabilities}}}"#
+                );
+                let ToDevice::Authenticated { capabilities, .. } =
+                    decode_to_device(text.as_bytes()).unwrap().body
+                else {
+                    panic!("an authenticated");
+                };
+                capabilities
+                    .iter()
+                    .any(|word| word == HOST_UPDATE_VERIFIED_PREVIEW_V1)
+            };
+            assert!(offered(
+                r#","capabilities":["host.update","host.update.verified_preview.v1"]"#
+            ));
+            // Earlier hosts, and one of a later version alone.
+            for capabilities in [
+                "",
+                r#","capabilities":[]"#,
+                r#","capabilities":["host.update","host.update.track_preview"]"#,
+                r#","capabilities":["host.update.verified_preview"]"#,
+                r#","capabilities":["host.update.verified_preview.v2"]"#,
+            ] {
+                assert!(!offered(capabilities), "{capabilities}");
+            }
+        }
+
+        /// Until the app has a transport that reads the replies, its `auth`
+        /// must not ask for them.
+        #[test]
+        fn the_crate_knows_the_device_word_and_the_app_does_not_announce_it() {
+            let named = |word: &str| {
+                let auth = format!(
+                    r#"{{"v":1,"id":"a-1","type":"auth","device":"d-1","sig":"c2ln","capabilities":["{word}"]}}"#
+                );
+                let FromDevice::Auth { capabilities, .. } =
+                    decode_from_device(auth.as_bytes()).unwrap().body
+                else {
+                    panic!("an auth");
+                };
+                capabilities
+            };
+            assert_eq!(
+                named(HOST_UPDATE_VERIFIED_PREVIEW_V1),
+                [Capability::HostUpdateVerifiedPreviewV1]
+            );
+            assert_eq!(
+                named("host.update.verified_preview.v2"),
+                [Capability::Unknown]
+            );
+            assert!(
+                !announced_capabilities()
+                    .iter()
+                    .any(|word| word == HOST_UPDATE_VERIFIED_PREVIEW_V1)
+            );
+        }
+
+        #[test]
+        fn what_an_earlier_host_answers_is_no_verified_preview() {
+            let asked = request("req-1", Target::Followed);
+            let unknown = r#"{"v":1,"id":"reply-1","type":"error","of":"req-1","code":"unknown_type","message":"unknown type"}"#;
+            let ToDevice::Error(error) = decode_to_device(unknown.as_bytes()).unwrap().body else {
+                panic!("an error");
+            };
+            assert_eq!(error.of, Some(asked.id.clone()));
+            assert_eq!(error.code, ErrorCode::UnknownType);
+
+            // Each reads as its own type. The first holds a version 1 token,
+            // which must not pass for one whose archive facts were shown.
+            for earlier in [
+                r#"{"v":1,"id":"reply-1","type":"host.update.previewed","of":"req-1","preview":"opaque","expires_in":300,"track":"dev","tag":"dev-498","installed":497,"offered":498,"interrupts":{"bridge":true,"sandboxes":[]}}"#,
+                r#"{"v":1,"id":"reply-1","type":"host.update.track_previewed","of":"req-1","track":"dev","tag":"dev-498","installed":497,"offered":498,"interrupts":{"bridge":true,"sandboxes":[]}}"#,
+                r#"{"v":1,"id":"reply-1","type":"host.update.up_to_date","of":"req-1","track":"dev","installed":498,"newest":"dev-498"}"#,
+                r#"{"v":1,"id":"reply-1","type":"host.update.preview_refused","of":"req-1","reason":"unsupported"}"#,
+                unknown,
+            ] {
+                assert!(decode_to_device(earlier.as_bytes()).is_ok(), "{earlier}");
+                assert_eq!(answer_to(&asked, earlier), None, "{earlier}");
+                assert_eq!(confirmation(answer_to(&asked, earlier)), None, "{earlier}");
+            }
+
+            // Version 1's own reader takes neither new message.
+            let line = encode_line(&asked);
+            assert!(matches!(
+                host_update_v1::decode_request(&line),
+                Err(DecodeError::UnknownType { id: Some(id), .. }) if id == "req-1"
+            ));
+            assert!(matches!(
+                host_update_v1::decode_response(reply("followed", "dev", CONFIRM).as_bytes()),
+                Err(DecodeError::UnknownType { id: Some(id), .. }) if id == "reply-1"
+            ));
+        }
+
+        /// Each reply decodes: only its `of` and `target` say that it is not
+        /// the one waited for.
+        #[test]
+        fn a_reply_to_another_request_or_target_confirms_nothing() {
+            let followed = reply("followed", "dev", CONFIRM);
+            let asked = request("req-1", Target::Followed);
+            assert!(confirmation(answer_to(&asked, &followed)).is_some());
+
+            for (what, waiting, text) in [
+                (
+                    "a stale reply, to the request before",
+                    request("req-2", Target::Followed),
+                    followed.clone(),
+                ),
+                (
+                    "a reply whose own id is the request's",
+                    request("reply-1", Target::Followed),
+                    followed.clone(),
+                ),
+                (
+                    "a reply to a request never sent",
+                    request("req-1", Target::Followed),
+                    changed(&followed, r#""of":"req-1""#, r#""of":"REQ-1""#),
+                ),
+                (
+                    "the followed track, for a named one",
+                    request("req-1", Target::Dev),
+                    followed.clone(),
+                ),
+                (
+                    "a named track, for the followed one",
+                    request("req-1", Target::Followed),
+                    reply("dev", "dev", ""),
+                ),
+                (
+                    "the other named track",
+                    request("req-1", Target::Release),
+                    reply("dev", "dev", ""),
+                ),
+            ] {
+                assert!(decode_to_device(text.as_bytes()).is_ok(), "{what}");
+                assert_eq!(answer_to(&waiting, &text), None, "{what}");
+                assert_eq!(confirmation(answer_to(&waiting, &text)), None, "{what}");
+            }
+        }
+
+        /// Each starts from a reply that confirms, with one thing changed.
+        #[test]
+        fn a_malformed_or_contradictory_reply_confirms_nothing() {
+            let asked = request("req-1", Target::Followed);
+            let followed = reply("followed", "dev", CONFIRM);
+            assert!(confirmation(answer_to(&asked, &followed)).is_some());
+
+            let long = format!(r#""preview":"{}""#, "p".repeat(257));
+            let short = format!(r#""sha256":"{}""#, &SHA256[1..]);
+            let digest = format!(r#""sha256":"{SHA256}""#);
+            for (from, to) in [
+                // Facts that are not of one build.
+                (r#""target":"followed""#, r#""target":"dev""#),
+                (r#""target":"followed""#, r#""target":"release""#),
+                (r#""track":"dev""#, r#""track":"release""#),
+                (r#""workflow":"dev""#, r#""workflow":"release""#),
+                (r#""tag":"dev-498""#, r#""tag":"dev-499""#),
+                (r#""offered":498"#, r#""offered":497"#),
+                // Fields missing, repeated, unknown or of another shape.
+                (r#""of":"req-1","#, ""),
+                (r#""of":"req-1""#, r#""of":"""#),
+                (r#""of":"req-1""#, r#""of":"req-0","of":"req-1""#),
+                (
+                    r#""target":"followed""#,
+                    r#""target":"dev","target":"followed""#,
+                ),
+                (r#""target":"followed""#, r#""target":null"#),
+                (r#""track":"dev""#, r#""track":"dev","notes":"x""#),
+                (digest.as_str(), short.as_str()),
+                (r#""expires_in":300"#, r#""expires_in":1,"expires_in":300"#),
+                (r#""expires_in":300"#, r#""expires_in":-1"#),
+                (r#","expires_in":300"#, ""),
+                (r#""preview":"opaque""#, r#""preview":" ""#),
+                (r#""preview":"opaque""#, long.as_str()),
+                (CONFIRM, r#","confirm":null"#),
+                (CONFIRM, r#","confirm":["opaque",300]"#),
+            ] {
+                let text = changed(&followed, from, to);
+                assert!(
+                    matches!(
+                        decode_to_device(text.as_bytes()),
+                        Err(DecodeError::Bad { id: Some(id), .. }) if id == "reply-1"
+                    ),
+                    "{to}"
+                );
+                assert_eq!(confirmation(answer_to(&asked, &text)), None, "{to}");
+            }
+
+            let later = changed(&followed, r#""v":1"#, r#""v":2"#);
+            assert!(matches!(
+                decode_to_device(later.as_bytes()),
+                Err(DecodeError::Version { v: 2, .. })
+            ));
+            let cut = &followed[..followed.len() - 1];
+            assert!(matches!(
+                decode_to_device(cut.as_bytes()),
+                Err(DecodeError::NotJson(_))
+            ));
+            for text in [later.as_str(), cut] {
+                assert_eq!(confirmation(answer_to(&asked, text)), None);
+            }
+        }
+    }
 }
