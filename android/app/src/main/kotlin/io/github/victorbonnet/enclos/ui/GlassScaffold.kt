@@ -91,8 +91,9 @@ fun GlassScaffold(
             bottom = (if (bottomBar.isEmpty()) insets.getBottom(this) else bottomHeight + fade).toDp(),
         )
         val body = subcompose(Slot.Body) {
+            val bodyColor = palette.bg
             Box(
-                Modifier.fillMaxSize().then(if (seen != null) Modifier.drawWithContent {
+                Modifier.fillMaxSize().drawBehind { drawRect(bodyColor) }.then(if (seen != null) Modifier.drawWithContent {
                     seen.record { this@drawWithContent.drawContent() }
                     drawLayer(seen)
                 } else Modifier),
