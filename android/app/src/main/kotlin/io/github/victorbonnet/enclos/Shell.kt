@@ -952,14 +952,6 @@ fun GroupRefused(why: String, back: () -> Unit) {
 }
 
 /**
- * What a new conversation's screen made with an earlier tap whose message
- * did not go: the group (by its members and name) or the draft (by its
- * agent), reused by the next tap, so a failed send makes no second group on
- * the host, nor another draft on the phone.
- */
-private data class Made(val key: String, val id: String)
-
-/**
  * A new conversation: the agent it is with, picked from a chip at the top
  * (the one most recently active first), its card in the middle, and the
  * field. The first message starts the conversation, which then opens. The
@@ -972,20 +964,32 @@ private data class Made(val key: String, val id: String)
 fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, startWith: String? = null, initial: String = "") {
     val p = palette
     val agents = model.agents.sortedByDescending { model.lastAt(it.address) ?: 0L }
-    var chosen by remember { mutableStateOf(if (startWith != null) agents.firstOrNull { it.address == startWith } else agents.firstOrNull()) }
-    var text by remember { mutableStateOf(initial) }
-    // Why the last send did not go, until the person writes again.
-    var notSent by remember { mutableStateOf<String?>(null) }
+    var address by rememberSaveable(startWith) { mutableStateOf(startWith) }
+    if (address == null && agents.isNotEmpty()) address = agents.first().address
+    val chosen = agents.firstOrNull { it.address == address }
     var picking by remember { mutableStateOf(false) }
     // A group: the agents ticked, of one sandbox of one host.
     var grouping by remember { mutableStateOf(false) }
     val members = remember { androidx.compose.runtime.mutableStateListOf<Agent>() }
     var name by remember { mutableStateOf("") }
-    var madeGroup by remember { mutableStateOf<Made?>(null) }
-    var madeDraft by remember { mutableStateOf<Made?>(null) }
-    // Left without a message sent: the draft goes (a group stays, as the bridge made it).
-    val draftNow by androidx.compose.runtime.rememberUpdatedState(madeDraft)
-    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { draftNow?.let { model.dropDraft(it.id) } } }
+    val direct = chosen.takeUnless { grouping }
+    var draft by remember(model, direct?.address, model.ready) { mutableStateOf(direct?.let(model::newChatDraft)) }
+    androidx.compose.runtime.DisposableEffect(model, direct?.address, model.ready) {
+        onDispose { draft?.let(model::dropDraft) }
+    }
+    fun draftFor(agent: Agent): String = draft ?: model.startDraft(agent).also { draft = it }
+    val selected = members.toList()
+    // Keep the field attached if the group is confirmed after its message failed to go.
+    var startedGroup by remember(selected) { mutableStateOf<String?>(null) }
+    val groupDraft = if (grouping) {
+        startedGroup?.takeIf { id -> model.conversations.any { it.id == id && it.group } }
+            ?: model.groupDraft(selected)
+    } else null
+    var notSent by remember(model, model.ready, direct?.address, selected, initial) {
+        val conflict = direct?.address == startWith && initial.isNotEmpty() && draft != null &&
+            !model.unsent[draft].isNullOrEmpty() && model.unsent[draft] != initial
+        mutableStateOf(if (conflict) QUESTION_NOT_ADDED else null)
+    }
     val canGroup = agents.groupBy { it.host to it.sandbox }.values.any { it.size >= 2 }
     GlassScaffold(
         insets = WindowInsets.ime.union(WindowInsets.navigationBars),
@@ -993,7 +997,7 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
         AppBar {
             IconButton(Glyphs.clear, "Close", back)
             Box {
-                val agent = chosen?.let { selected -> model.agents.firstOrNull { it.address == selected.address } }
+                val agent = chosen
                 Row(
                     Modifier.clip(Shapes.pill).border(1.dp, p.line, Shapes.pill)
                         .clickable(onClickLabel = "Choose the agent", enabled = agents.size > 1) { picking = true }
@@ -1044,7 +1048,7 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
                                 }
                             },
                             onClick = {
-                                chosen = a
+                                address = a.address
                                 grouping = false
                                 picking = false
                             },
@@ -1058,10 +1062,19 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
         val agent = if (grouping) members.firstOrNull() else chosen
         val live = agent != null && model.connected(agent.host)
         val enough = !grouping || members.size in 2..6
+        val text = when {
+            grouping -> model.unsent[groupDraft].orEmpty()
+            draft != null -> model.unsent[draft].orEmpty()
+            direct?.address == startWith -> initial
+            else -> ""
+        }
         Composer(
             text,
             {
-                text = it
+                if (groupDraft != null) {
+                    model.outgoing.write(groupDraft, it)
+                } else if (grouping) model.writeGroupDraft(selected, it)
+                else if (agent != null) model.outgoing.write(draftFor(agent), it)
                 notSent = null
             },
             if (grouping) "Message the group, @ to address" else "Message ${agent?.let { model.agentLabel(it.address) } ?: ""}".trim(),
@@ -1070,28 +1083,22 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
                 notSent != null -> notSent
                 agent != null && !live -> "Not connected to ${agent.host}: send once it's back."
                 !enough -> "Tick two to six agents of one sandbox."
-                grouping && madeGroup != null -> model.refusedGroups[madeGroup?.id]?.let { "The group was not started: $it" }
+                groupDraft != null -> model.refusedGroups[groupDraft]?.let { "The group was not started: $it" }
+                    ?: model.outgoing.notSent[groupDraft]?.let(::notSentNotice)
                 else -> null
             },
         ) {
             if (agent == null || !model.connected(agent.host)) return@Composer
             if (grouping) {
-                val key = members.joinToString(",") { it.address } + "|" + name.trim()
-                // The group an earlier tap made, while it stands for the same members and name.
-                val id = madeGroup?.takeIf { m -> m.key == key && model.conversations.any { it.id == m.id } }?.id
-                    ?: model.newGroup(members.toList(), name)?.also { madeGroup = Made(key, it) }
-                    ?: return@Composer
-                val group = model.conversations.firstOrNull { it.id == id } ?: return@Composer
-                notSent = model.send(group, text.trim())
+                val id = groupDraft ?: return@Composer
+                startedGroup = id
+                notSent = model.sendGroup(id, name, text.trim())
                 if (notSent == null) opened(id)
                 return@Composer
             }
-            // The draft an earlier tap made, while the agent is the same; another agent's goes.
-            val id = madeDraft?.takeIf { m -> m.key == agent.address && model.conversations.any { it.id == m.id } }?.id
-                ?: model.newConversation(agent).also { made ->
-                    madeDraft?.let { model.dropDraft(it.id) }
-                    madeDraft = Made(agent.address, made)
-                }
+            // Only a deliberate Send makes an untouched Ask why question a kept draft.
+            if (draft == null) model.outgoing.write(draftFor(agent), text)
+            val id = draftFor(agent)
             val started = model.conversations.firstOrNull { it.id == id } ?: return@Composer
             notSent = model.send(started, text.trim())
             if (notSent == null) opened(id)
@@ -1101,7 +1108,7 @@ fun NewChatScreen(model: AppModel, back: () -> Unit, opened: (String) -> Unit, s
         if (grouping) {
             GroupPicker(agents, members, name, { name = it }, room, Modifier.fillMaxSize())
         } else Box(Modifier.fillMaxSize().padding(room), contentAlignment = Alignment.Center) {
-            val agent = chosen?.let { selected -> model.agents.firstOrNull { it.address == selected.address } }
+            val agent = chosen
             if (agent == null) {
                 Text("No agent yet: pair a host, or wait for it to list its agents.", style = Type.small, color = p.textMuted, modifier = Modifier.padding(24.dp))
             } else {

@@ -168,13 +168,12 @@ class HeldTaskAnswerPanelTest {
         compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("Kept in memory")
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Kept in memory").assertExists()
-        compose.onNodeWithText("Not sent. Kept temporarily in this app.").assertExists()
-        compose.onNodeWithText("It may be lost if Android closes the app.").assertExists()
+        compose.onNodeWithText("Not sent. Kept on this phone.").assertExists()
         // The model ended (Android closed the app) while the saved state stayed: the text is gone.
         compose.runOnIdle { current = client(written) }
         restoration.emulateSavedInstanceStateRestore()
         compose.onNodeWithText("Kept in memory").assertDoesNotExist()
-        compose.onNodeWithText("Not sent. Kept temporarily in this app.").assertDoesNotExist()
+        compose.onNodeWithText("Not sent. Kept on this phone.").assertDoesNotExist()
         assertTrue(sent.isEmpty())
     }
 
@@ -184,15 +183,15 @@ class HeldTaskAnswerPanelTest {
         show(client, written)
         compose.onNodeWithText("Answer in your own words").performScrollTo().performClick()
         compose.onNode(hasSetTextAction()).performScrollTo().performTextInput("Wait for Monday")
-        compose.onNodeWithText("Not sent. Kept temporarily in this app.").assertExists()
+        compose.onNodeWithText("Not sent. Kept on this phone.").assertExists()
         compose.onNodeWithText("Send").performScrollTo().performClick()
         compose.runOnIdle {
             online = false
             client.ended("mac")
         }
         compose.onNodeWithText("Wait for Monday").assertExists()
-        compose.onNodeWithText("Kept temporarily in this app.").assertExists()
-        compose.onNodeWithText("Not sent. Kept temporarily in this app.").assertDoesNotExist()
+        compose.onNodeWithText("Kept on this phone.").assertExists()
+        compose.onNodeWithText("Not sent. Kept on this phone.").assertDoesNotExist()
         assertEquals(1, sent.size)
     }
 
@@ -215,7 +214,7 @@ class HeldTaskAnswerPanelTest {
         compose.onNodeWithText("Use text in Your answer").performScrollTo().assertIsEnabled().performClick()
         assertTrue("using earlier text sends nothing", sent.isEmpty())
         compose.onNodeWithText("Earlier text · read-only").assertDoesNotExist()
-        compose.onNodeWithText("Not sent. Kept temporarily in this app.").assertExists()
+        compose.onNodeWithText("Not sent. Kept on this phone.").assertExists()
         compose.onNodeWithText("Send").performScrollTo().assertIsEnabled().performClick()
         assertEquals(HeldTaskAnswer.Text("Wait for Monday"), sent.single().answer)
         assertEquals(2L, sent.single().card.revision)

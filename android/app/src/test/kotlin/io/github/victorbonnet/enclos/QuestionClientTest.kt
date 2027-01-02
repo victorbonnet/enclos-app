@@ -329,4 +329,46 @@ class QuestionClientTest {
         assertFalse(client.closed[q.key] == true)
     }
 
+    @Test fun an_unsent_answer_outlives_its_card_and_stays_with_its_host_and_question() {
+        val f = Fixture(); f.ready(question)
+        val other = question.copy(id = "q-2"); f.client.merge(other)
+        val typed = QuestionSelection().chooseOther().copy(text = "Half a sen")
+        f.client.edit(question, typed)
+        // Nothing holds it but the client: a card composed again reads the same.
+        assertEquals(typed, f.client.draftFor(question))
+        assertEquals(QuestionSelection(), f.client.draftFor(other))
+        assertEquals(QuestionSelection(), f.client.draftFor(question.copy(host = "pi")))
+        f.client.ended("mac")
+        assertEquals("a lost connection keeps it", typed, f.client.draftFor(question))
+        f.client.edit(question, QuestionSelection())
+        assertEquals(QuestionSelection(), f.client.draftFor(question))
+        assertTrue("typing sends nothing", f.sent.isEmpty())
+    }
+
+    @Test fun a_refused_or_doubted_answer_keeps_its_draft_and_a_settled_question_drops_it() {
+        val f = Fixture(); f.ready(question)
+        val typed = QuestionSelection().chooseOther().copy(text = "Neither")
+        f.client.edit(question, typed)
+        val refused = f.client.submit(question, typed.answer(question)!!)!!
+        assertEquals("sent, not confirmed yet", typed, f.client.draftFor(question))
+        assertTrue(f.client.failure("mac", refused, "Busy", "conflict"))
+        assertEquals(typed, f.client.draftFor(question))
+        val request = f.client.submit(question, typed.answer(question)!!)!!
+        assertTrue(f.client.result("mac", request, question.copy(state = QuestionState.Answered, revision = 1, answer = QuestionAnswer.Text("Neither"))))
+        assertEquals(QuestionSelection(), f.client.draftFor(question))
+        // A settled question takes no new draft.
+        f.client.edit(question, typed)
+        assertEquals(QuestionSelection(), f.client.draftFor(question))
+    }
+
+    @Test fun a_draft_goes_with_its_conversation_and_its_host() {
+        val typed = QuestionSelection(text = "Half")
+        for (forget in listOf<(QuestionClient) -> Unit>({ it.forgetConversation("mac", "c-1") }, { it.forget("mac") })) {
+            val f = Fixture(); f.ready(question)
+            f.client.edit(question, typed)
+            forget(f.client)
+            f.ready(question)
+            assertEquals(QuestionSelection(), f.client.draftFor(question))
+        }
+    }
 }

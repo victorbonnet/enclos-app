@@ -407,6 +407,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             }
         }
     }
+    /** The text the person wrote and has not seen confirmed, kept across the app's own end ([KeptText]). */
+    private val keptText = KeptText(application.getSharedPreferences("unsent-text", Context.MODE_PRIVATE)) { write -> saving.execute(write) }
     val approvals = mutableStateMapOf<String, PolicyRequest>()
     val approvalsFresh = mutableStateMapOf<String, Boolean>()
     val pendingApprovalActions = mutableStateMapOf<String, PendingPolicyRequestAction>()
@@ -523,6 +525,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         dropped = { why -> android.util.Log.d("enclos", "question not shown: $why") },
         closeSupported = { host -> hostSupports(host, "question.close") },
         sendClose = { question, id -> connections[question.host]?.send(message("question.close", "question" to question.id, "revision" to question.revision).put("id", id)) == true },
+        keep = { key, answer -> keptText.answer(key, answer) },
+        commitAnswer = { keptText.commitAnswer(it) },
     )
     /** Quiet held decisions of hosts that project them (enclos ADR 0080): each agent's status, and each card's gate. */
     val quietDecisions = QuietDecisions(
@@ -552,6 +556,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         },
         committed = {},
         persist = ::persistHeldTasks,
+        keepText = { key, texts -> keptText.held(key, texts) },
+        commitText = { key, texts -> keptText.commitHeld(key, texts) },
     )
 
     /**
@@ -704,10 +710,13 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 .filter { t -> paired.any { it.name == t.host } }
             val recent = read { recent() }
             val savedBoardLinks = taskBoardPrefs.all
+            val savedText = keptText.read()
             // The connections open next: their HTTP client is built here, not on the main thread.
             BridgeConnection.prepare()
             ui {
                 taskBoardLinks.restore(savedBoardLinks)
+                // Known whatever the rest gives, so that forgetting a host or a conversation drops its text.
+                val unsentText = keptText.loaded(savedText)
                 cachedRequests.forEach { approvals[it.key] = it }
                 cachedPolicies.forEach { sandboxPolicies[it.address] = it }
                 tasks.load(cachedTasks)
@@ -720,6 +729,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     recent.heldTasks.forEach { heldTasks.merge(it, cached = true) }
                     lines.putAll(recent.lines)
                     kept.putAll(recent.kept)
+                    // Not when what the phone kept could not be read: left for a start that can place it.
+                    bringBackText(unsentText)
                 }
                 ready = true
                 if (foreground) foreground()
@@ -1509,6 +1520,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      * added here is reset on both paths.
      */
     private fun connectionGone(host: String) {
+        startingGroups.entries.removeAll { groupDrafts[it.value]?.host == host }
         auditEnded(host)
         usageEnded(host)
         provisioningEnded(host)
@@ -1852,15 +1864,19 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 val bridgeRead = if (m.has("read")) m.getLong("read") else 0L
                 // Started on the bridge: no longer a draft.
                 drafts -= id
-                // A group started here: the bridge made it.
-                startingGroups.values.remove(id)
                 val at = conversations.indexOfFirst { it.id == id }
                 if (!acceptsConversationMetadata(conversations.getOrNull(at), known)) return
                 // What it used in all, as its bridge summed it; none from an older bridge.
                 m.optJSONObject("usage")?.let { usage[id] = UsageTotal.of(it) }
-                if (at < 0 || conversations[at] != known) {
+                // Even an identical optimistic group has never been saved to the conversation store.
+                val started = groupDrafts[id]?.host == host.name && known.group
+                if (started) {
+                    dropGroupDraft(id)
+                }
+                if (started || at < 0 || conversations[at] != known) {
                     if (at < 0) conversations.add(known) else conversations[at] = known
                     save { conversation(known) }
+                    if (started) keepText(id)
                 }
                 val key = ArchiveKey(host.name, id)
                 archiveProblems.remove(key)
@@ -2120,6 +2136,44 @@ class AppModel(application: Application) : AndroidViewModel(application) {
      */
     private val drafts = mutableSetOf<String>()
     private val enteredDrafts = mutableSetOf<String>()
+    // Only the compose screen's own unsent drafts can reopen there. Other drafts
+    // (including uncertain sends) are separate conversations in the Inbox.
+    private val newChatDrafts = mutableSetOf<String>()
+
+    internal fun newChatDraft(agent: Agent): String? = conversations.firstOrNull {
+        it.host == agent.host && it.agent == agent.name && it.id in drafts && it.id in newChatDrafts
+    }?.id
+
+    internal fun startDraft(agent: Agent) = newConversation(agent).also { newChatDrafts += it }
+
+    // A group has no conversation until Send. Keep its field separate from both
+    // the Inbox and the direct draft of the first agent in the picker.
+    private val groupDrafts = mutableStateMapOf<String, Conversation>()
+
+    // A queued creation can outlive both its connection and an empty message field.
+    private val attemptedGroups = mutableSetOf<String>()
+
+    private fun dropGroupDraft(id: String) {
+        startingGroups.values.remove(id)
+        attemptedGroups.remove(id)
+        groupDrafts.remove(id)
+        refusedGroups.remove(id)
+    }
+
+    internal fun groupDraft(members: List<Agent>): String? {
+        val host = members.firstOrNull()?.host ?: return null
+        // Find by selection, but keep the original order. The bridge checks order on retry.
+        val names = members.map { it.name }.toSet()
+        return groupDrafts.values.firstOrNull { it.host == host && it.members.toSet() == names }?.id
+    }
+
+    internal fun writeGroupDraft(members: List<Agent>, text: String) {
+        val first = members.firstOrNull() ?: return
+        val id = groupDraft(members) ?: UUID.randomUUID().toString().also {
+            groupDrafts[it] = Conversation(first.host, first.sandbox, it, members = members.map { a -> a.name })
+        }
+        outgoing.write(id, text)
+    }
 
     internal fun draftOwner(id: String): List<String>? = conversations.firstOrNull { it.id == id && id in drafts }
         ?.let { listOf(it.host, it.agent, it.id) }
@@ -2144,17 +2198,26 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         return id
     }
 
-    /** The screen of [conversation] was left: a draft with nothing sent goes, as if never started. */
+    /** Leaving discards an empty draft, but text can still be awaiting its first echo. */
     fun left(conversation: String) {
         voice.left(conversation)
         outgoing.leave(conversation)
+        dropDraft(conversation)
+    }
+
+    fun dropDraft(conversation: String) {
         if (conversation !in drafts || !lines[conversation].isNullOrEmpty()) return
         // A call left on goes on in it: its first words may not be stored yet.
         if (voice.active?.id == conversation) return
         // An initiated file send owns this conversation even before its first echo,
         // including an unknown outcome awaiting an explicit retry or discard.
         if (outgoing.files.owns(conversation)) return
+        if (outgoing.kept(conversation) != null) {
+            outgoing.files.forget(conversation)
+            return
+        }
         outgoing.forget(setOf(conversation))
+        newChatDrafts -= conversation
         drafts -= conversation
         conversations.removeAll { it.id == conversation }
     }
@@ -2162,34 +2225,35 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Whether the inbox lists [conversation] with its host's current removal confirmation. */
     fun listed(conversation: Conversation) = listedWith(conversation, lines[conversation.id].orEmpty(), agents,
         forgetting.isRemoved(AgentKey(conversation.host, conversation.agent)),
-        outgoing.files.owns(conversation.id))
+        outgoing.files.owns(conversation.id) || lines[conversation.id].isNullOrEmpty() && outgoing.kept(conversation.id) != null)
 
     /** Who a status line of [conversation] is from: its agent's runtime, else the agent. */
     fun statusSource(conversation: Conversation): String =
         agents.firstOrNull { it.host == conversation.host && it.name == conversation.agent }?.runtime?.ifBlank { null }
             ?: conversation.agent.substringAfter('/')
 
-    /**
-     * Starts a group of [members] (two to six agents of one sandbox of
-     * one host) named [title] (their names when blank); returns its id.
-     * The bridge confirms it with the group's conversation.
-     */
-    fun newGroup(members: List<Agent>, title: String): String? {
-        val host = members.firstOrNull()?.host ?: return null
-        if (!connected(host)) return null
-        val connection = connections[host] ?: return null
-        val id = UUID.randomUUID().toString()
-        val names = members.map { it.name }
-        val message = message("group.new", "conversation" to id, "members" to org.json.JSONArray(names))
-        if (title.isNotBlank()) message.put("title", title.trim())
-        if (!connection.send(message)) return null
-        startingGroups[message.getString("id")] = id
-        // Shown at once, as the bridge will send it: its members `sandbox/agent`, as the bridge's are.
-        conversations.add(
-            Conversation(host, names.first().substringBefore('/'), id, title.trim().ifBlank { members.joinToString(", ") { it.agent } }, "person",
-                members = names),
-        )
-        return id
+    /** Use the picker draft's id all the way through group creation and the first echo. */
+    internal fun sendGroup(id: String, title: String, text: String): String? {
+        val group = conversations.firstOrNull { it.id == id && it.group }
+            ?: groupDrafts[id]?.copy(title = title.trim().ifBlank { null }, titledBy = "person")
+            ?: return "The group draft is no longer available."
+        return send(group, text)
+    }
+
+    /** Retry creation on an explicit send after disconnect, unless sync already confirmed it. */
+    private fun startGroup(group: Conversation): Boolean {
+        if (group.id !in groupDrafts || group.id in startingGroups.values) return true
+        val create = message("group.new", "conversation" to group.id, "members" to org.json.JSONArray(group.members))
+        group.title?.let { create.put("title", it) }
+        if (!connected(group.host) || connections[group.host]?.send(create) != true) return false
+        if (conversations.none { it.id == group.id }) {
+            val title = group.title ?: group.members.joinToString(", ") { it.substringAfter('/') }
+            conversations.add(group.copy(title = title))
+        }
+        attemptedGroups += group.id
+        refusedGroups.remove(group.id)
+        startingGroups[create.getString("id")] = group.id
+        return true
     }
 
     /** By the id of a `group.new` sent: its group, until the bridge sends the group back, or refuses it. */
@@ -2204,14 +2268,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         groups.remove(group)
         lines.remove(group)
         answered(group)
+        attemptedGroups -= group
         refusedGroups[group] = why
-    }
-
-    /** Drops [id] if it is still a draft (no message sent): a new conversation's screen left, or its agent changed. */
-    fun dropDraft(id: String) {
-        if (!drafts.remove(id)) return
-        outgoing.forget(listOf(id))
-        conversations.removeAll { it.id == id }
+        outgoing.groupRefused(group, why)
     }
 
     val sandboxPolicies = mutableStateMapOf<String, SandboxPolicy>()
@@ -2531,9 +2590,64 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
 
     /** What the person writes and sends, by conversation, until the bridge has it ([Outgoing]). */
-    val outgoing = Outgoing()
+    val outgoing = Outgoing(changed = ::keepText, beforeSend = { id, host, pending ->
+        val c = groupDrafts[id]?.takeIf { it.host == host }
+            ?: conversations.firstOrNull { it.id == id && it.host == host }
+        c != null && keptText.commitSend(keptChat(c, pending))
+    })
 
-    /** By conversation: what the person wrote and has not sent yet, kept while the app runs. */
+    private fun keptChat(c: Conversation, now: KeptOutgoing): KeptChat {
+        val members = groupDrafts[c.id]?.members.orEmpty()
+        return KeptChat(c.host, c.id, c.agent, c.id in drafts || members.isNotEmpty(), now,
+            newChat = c.id in newChatDrafts && now.sends.isEmpty(), groupMembers = members,
+            groupAttempted = c.id in attemptedGroups)
+    }
+
+    /** Keeps [conversation]'s field on the phone, or drops it once there is nothing to keep. */
+    private fun keepText(conversation: String) {
+        val now = outgoing.kept(conversation) ?: if (conversation in attemptedGroups) {
+            // Retain the identity and delivery warning without reviving the erased message.
+            KeptOutgoing("", outgoing.notSent[conversation])
+        } else {
+            if (conversation in groupDrafts) dropGroupDraft(conversation)
+            return keptText.dropChat(conversation)
+        }
+        val c = groupDrafts[conversation] ?: conversations.firstOrNull { it.id == conversation } ?: return
+        if (now.sends.isNotEmpty()) newChatDrafts -= conversation
+        keptText.chat(keptChat(c, now))
+    }
+
+    /**
+     * Puts back what the person had written when the app was closed, each where it was written; what
+     * no longer has a place (a host forgotten, a conversation deleted, a question settled) goes. A
+     * conversation the bridge never knew comes back as a draft while it has text.
+     * Nothing is sent.
+     */
+    private fun bringBackText(saved: KeptText.Loaded) {
+        saved.chats.forEach { chat ->
+            val key = ConversationKey(chat.host, chat.conversation)
+            val known = conversations.firstOrNull { it.id == chat.conversation }
+            if (paired.none { it.name == chat.host } || key in deletion.deleted || (known == null && !chat.draft) || (known != null && known.host != chat.host)) {
+                keptText.dropChat(chat.conversation)
+                return@forEach
+            }
+            if (known == null && chat.groupMembers.isNotEmpty()) {
+                // The synchronous send marker can precede the write recording a queued creation.
+                if (chat.groupAttempted || chat.outgoing.sends.isNotEmpty()) attemptedGroups += chat.conversation
+                groupDrafts[chat.conversation] = Conversation(chat.host, chat.agent, chat.conversation, members = chat.groupMembers)
+            } else if (known == null) {
+                enteredDrafts += chat.conversation
+                drafts += chat.conversation
+                if (chat.newChat) newChatDrafts += chat.conversation
+                conversations.add(Conversation(chat.host, chat.agent, chat.conversation))
+            }
+            outgoing.bringBack(chat.conversation, chat.host, chat.outgoing)
+        }
+        saved.answers.forEach(questions::bringBack)
+        saved.held.forEach(heldTasks::bringBack)
+    }
+
+    /** By conversation: what the person wrote and has not sent yet. */
     val unsent get() = outgoing.unsent
 
     /** Each message's folded words, for search, kept while the app runs. */
@@ -2544,7 +2658,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** Buttons send exactly their label and keep any text already in the composer's draft. */
     fun sendSuggested(conversation: Conversation, line: Line, reply: String): String? {
-        return outgoing.sendSuggested(conversation.id, line, reply, lines[conversation.id].orEmpty()) { send(conversation, it, includeFiles = false) }
+        return outgoing.sendSuggested(conversation.id, line, reply, lines[conversation.id].orEmpty()) { send(conversation, it, includeFiles = false, keepDraft = true) }
     }
 
     /**
@@ -2802,7 +2916,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         job.start()
     }
 
-    fun send(conversation: Conversation, text: String, includeFiles: Boolean = true): String? {
+    fun send(conversation: Conversation, text: String, includeFiles: Boolean = true, keepDraft: Boolean = false): String? {
         val fileKey = FileKey(conversation.host, conversation.id)
         if (includeFiles && outgoing.files.phase(fileKey) is FilePhase.Preparing) return "Wait for file preparation."
         if (ConversationKey(conversation.host, conversation.id) in deletion.pending) return "This conversation is being deleted."
@@ -2815,7 +2929,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             return "Too long to send: ${text.toByteArray(Charsets.UTF_8).size / 1000} KB, and at most about 63 KB go at once."
         }
         // Not started on the bridge, or the message not handed over: it stays in the field.
-        val sent = outgoing.send(conversation.id, conversation.host, text) { transmit(conversation.host, frames) }
+        var attempted = false
+        val sent = outgoing.send(conversation.id, conversation.host, text, keepDraft = keepDraft) {
+            attempted = true
+            if (conversation.group && !startGroup(conversation)) null else transmit(conversation.host, frames)
+        }
+        if (!attempted) return "Not sent: could not save the message on this phone."
         if (!sent) return "Not sent: not connected to ${conversation.host}. Your message is still here."
         awaitAnswer(out.getString("id"), conversation.id)
         return null
@@ -2833,7 +2952,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         questions.forgetConversation(key.host, key.id)
         needsYou.forgetConversation(key.host, key.id)
         heldTasks.forgetConversation(key.host, key.id)
-        if (c != null) {
+        val draft = groupDrafts[key.id]?.host == key.host
+        if (draft) dropGroupDraft(key.id)
+        if (c != null || draft) {
             conversations.removeAll { it.host == key.host && it.id == key.id }
             outgoing.forget(setOf(key.id))
             drafts.remove(key.id)
@@ -2848,6 +2969,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             unsettledRead.remove(key.id)
             reads.edit { remove(key.id) }
         }
+        if (conversations.none { it.id == key.id }) keptText.dropChat(key.id)
         archivePending.remove(ArchiveKey(key.host, key.id))
         archiveProblems.remove(ArchiveKey(key.host, key.id))
         archiveRequests.entries.removeAll { it.value == ArchiveKey(key.host, key.id) }
@@ -3065,6 +3187,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         outgoing.files.forgetHost(name)
         outgoing.forget(ids)
         drafts -= ids
+        newChatDrafts -= ids
         ids.forEach {
             groups.remove(it)
             typing.remove(it)
@@ -3161,10 +3284,16 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         taskDetails.close()
         saving.execute { taskCache.edit { clear() } }
         conversations.clear()
-        // What was written goes too: its conversations are gone, and drafts do not come back.
+        // What was written goes too: its conversations are gone.
+        keptText.clear()
         CameraOriginals.sweep(getApplication<Application>())
         outgoing.clear()
         drafts.clear()
+        newChatDrafts.clear()
+        groupDrafts.clear()
+        attemptedGroups.clear()
+        startingGroups.clear()
+        refusedGroups.clear()
         groups.clear()
         lines.clear()
         agents.clear()
@@ -3237,6 +3366,10 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         saving.execute { taskCache.edit { taskCache.all.keys.filter { it.startsWith("$host/") }.forEach { remove(it) } } }
         val ids = conversations.filter { it.host == host }.map { it.id }.toSet()
         outgoing.files.forgetHost(host)
+        val groupIds = groupDrafts.values.filter { it.host == host }.map { it.id }
+        groupIds.forEach(::dropGroupDraft)
+        outgoing.forget(groupIds)
+        newChatDrafts -= ids
         outgoing.forget(ids)
         conversations.removeAll { it.host == host }
         ids.forEach { lines.remove(it) }
@@ -3250,6 +3383,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         saving.execute { approvalCache.edit { approvalCache.all.keys.filter { it.startsWith("$host/") }.forEach { remove(it) } } }
         kept.remove(host)
         hostChecks.forget(host)
+        keptText.forgetHost(host)
         saving.execute { gaps.clear(host) }
         save { forget(host) }
     }

@@ -76,7 +76,10 @@ class LiteralReceivedOwnershipTest {
             if (newer) out.write(c.id, "Yes")
             var operation: FileSend? = null
             when (newerOperation) {
-                "ordinary" -> out.send(c.id, c.host, "new operation") { "new-id" }
+                "ordinary" -> {
+                    assertTrue(out.send(c.id, c.host, "new operation") { "new-id" })
+                    assertNull(out.notSent[c.id])
+                }
                 "file" -> {
                     // The draft's files go with these words, as the screen sends them.
                     operation = out.files.begin(key, "new operation")
@@ -86,7 +89,7 @@ class LiteralReceivedOwnershipTest {
             if (newerOperation != null) out.ended(c.host, "new operation loss")
             val notice = out.notSent[c.id]
             val expected = if (newerOperation == "ordinary") "new operation" else if (newerOperation == "file") null else if (ordinary) null else if (newer) "Yes" else if (loss) "Yes\n\n$draft" else draft
-            if (!ordinary && loss && newerOperation != "ordinary") assertEquals("synthetic loss", out.notSent[c.id])
+            if (loss) assertEquals(MAY_NOT_HAVE_ARRIVED, notice)
             val canonical = message("message", "conversation" to c.id, "agent" to c.agent,
                 "seq" to 2, "from" to "person", "text" to "Yes", "kind" to "message")
             model.receive(c.host, canonical)
