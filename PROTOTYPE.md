@@ -1,0 +1,16 @@
+# Usage disclosure prototype handoff
+
+- **Repository:** `victorbonnet/enclos-app`
+- **Base:** `origin/main` at `66dfaedfb1dceadead7e8b0efce5d48ce50184f4`.
+- **Reference:** PR #259, `35cbc2b70c91d60461e2622d8e0dd3b69b432304`; no PR #259 source or production behavior is changed here.
+- **Branch / source revision:** `org/t_e633bfb1-usage-disclosure-prototype`; this note is revised with the correction commit. Build evidence below applies only to the corrected source built in this worktree, not the earlier prototype revision or a later edit.
+- **Files:** debug-only exported `UsageDisclosurePrototypeActivity` in `android/app/src/debug/kotlin/io/github/victorbonnet/enclos/UsageDisclosurePrototypeActivity.kt`; debug manifest registration.
+- **Corrected disclosure:** the row is labelled `Usage`; collapsed state shows only `851.9k tokens · 24h` beneath it; expanded state hides that summary and shows the daily total, matching `usageLine` structure, estimated cost and scope sentence. Fixture counts are consistent: 761,220 cache-read + 84,580 input + 6,100 output = 851,900 total tokens, over 26 calls; 761,220 / 845,800 prompt tokens = 90% cached. Formatting uses lowercase `k`.
+- **Scoped section:** includes `Refresh`, 24 hours / 7 days / 30 days window choices, Cost / Tokens measure choices, a populated scoped total and a chart-like series. Numeric values remain fake.
+- **Page context:** shows Conversations, representative task rows, then Usage, with a full-row disclosure target. Tasks and conversations are illustrative and nonfunctional.
+- **Limitations:** this is a standalone Material scaffold and locally approximated page/row styling, not production `AgentScreen`, `GlassScaffold`, `SettingRow`, task rows, `UsageWindowTabs`, `UsageMeasureTabs` or `UsageChart`. The chart is static fixture text, not data-driven; refresh is a no-op; window and measure controls only change their displayed selection/fixture total and do not request data. The screen does not prove pixel parity, accessibility, responsive fit, or functional parity. It uses fake data and no bridge.
+- **Small screen / large text plan:** vertically scrollable Compose content; planned capture variants are collapsed and expanded on a small phone, expanded at 1.3x font scale, and expanded on a larger phone. No capture was run as part of this source-correction task.
+- **Build prerequisite:** from worktree root, `source ~/org/tooling/env.sh && org-dev just core-android` — PASSED; generated Android ABI libraries and Kotlin bindings for this worktree.
+- **Build command:** from `android/`, `source ~/org/tooling/env.sh && ./gradlew :app:assembleDebug` — **BUILD SUCCESSFUL**, 38 actionable tasks (4 executed, 34 up-to-date). This was run after the corrected Activity source was saved and before the correction commit; it is evidence only for that source state.
+- **APK:** `android/app/build/outputs/apk/debug/app-debug.apk`, produced by the command above. No install or launch was performed.
+- **Not done:** no VM/emulator operation, install, launch, capture, visual read-back, independent visual review, owner contact/approval, or native functional QA. This source update is for fresh independent source review before any separate capture gate.
