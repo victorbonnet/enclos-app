@@ -131,7 +131,10 @@ class ScreensReturnTest {
         val seen = LinkedHashMap<String, Rect>()
         (1..count).forEach { i ->
             val node = compose.onAllNodesWithText("Agent $i").fetchSemanticsNodes()
-                .firstOrNull { it.boundsInRoot.left >= page.left && it.boundsInRoot.left < page.right }
+                .firstOrNull {
+                    it.config.getOrNull(SemanticsProperties.EditableText) == null &&
+                        it.boundsInRoot.left >= page.left && it.boundsInRoot.left < page.right
+                }
             if (node != null) seen["Agent $i"] = node.boundsInRoot
         }
         return seen
@@ -578,6 +581,31 @@ class ScreensReturnTest {
     }
 
     @Test
+    fun an_agent_name_in_the_search_field_is_not_a_row_while_the_search_is_pending() {
+        val model = fixture(archived = 2)
+        val held = HeldSearch()
+        try {
+            show(model)
+            compose.onNodeWithContentDescription("Conversation filters").performClick()
+            compose.onNodeWithText("Archived conversations").performClick()
+            compose.waitForIdle()
+            model.searchContext = held
+            compose.onNodeWithContentDescription("Search archived conversations").performTextInput("Agent 1")
+            compose.waitForIdle()
+            assertQuery("Search archived conversations", "Agent 1")
+            assertEquals(emptySet<String>(), rows().keys)
+
+            held.release()
+            waitForMatches()
+            compose.waitForIdle()
+            assertEquals(setOf("Agent 1"), rows().keys)
+        } finally {
+            held.release()
+            model.endFixture()
+        }
+    }
+
+    @Test
     fun the_search_and_the_archived_choice_are_still_what_they_were() {
         val model = fixture(archived = 2)
         try {
@@ -585,11 +613,12 @@ class ScreensReturnTest {
             compose.onNodeWithContentDescription("Conversation filters").performClick()
             compose.onNodeWithText("Archived conversations").performClick()
             compose.waitForIdle()
-            compose.onNodeWithContentDescription("Search archived conversations").performTextInput("Agent 1")
-            compose.waitForIdle()
+            search("Search archived conversations", "Agent 1")
 
             open("Agent 1")
             back()
+            waitForMatches()
+            compose.waitForIdle()
 
             // The archived choice is most of the placeholder: losing it would rename the field.
             val field = compose.onNodeWithContentDescription("Search archived conversations").fetchSemanticsNode()
