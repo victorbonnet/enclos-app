@@ -12,6 +12,13 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
 import kotlin.math.roundToInt
 
+/** Only a confirmed completion can join runtime notices. Unknown events, requests,
+ * contradictory states and files keep their own place in the conversation. */
+internal val Line.foldableActivity: Boolean
+    get() = attachments.isEmpty() && question == null && heldTask == null &&
+        (status || (taskEvent?.event == TaskEventKind.Done &&
+            (taskEvent.state == null || taskEvent.state == TaskState.Done)))
+
 /** How a conversation draws a line of its history. */
 internal enum class Drawn { Status, TaskLine, Voice, Bubble }
 
@@ -109,7 +116,7 @@ internal fun historyPlan(
         // its steps, its usage, or the cards after it placed on its day.
         // Cards placed on another day keep their place but date nothing: the
         // line's day is not theirs.
-        val own = drawnAs(line) != Drawn.Status || i in status || i in open
+        val own = !line.foldableActivity || i in status || i in open
         val dayCard = cardAfter(i)?.let { date(it) == d } == true
         if (!own && line.steps.isEmpty() && line.usage == null && !dayCard) return@forEachIndexed
         if (d != shown) {
@@ -225,7 +232,7 @@ internal fun historyItems(
         val status = plan.status[i]
         val start = if (status?.open == true) i - status.count + 1 else i
         when {
-            status == null -> if (drawnAs(line) != Drawn.Status) add(HistoryItem.Entry(i, line.seq, null))
+            status == null -> if (!line.foldableActivity) add(HistoryItem.Entry(i, line.seq, null))
             status.open -> add(HistoryItem.Entry(i, key(status), status, parts(start, i)))
             else -> add(HistoryItem.Entry(i, key(status), status, listOf(RunPart.Notices(status.notices))))
         }
